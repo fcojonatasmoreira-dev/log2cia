@@ -1066,15 +1066,6 @@ export default function Permutas({ user }) {
           })}
         </section>}
 
-        <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-slate-100 pt-3 text-xs">
-          {participantes.map((participante) => (
-            <span key={participante.id} className={confirmados.has(participante.id) ? "font-semibold text-emerald-700" : "text-slate-500"}>
-              {confirmados.has(participante.id) ? <Check className="mr-1 inline h-3.5 w-3.5" /> : <Clock3 className="mr-1 inline h-3.5 w-3.5" />}
-              {participante.nome}: {confirmados.has(participante.id) ? "confirmou" : "aguardando"}
-            </span>
-          ))}
-        </div>
-
         {item.historico?.length > 0 && (
           <details className="rounded-xl border border-slate-200 bg-white">
             <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-sm font-semibold text-slate-700"><History className="h-4 w-4 text-slate-400" /> Histórico de manifestações e decisões ({item.historico.length})</summary>
