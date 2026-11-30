@@ -5,6 +5,7 @@ import {
 import { createOficio, deleteOficio, getOficios, updateOficio } from "../services/oficiosService";
 import { getEstruturaArquivo } from "../services/arquivoService";
 import { SkeletonPage, SkeletonTable } from "../components/ui/Skeleton";
+import FilterPanel from "../components/ui/FilterPanel";
 
 function hoje() { return new Date().toISOString().slice(0, 10); }
 function formatarData(data) { if (!data) return "—"; const [ano, mes, dia] = data.split("-"); return `${dia}/${mes}/${ano}`; }
@@ -99,6 +100,7 @@ export default function Oficios() {
         <div className="flex flex-wrap justify-end gap-2">{["master", "p1"].includes(String(usuario?.role || "").trim().toLowerCase()) && <button type="button" onClick={() => { window.location.href = "/gerenciamento-arquivo"; }} className="inline-flex items-center justify-center gap-2 px-4 py-2.5 border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 rounded-lg text-sm font-bold shadow-sm"><Archive className="w-4 h-4" /> Gerenciar Arquivo</button>}<button onClick={abrirNovo} className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-bold shadow-sm"><Plus className="w-4 h-4" /> Novo Ofício</button></div>
       </div>
 
+      <FilterPanel activeCount={[busca, dataFiltro, tipoFiltro, estanteFiltro, colunaFiltro, pastaFiltro].filter(Boolean).length}>
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
         <form onSubmit={executarBusca} className="space-y-3">
           <div className="flex flex-col lg:flex-row gap-3">
@@ -115,6 +117,7 @@ export default function Oficios() {
           </div>
         </form>
       </div>
+      </FilterPanel>
 
       {erro && <div className="bg-rose-50 border border-rose-200 text-rose-700 rounded-lg px-4 py-3 text-sm">{erro}</div>}
 

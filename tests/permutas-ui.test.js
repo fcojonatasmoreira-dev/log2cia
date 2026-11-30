@@ -1,6 +1,58 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../src/utils/permutasUi.js";
+import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../src/utils/permutasUi.js";
+
+test("identificação da Permuta usa somente posto, numeral e nome cadastrado", () => {
+  assert.equal(formatarIdentificacaoPermuta({ posto_graduacao: "SD", numeral: "36854", nome_guerra: "SILVA NETO" }), "SD 36854 SILVA NETO");
+  assert.equal(formatarIdentificacaoPermuta({ posto_graduacao: "CB", numeral: "30729", nome_guerra: "C NETO" }), "CB 30729 C NETO");
+  assert.equal(formatarIdentificacaoPermuta({ numeral: "42" }), "42");
+  assert.equal(formatarIdentificacaoPermuta({}), "");
+});
+
+test("linha do tempo usa somente criação e confirmações reais e marca a próxima confirmação", () => {
+  const etapas = montarLinhaTempoPermuta({
+    criada_em: "2026-11-27T14:04:00Z",
+    status: "AGUARDANDO_CONFIRMACAO",
+    solicitante_id: "p1",
+    destinatario_id: "p2",
+    solicitante: { posto_graduacao: "SD", numeral: "36854", nome_guerra: "ALFA" },
+    destinatario: { posto_graduacao: "CB", numeral: "30729", nome_guerra: "BRAVO" },
+    confirmacoes: [{ policial_id: "p1", confirmada_em: "2026-11-27T14:10:00Z" }],
+    historico: [{ tipo_evento: "CONFIRMADA", ator_id: "p1", ator: { posto_graduacao: "SD", numeral: "36854", nome_guerra: "ALFA" } }],
+  });
+  assert.deepEqual(etapas.slice(0, 3).map(({ situacao }) => situacao), ["concluida", "concluida", "atual"]);
+  assert.equal(etapas[1].responsavel, "SD 36854 ALFA");
+  assert.equal(etapas[2].responsavel, "BRAVO");
+  assert.equal(etapas[2].ocorrido_em, null);
+  assert.equal(etapas[3].situacao, "futura");
+});
+
+test("linha do tempo representa decisão e cancelamento registrados sem inventar horários", () => {
+  const etapas = montarLinhaTempoPermuta({
+    status: "CANCELADA",
+    solicitante_id: "p1",
+    destinatario_id: "p2",
+    confirmacoes: [],
+    historico: [
+      { id: "d1", tipo_evento: "DEFERIDA", ator: { nome_guerra: "OFICIAL" }, ocorrido_em: "2026-11-28T10:00:00Z" },
+      { id: "c1", tipo_evento: "CANCELADA", ator_id: "p1", ocorrido_em: "2026-11-29T10:00:00Z" },
+    ],
+  });
+  assert.equal(etapas.find((etapa) => etapa.tipo === "ANALISE").situacao, "concluida");
+  assert.deepEqual(etapas.filter((etapa) => ["DEFERIDA", "CANCELADA"].includes(etapa.tipo)).map(({ situacao }) => situacao), ["concluida", "cancelada"]);
+  assert.equal(etapas[0].ocorrido_em, null);
+});
+
+test("linha do tempo destaca indeferimento registrado em vermelho sem confundi-lo com cancelamento", () => {
+  const etapas = montarLinhaTempoPermuta({
+    status: "INDEFERIDA",
+    historico: [],
+    confirmacoes: [],
+  });
+  const indeferimento = etapas.find((etapa) => etapa.tipo === "INDEFERIDA");
+  assert.equal(indeferimento?.situacao, "indeferida");
+  assert.equal(indeferimento?.ocorrido_em, null);
+});
 
 test("somente P1, escalante P1, Oficial e Master consultam o calendário geral", () => {
   for (const usuario of [

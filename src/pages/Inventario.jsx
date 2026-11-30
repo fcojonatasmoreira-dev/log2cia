@@ -28,6 +28,7 @@ import * as XLSX from "xlsx-js-style";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { Skeleton, SkeletonTable } from "../components/ui/Skeleton";
+import FilterPanel from "../components/ui/FilterPanel";
 
 function formatarTipo(texto) {
   if (!texto) return "Armamento";
@@ -1160,6 +1161,17 @@ export default function Inventario() {
       </div>
 
       {/* BARRA DE FILTROS AVANÇADOS */}
+      <FilterPanel activeCount={[
+        filtroSerie,
+        filtroLocalizacao !== "todas",
+        abaAtiva === "armamentos" && filtroModeloArmamento,
+        abaAtiva === "coletes" && filtroVencimento !== "todos",
+        abaAtiva === "coletes" && filtroValidadeDe,
+        abaAtiva === "coletes" && filtroValidadeAte,
+        abaAtiva !== "radios" && filtroStatusEquipamento !== "todos",
+        abaAtiva === "radios" && filtroIdentificacaoRadio,
+        abaAtiva === "radios" && filtroStatusRadio !== "todos",
+      ].filter(Boolean).length}>
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-xs space-y-3">
         <div className="flex items-center gap-2 pb-2 border-b border-slate-100 text-slate-800 font-bold text-xs uppercase tracking-wide">
           <Filter className="w-4 h-4 text-blue-600" />
@@ -1317,7 +1329,25 @@ export default function Inventario() {
             </select>
           </div>
         </div>
+        <div className="flex justify-end border-t border-slate-100 pt-3">
+          <button type="button" onClick={() => {
+            setFiltroTipo("todos");
+            setFiltroDescricao("");
+            setFiltroSerie("");
+            setFiltroModeloArmamento("");
+            setFiltroIdentificacaoRadio("");
+            setFiltroStatusRadio("todos");
+            setFiltroStatusEquipamento("todos");
+            setFiltroVencimento("todos");
+            setFiltroValidadeDe("");
+            setFiltroValidadeAte("");
+            setFiltroLocalizacao("todas");
+          }} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+            <RefreshCw className="h-4 w-4" /> Limpar
+          </button>
+        </div>
       </div>
+      </FilterPanel>
 
       {erroCarregamento && dadosCarregados && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">{erroCarregamento}</div>}
       {loading && !dadosCarregados ? (

@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { AlertCircle, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, History, Plus, RefreshCw, Search, Send, X, XCircle } from "lucide-react";
+import { AlertCircle, ArrowRightLeft, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, History, MessageSquareText, Plus, RefreshCw, Search, Send, UserRound, X, XCircle } from "lucide-react";
 import { atualizarServicoEscala, cancelarPermuta, confirmarPermuta, criarPermuta, decidirPermuta, editarPermuta, listarCalendariosMini, listarControleEscala, listarPermutas } from "../services/permutasService";
 import { listarDispensasDeferidasCalendario } from "../services/bancoHorasService";
 import { getPoliciaisPermutas, getPoliciaisPermutasCalendario } from "../services/policiaisService";
 import { calcularIndicadoresCalendario, criarEventosCalendarioCompleto, dataLocalHoje, deslocarData, deslocarReferenciaCalendario, filtrarPermutasDeferidas, obterDiasCalendario } from "../utils/permutasCalendar";
 import { agruparServicosControleEscala, obterPeriodoControleEscala, separarServicosControleEscala } from "../utils/permutasEscala";
 import { filtrarPoliciaisPorBusca, filtrarPoliciaisSubstitutos, formatarIdentificacaoPolicial } from "../utils/hierarquiaPolicial";
-import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala as podeOperarControleEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../utils/permutasUi";
+import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala as podeOperarControleEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../utils/permutasUi";
+import FilterPanel from "../components/ui/FilterPanel";
 import { Skeleton, SkeletonCalendar, SkeletonCard } from "../components/ui/Skeleton";
 
 const SERVICO_VAZIO = { data: "", turno: "", horario_inicio: "", horario_fim: "", descricao: "" };
@@ -51,8 +52,7 @@ function nomePolicial(policial) {
 }
 
 function identificacaoPolicial(policial) {
-  if (!policial) return "Policial não localizado";
-  return [policial.posto_graduacao, policial.numeral && `Nº ${policial.numeral}`, nomePolicial(policial)].filter(Boolean).join(" · ");
+  return formatarIdentificacaoPermuta(policial);
 }
 
 function mensagensDecisaoExibiveis(evento, permuta) {
@@ -128,6 +128,67 @@ function LinhaServico({ servico, titulo }) {
       <p className="mt-2 whitespace-pre-wrap text-sm text-slate-600">{servico.descricao}</p>
     </div>
   );
+}
+
+function ComentariosPermuta({ comentarios }) {
+  if (!comentarios.length) return null;
+  return <section className="space-y-2">
+    <h4 className="flex items-center gap-2 border-b border-slate-200 pb-2 text-sm font-bold text-slate-900"><MessageSquareText className="h-4 w-4" />Comentários ({comentarios.length})</h4>
+    <div className="space-y-2">
+      {comentarios.map((comentario) => <article key={comentario.id} className="permuta-comment-row">
+        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-100 text-slate-600"><UserRound className="h-4 w-4" /></span>
+        <div className="min-w-0 text-[11px] leading-tight">
+          <strong className="block break-words text-slate-800">{comentario.autor}</strong>
+          {comentario.papel && <span className="block text-slate-500">{comentario.papel}</span>}
+          {comentario.ocorrido_em && <time className="mt-0.5 block text-[10px] text-slate-500">{dataHoraBrasileira(comentario.ocorrido_em)}</time>}
+        </div>
+        <p className={`min-w-0 w-fit max-w-full whitespace-pre-wrap break-words rounded-xl rounded-tl-sm border px-3 py-2 text-sm ${comentario.tom === "oficial" ? "permuta-source-official" : "permuta-source-declared"}`}><span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide">{comentario.tipo}</span>{comentario.texto}</p>
+      </article>)}
+    </div>
+  </section>;
+}
+
+function LinhaTempoPermuta({ permuta }) {
+  const etapas = montarLinhaTempoPermuta(permuta);
+  const concluidas = etapas.findIndex((etapa) => etapa.situacao !== "concluida");
+  const passosConcluidos = Math.min(concluidas < 0 ? etapas.length : concluidas, Math.max(etapas.length - 1, 0));
+  const fracaoLinha = (etapas.length - 1) / Math.max(etapas.length, 1);
+  const progresso = (passosConcluidos / Math.max(etapas.length - 1, 1)) * fracaoLinha * 100;
+  const estiloTrilha = {
+    "--permuta-timeline-etapas": etapas.length,
+    "--permuta-timeline-recuo": `${50 / Math.max(etapas.length, 1)}%`,
+    "--permuta-timeline-progress": `${progresso}%`,
+  };
+  return <section className="space-y-2">
+    <h4 className="flex items-center gap-2 border-b border-slate-200 pb-2 text-sm font-bold text-slate-900"><ArrowRightLeft className="h-4 w-4" />Linha do tempo da permuta</h4>
+    <ol className="permuta-timeline-track grid gap-2" style={estiloTrilha}>
+      {etapas.map((etapa) => {
+        const participanteConfirmacao = etapa.tipo === "CONFIRMADA"
+          ? etapa.id === `confirmacao-${permuta.solicitante_id}` ? permuta.solicitante : permuta.destinatario
+          : null;
+        const responsavel = identificacaoPolicial(participanteConfirmacao) || etapa.responsavel;
+        const visual = etapa.situacao === "concluida" ? "border-emerald-500 bg-emerald-500 text-white"
+          : etapa.situacao === "atual" ? "border-violet-500 bg-violet-100 text-violet-700 ring-4 ring-violet-100"
+            : ["indeferida", "cancelada"].includes(etapa.situacao) ? "border-rose-500 bg-rose-500 text-white"
+              : "border-slate-300 bg-white text-slate-400";
+        const rotulo = etapa.situacao === "concluida" ? "Concluída"
+          : etapa.situacao === "atual" ? "Em análise"
+            : etapa.situacao === "indeferida" ? "Indeferida"
+              : etapa.situacao === "cancelada" ? "Cancelada" : "Pendente";
+        return <li key={etapa.id} className="relative z-10 flex min-w-0 items-start gap-2 md:flex-col md:items-center md:text-center">
+          <span className={`z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border-2 ${visual}`}>
+            {etapa.situacao === "concluida" ? <Check className="h-4 w-4" /> : ["indeferida", "cancelada"].includes(etapa.situacao) ? <X className="h-4 w-4" /> : <UserRound className="h-4 w-4" />}
+          </span>
+          <span className="min-w-0 md:px-1">
+            <strong className="block text-xs leading-tight text-slate-900">{etapa.titulo}</strong>
+            {responsavel && <span className="permuta-timeline-responsavel mt-0.5 block text-slate-600">{responsavel}</span>}
+            {etapa.ocorrido_em && <time className="mt-0.5 block text-[11px] text-slate-500">{dataHoraBrasileira(etapa.ocorrido_em)}</time>}
+            <span className={`mt-1 inline-flex rounded-full px-2 py-0.5 text-[10px] font-semibold ${etapa.situacao === "concluida" ? "bg-emerald-50 text-emerald-700" : etapa.situacao === "atual" ? "bg-violet-50 text-violet-700" : ["indeferida", "cancelada"].includes(etapa.situacao) ? "bg-rose-50 text-rose-700" : "bg-slate-100 text-slate-500"}`}>{rotulo}</span>
+          </span>
+        </li>;
+      })}
+    </ol>
+  </section>;
 }
 
 function chaveMiniCalendario(permutaId, policialId) {
@@ -864,12 +925,32 @@ export default function Permutas({ user }) {
       && participantes.some((participante) => participante.id === usuarioId)
       && !confirmados.has(usuarioId);
     const nomesPorId = new Map([
-      ...participantes.map((participante) => [participante.id, participante.nome]),
-      ...policiais.map((policial) => [policial.id, nomePolicial(policial)]),
+      ...participantes.map((participante) => [participante.id, identificacaoPolicial(participante.policial) || "Identificação indisponível"]),
+      ...policiais.map((policial) => [policial.id, identificacaoPolicial(policial) || "Identificação indisponível"]),
     ]);
     const linhaOperacionalAberta = Boolean(linhasOperacionaisAbertas[item.id] || permutaDestinoId === item.id);
     const servicosResumo = [...(item.manifestacoes || [])].sort((a, b) => String(a.data_servico).localeCompare(String(b.data_servico))
       || String(a.horario_inicio).localeCompare(String(b.horario_inicio)));
+    const comentarios = [
+      ...(item.motivo ? [{ id: "motivo", autor: identificacaoPolicial(item.solicitante) || "Identificação indisponível", papel: "Solicitante", tipo: "Motivo declarado", texto: item.motivo, ocorrido_em: item.criada_em }] : []),
+      ...(item.manifestacoes || []).filter((manifestacao) => manifestacao.descricao).map((manifestacao) => ({
+        id: `manifestacao-${manifestacao.id}`,
+        autor: nomesPorId.get(manifestacao.policial_id) || "Identificação indisponível",
+        papel: manifestacao.policial_id === item.solicitante_id ? "Solicitante" : "Substituto",
+        tipo: "Descrição do serviço",
+        texto: manifestacao.descricao,
+        ocorrido_em: manifestacao.criada_em || null,
+      })),
+      ...(item.historico || []).flatMap((evento) => mensagensDecisaoExibiveis(evento, item).map(([rotulo, texto]) => ({
+        id: `${evento.id}-${rotulo}`,
+        autor: evento.ator ? identificacaoPolicial(evento.ator) || "Oficial" : "Oficial",
+        papel: rotulo,
+        tipo: "Mensagem do Oficial",
+        tom: "oficial",
+        texto,
+        ocorrido_em: evento.ocorrido_em || null,
+      }))),
+    ];
 
     return (
       <article key={`${direcao}-${item.id}`} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
@@ -922,6 +1003,22 @@ export default function Permutas({ user }) {
           <div className="flex flex-col-reverse gap-2 border-t border-blue-100 pt-3 sm:flex-row sm:justify-end"><button type="button" disabled={enviandoEdicao} onClick={() => setEdicao(null)} className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700">Cancelar</button><button type="submit" disabled={enviandoEdicao || !edicao.destinatario_id} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{enviandoEdicao ? "Salvando..." : "Salvar e solicitar confirmação"}</button></div>
         </form>}
 
+        <section className="grid gap-2 sm:grid-cols-2">
+          {(item.manifestacoes || []).map((manifestacao) => <article key={manifestacao.id} className="permuta-detail-service h-full min-w-0 rounded-xl border p-3">
+            <p className="flex min-w-0 items-center gap-2 text-sm font-semibold text-slate-800">
+              <span className="min-w-0 break-words text-xs leading-snug sm:text-sm">Serviço de <strong>{nomesPorId.get(manifestacao.policial_id) || "Identificação indisponível"}</strong></span>
+              <ArrowRightLeft className="h-4 w-4 shrink-0 text-blue-600" />
+              <span className="min-w-0 break-words text-xs leading-snug sm:text-sm">substituído por <strong>{nomesPorId.get(manifestacao.substituto_id) || "Identificação indisponível"}</strong></span>
+            </p>
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+              <span className="inline-flex items-center gap-1"><CalendarDays className="h-3.5 w-3.5" /><span className="permuta-detail-muted">Data</span><strong className="permuta-detail-emphasis">{dataBrasileira(manifestacao.data_servico)}</strong></span>
+              <span><span className="permuta-detail-muted">Turno</span><strong className="permuta-detail-emphasis ml-1.5">{manifestacao.turno || "—"}</strong></span>
+              <span className="inline-flex items-center gap-1"><Clock3 className="h-3.5 w-3.5" /><strong className="permuta-detail-emphasis">{horarioBrasileiro(manifestacao.horario_inicio)} às {horarioBrasileiro(manifestacao.horario_fim)}</strong>{manifestacao.horario_fim <= manifestacao.horario_inicio && <span>(dia seguinte)</span>}</span>
+            </div>
+          </article>)}
+          {!item.manifestacoes?.length && <p className="text-sm text-slate-500">Os detalhes do serviço ainda não estão disponíveis.</p>}
+        </section>
+
         <div className="grid gap-3 sm:grid-cols-2">
           {participantes.map((participante) => {
             const chave = chaveMiniCalendario(item.id, participante.id);
@@ -953,17 +1050,8 @@ export default function Permutas({ user }) {
           })}
         </div>
 
-        <div className="rounded-xl border border-blue-100 bg-blue-50/60 p-3 text-sm text-slate-700">
-          <p className="text-xs font-bold uppercase tracking-wide text-blue-800">Motivo da permuta/substituição</p>
-          <p className="mt-1 whitespace-pre-wrap">{item.motivo || "Motivo não registrado na versão anterior."}</p>
-        </div>
-
-        <div className="space-y-2">
-          {(item.manifestacoes || []).map((manifestacao) => (
-            <LinhaServico key={manifestacao.id} titulo={`Serviço original de ${nomesPorId.get(manifestacao.policial_id) || "participante"} · substituído por ${nomesPorId.get(manifestacao.substituto_id) || "participante"}`} servico={manifestacao} />
-          ))}
-          {!item.manifestacoes?.length && <p className="text-sm text-slate-500">Os detalhes do serviço ainda não estão disponíveis.</p>}
-        </div>
+        <ComentariosPermuta comentarios={comentarios} />
+        <LinhaTempoPermuta permuta={item} />
 
         {(item.controle_escala || []).length > 0 && <section className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
           <h4 className="text-xs font-bold uppercase tracking-wide text-slate-700">Acompanhamento da escala</h4>
@@ -1181,6 +1269,7 @@ export default function Permutas({ user }) {
       {sucesso && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{sucesso}</div>}
 
       {podeConsultarGeral && visaoGeral === "lista" && (
+        <FilterPanel activeCount={[filtroDataInicioLista, filtroDataFimLista, filtroStatus, filtroTipoLista, filtroPolicialId].filter(Boolean).length}>
         <div className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-2 xl:grid-cols-4 sm:items-end">
           <label className="grid gap-1 text-xs font-semibold text-slate-600">Serviço a partir de
             <input type="date" value={filtroDataInicioLista} onChange={(evento) => alterarFiltroLista("data_inicio", evento.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal" />
@@ -1211,6 +1300,7 @@ export default function Permutas({ user }) {
             <button type="button" onClick={limparFiltros} disabled={carregando} className="flex-1 rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Limpar</button>
           </div>
         </div>
+        </FilterPanel>
       )}
 
       {podeCriarPermuta && formAberto && (
@@ -1280,13 +1370,15 @@ export default function Permutas({ user }) {
               <div><h2 className="text-sm font-bold text-slate-800">Serviços {intervaloEscala.inicio === intervaloEscala.fim ? `de ${dataBrasileira(intervaloEscala.inicio)}` : intervaloEscala.inicio ? `${dataBrasileira(intervaloEscala.inicio)} a ${dataBrasileira(intervaloEscala.fim)}` : "do período"}</h2><p className="mt-1 text-xs text-slate-500">O período rápido começa amanhã, conforme a data local. Pendências fora dele continuam disponíveis abaixo.</p></div>
               <button type="button" onClick={() => setAtualizacaoEscala((atual) => atual + 1)} disabled={carregandoEscala} className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${carregandoEscala ? "animate-spin" : ""}`} />Atualizar</button>
             </div>
-            <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Período do Controle de Escala">
+            <FilterPanel className="mt-3" activeCount={Number(periodoEscala !== "amanha") + Number(periodoEscala === "personalizado" && Boolean(dataInicioEscala || dataFimEscala))}>
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Período do Controle de Escala">
               {[["amanha", "Amanhã"], ["3_dias", "Próximos 3 dias"], ["7_dias", "Próximos 7 dias"], ["personalizado", "Período personalizado"]].map(([valor, label]) => <button key={valor} type="button" onClick={() => setPeriodoEscala(valor)} aria-pressed={periodoEscala === valor} className={`rounded-lg border px-3 py-2 text-xs font-semibold ${periodoEscala === valor ? "border-slate-800 bg-slate-800 text-white" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`}>{label}</button>)}
             </div>
             {periodoEscala === "personalizado" && <div className="mt-3 grid gap-2 sm:max-w-xl sm:grid-cols-2">
               <label className="grid gap-1 text-xs font-semibold text-slate-600">De<input type="date" value={dataInicioEscala} onChange={(evento) => setDataInicioEscala(evento.target.value)} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" /></label>
               <label className="grid gap-1 text-xs font-semibold text-slate-600">Até<input type="date" value={dataFimEscala} onChange={(evento) => setDataFimEscala(evento.target.value)} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" /></label>
             </div>}
+            </FilterPanel>
           </div>
           {intervaloEscala.erro && periodoEscala === "personalizado" && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{intervaloEscala.erro}</div>}
           {erroEscala && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{erroEscala}</div>}
@@ -1317,7 +1409,14 @@ export default function Permutas({ user }) {
       ) : visaoGeral === "calendario" ? (
         <section className="space-y-4">
           <div className="flex flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:flex-row sm:items-end sm:justify-between">
-            <div className="grid flex-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <FilterPanel className="flex-1" activeCount={[
+              podeConsultarGeral && filtrosCalendario.policial_id && filtrosCalendario.policial_id !== usuarioId,
+              buscaPolicialCalendario,
+              filtrosCalendario.participacao,
+              filtrosCalendario.status && filtrosCalendario.status !== "DEFERIDA",
+              filtrosCalendario.tipo,
+            ].filter(Boolean).length}>
+            <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
               {podeConsultarGeral ? (
               <div className="relative grid gap-1 text-xs font-semibold text-slate-600">
                 <label htmlFor="buscar-policial-calendario-permutas">Policial</label>
@@ -1374,6 +1473,7 @@ export default function Permutas({ user }) {
                 </select>
               </label>
             </div>
+            </FilterPanel>
             <div className="flex flex-wrap items-center gap-2">
               <div className="flex rounded-lg border border-slate-300 p-1">
                 <button type="button" onClick={() => trocarModoCalendario("semana")} aria-pressed={modoCalendario === "semana"} className={`rounded-md px-3 py-2 text-sm font-semibold ${modoCalendario === "semana" ? "bg-blue-600 text-white" : "text-slate-600 hover:bg-slate-100"}`}>Semana</button>
