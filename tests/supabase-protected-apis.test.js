@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { criarSessao } from "../server/api/auth/_session.js";
+import { criarSessao, lerSessao, trocarModoSessao } from "../server/api/auth/_session.js";
 import { usuarioAutenticado } from "../server/api/_server.js";
 import policiaisHandler, { autorizarLeituraPoliciais } from "../server/api/policiais/index.js";
 import { podeGerenciarTipoEquipamento, podeLerInventario, validarNovoEquipamento } from "../server/api/equipamentos/index.js";
-import { getPoliciaisBancoHoras, getPoliciaisPermutas, getPoliciaisPermutasCalendario } from "../src/services/policiaisService.js";
+import { getPoliciaisBancoHoras, getPoliciaisLicencas, getPoliciaisPermutas, getPoliciaisPermutasCalendario } from "../src/services/policiaisService.js";
 
 function resposta() {
   return { status(code) { this.statusCode = code; return this; }, json(value) { this.body = value; return this; } };
@@ -54,6 +54,11 @@ test("a listagem de policiais autoriza finalidade e perfil no servidor", () => {
   assert.equal(autorizarLeituraPoliciais({ id: "7", role: "policial" }, "banco-horas"), false);
   assert.equal(autorizarLeituraPoliciais({ id: "8", role: "armeiro" }, "banco-horas"), false);
   assert.equal(autorizarLeituraPoliciais({ id: "9", role: "master" }, "banco-horas"), true);
+  assert.equal(autorizarLeituraPoliciais({ id: "9", role: "master" }, "licencas"), true);
+  assert.equal(autorizarLeituraPoliciais({ id: "4", role: "p1" }, "licencas"), true);
+  assert.equal(autorizarLeituraPoliciais({ id: "5", role: "oficial" }, "licencas"), true);
+  assert.equal(autorizarLeituraPoliciais({ id: "12", role: "p1_escalante_servico_ordinario" }, "licencas"), false);
+  assert.equal(autorizarLeituraPoliciais({ id: "7", role: "policial" }, "licencas"), false);
   assert.equal(autorizarLeituraPoliciais({ id: "5", role: "p4" }, "nova-cautela"), true);
   assert.equal(autorizarLeituraPoliciais({ id: "6", role: "armeiro" }, "gestao"), true);
   assert.equal(autorizarLeituraPoliciais({ id: "10", role: "policial" }, "permutas"), true);
@@ -113,6 +118,49 @@ test("calendário individual usa finalidade protegida e consulta apenas identida
     assert.equal(query.get("uso"), "permutas-calendario");
   } finally {
     globalThis.fetch = fetchOriginal;
+  }
+});
+
+test("finalidade de efetivo para Licenças restringe P1 à unidade e ao modo Administrativo", async () => {
+  const anteriores = { fetch: globalThis.fetch, sessionSecret: process.env.SESSION_SECRET, supabaseUrl: process.env.SUPABASE_URL, serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY };
+  process.env.SESSION_SECRET = "segredo-de-teste-com-comprimento-superior-a-32-caracteres";
+  process.env.SUPABASE_URL = "https://supabase.mock.invalid";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test-only";
+  const requisicoes = [];
+  globalThis.fetch = async (destino) => {
+    const url = new URL(destino);
+    requisicoes.push(url);
+    if (url.pathname === "/rest/v1/policiais" && url.searchParams.get("select") === "*") return Response.json({ id: "p1-id", auth_version: 0, role: "p1", unidade: "2CIA", credencial_provisionada: true, primeiro_acesso: false });
+    if (url.pathname === "/rest/v1/policiais") return Response.json([{ id: "pol-1", nome_guerra: "ALFA", posto_graduacao: "Soldado", numeral: "123", unidade: "2CIA" }]);
+    return Response.json({ message: "Requisição inesperada" }, { status: 404 });
+  };
+  try {
+    const req = { method: "GET", query: { uso: "licencas" }, headers: { cookie: `log2cia_session=${criarSessao({ id: "p1-id", auth_version: 0, modo: "administrativo" })}` } };
+    const res = resposta();
+    await policiaisHandler(req, res);
+    assert.equal(res.statusCode, 200);
+    const listaQuery = requisicoes.find((url) => url.searchParams.has("select") && url.searchParams.get("select") !== "*");
+    assert.equal(listaQuery.searchParams.get("unidade"), "eq.2CIA");
+
+    const fetchOriginal = globalThis.fetch;
+    let chamadasServico = 0;
+    globalThis.fetch = async () => { chamadasServico += 1; return Response.json({ policiais: [] }); };
+    try { assert.deepEqual(await getPoliciaisLicencas(), []); } finally { globalThis.fetch = fetchOriginal; }
+    assert.equal(chamadasServico, 1);
+
+    const sessaoPolicial = trocarModoSessao(lerSessao(req), "policial");
+    const reqModoPolicial = { ...req, headers: { cookie: `log2cia_session=${sessaoPolicial}` } };
+    const negada = resposta();
+    const totalAntes = requisicoes.length;
+    await policiaisHandler(reqModoPolicial, negada);
+    assert.equal(negada.statusCode, 403);
+    assert.equal(requisicoes.length, totalAntes + 1);
+  } finally {
+    globalThis.fetch = anteriores.fetch;
+    for (const [nome, valor] of Object.entries({ SESSION_SECRET: anteriores.sessionSecret, SUPABASE_URL: anteriores.supabaseUrl, SUPABASE_SERVICE_ROLE_KEY: anteriores.serviceRoleKey })) {
+      if (valor === undefined) delete process.env[nome];
+      else process.env[nome] = valor;
+    }
   }
 });
 

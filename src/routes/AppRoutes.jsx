@@ -23,9 +23,11 @@ import AreasOperacao from "../pages/AreasOperacao";
 import DRSO from "../pages/DRSO";
 import EfetivoExternoDRSO from "../pages/EfetivoExternoDRSO";
 import Permutas from "../pages/Permutas";
+import LicencasAtestados from "../pages/LicencasAtestados";
 import { EVENTO_REVALIDAR_SESSAO, obterSessao, logout } from "../services/sessionService";
 import { podeAcessarNovaInsercaoBancoHoras, telaBancoHoras } from "../utils/bancoHorasAccess";
 import { chaveContextoSessao } from "../utils/sessionContext";
+import { podeAcessarModuloLicencas } from "../utils/licencasAtestados";
 import { Skeleton, SkeletonPage, SkeletonText } from "../components/ui/Skeleton";
 
 export default function AppRoutes() {
@@ -168,6 +170,9 @@ export default function AppRoutes() {
           >
             <Route index element={<Dashboard />} />
             <Route path="drso" element={<DRSO />} />
+            {podeAcessarModuloLicencas(usuario) && (
+              <Route path="licencas-atestados" element={<LicencasAtestados user={usuario} />} />
+            )}
             {(usuario.is_master === true || ["master", "policial", "p1", "p1_escalante_servico_ordinario", "oficial"].includes(String(usuario.role || "").trim().toLowerCase())) && (
               <Route path="permutas" element={<Permutas user={usuario} />} />
             )}

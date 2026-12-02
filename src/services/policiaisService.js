@@ -21,6 +21,10 @@ export function getPoliciaisBancoHoras() {
   return getPoliciais({ uso: "banco-horas" });
 }
 
+export function getPoliciaisLicencas() {
+  return getPoliciais({ uso: "licencas" });
+}
+
 export function getPoliciaisPermutas() {
   return getPoliciais({ uso: "permutas" });
 }

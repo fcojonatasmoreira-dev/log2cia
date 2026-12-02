@@ -1,6 +1,6 @@
 import {
   Archive, ArrowLeftRight, BookOpen, CalendarCheck, CalendarDays,
-  Car, ChartNoAxesColumnIncreasing, Clock3, FileText, LayoutDashboard,
+  Car, ChartNoAxesColumnIncreasing, Clock3, FileText, HeartPulse, LayoutDashboard,
   MapPinned, Package, UsersRound,
 } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
@@ -18,6 +18,7 @@ const ICONES = {
   carCheck: Car,
   users: UsersRound,
   file: FileText,
+  health: HeartPulse,
   event: CalendarCheck,
   archive: Archive,
 };

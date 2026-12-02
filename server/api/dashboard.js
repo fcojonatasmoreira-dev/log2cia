@@ -1,5 +1,7 @@
 import { calcularDashboardMetrics } from "../../src/utils/dashboardMetrics.js";
 import { normalizarRole, respostaErro, supabaseAdmin, usuarioAutenticado } from "./_server.js";
+import { permissaoLicenca } from "../../src/utils/licencasAtestados.js";
+import { calcularIndicadoresLicencas } from "../../src/utils/licencasIndicadores.js";
 
 const ROLES_DASHBOARD = ["master", "p4", "armeiro", "oficial", "p1", "p1_escalante_servico_ordinario", "policial", "permanente", "permanente da guarda", "user"];
 const PERFIS_GESTAO_BANCO_HORAS = ["master", "p1", "oficial"];
@@ -19,6 +21,34 @@ function assegurarSemErro(resultados) {
   for (const resultado of resultados) if (resultado?.error) throw resultado.error;
 }
 
+function dataLocal() {
+  const partes = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const mapa = Object.fromEntries(partes.map(({ type, value }) => [type, value]));
+  return `${mapa.year}-${mapa.month}-${mapa.day}`;
+}
+
+async function indicadoresLicencas(db, usuario, proprio) {
+  const registros = [];
+  for (let inicio = 0; ; inicio += 1000) {
+    let consulta = db.from("licencas_registros").select("id,categoria,estado,entrega_fisica_status,data_inicio,retorno_previsto").range(inicio, inicio + 999);
+    if (proprio) consulta = consulta.eq("policial_id", usuario.id);
+    const { data, error } = await consulta;
+    if (error) throw error;
+    registros.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  const pericias = [];
+  const idsLts = registros.filter((item) => item.categoria === "LTS").map((item) => item.id);
+  for (let inicio = 0; inicio < idsLts.length; inicio += 200) {
+    const ids = idsLts.slice(inicio, inicio + 200);
+    const { data, error } = await db.from("licencas_pericias")
+      .select("id,registro_id,data_hora,estado,substitui_pericia_id").in("registro_id", ids);
+    if (error) throw error;
+    pericias.push(...(data || []));
+  }
+  return calcularIndicadoresLicencas(registros, pericias, { hoje: dataLocal(), proprio });
+}
+
 export default async function handler(req, res) {
   if (req.method !== "GET") return res.setHeader("Allow", "GET").status(405).json({ error: "Método não permitido." });
   try {
@@ -26,19 +56,21 @@ export default async function handler(req, res) {
     if (!usuario) return;
     const role = roleEfetivo(usuario);
     const modoPolicial = usuario.modo_acesso === "policial";
-    if (modoPolicial && role !== "policial") return respostaErro(res, 403, "O Dashboard pessoal está disponível somente no modo Policial.");
+    if (modoPolicial && role !== "policial" && !permissaoLicenca(usuario, "listar_proprios", { policial_id: usuario.id })) return respostaErro(res, 403, "O Dashboard pessoal está disponível somente no modo Policial.");
     if (!modoPolicial && !ROLES_DASHBOARD.includes(role) && usuario.is_master !== true) return respostaErro(res, 403, "Sem permissão para consultar o painel.");
 
     const db = supabaseAdmin();
     const metrics = { modo: modoPolicial ? "policial" : "administrativo" };
     if (modoPolicial) {
-      const [banco, permutas] = await Promise.all([
+      const [banco, permutas, licencas] = await Promise.all([
         contador(db, "banco_horas_solicitacoes", (query) => query.eq("policial_id", usuario.id).eq("status", "pendente")),
         contador(db, "permutas_servico", (query) => query.or(`solicitante_id.eq.${usuario.id},destinatario_id.eq.${usuario.id}`).in("status", ["AGUARDANDO_CONFIRMACAO", "AGUARDANDO_ANALISE"])),
+        indicadoresLicencas(db, usuario, true),
       ]);
       assegurarSemErro([banco, permutas]);
       metrics.solicitacoesBancoHorasPessoais = banco.count || 0;
       metrics.permutasPessoaisPendentes = permutas.count || 0;
+      metrics.licencas = licencas;
       return res.status(200).json({ metrics });
     }
 
@@ -49,6 +81,9 @@ export default async function handler(req, res) {
     const consultarAnalisePermutas = master || PERFIS_GESTAO_PERMUTAS.includes(role);
     const consultarEscala = master || ["p1", "p1_escalante_servico_ordinario"].includes(role);
     const consultarInventario = master || ["p4", "armeiro", "oficial"].includes(role);
+    const consultarLicencas = permissaoLicenca(usuario, "listar_admin");
+
+    if (consultarLicencas) metrics.licencas = await indicadoresLicencas(db, usuario, false);
 
     const tarefas = {};
     if (consultarEfetivo) tarefas.efetivo = contador(db, "policiais", (query) => query.eq("status", "EM ATIVIDADE"));

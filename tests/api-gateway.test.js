@@ -16,6 +16,7 @@ test("mapeia todos os endpoints existentes e parâmetros dinâmicos", () => {
     ["equipamentos", "equipamentos/index", {}],
     ["oficios", "oficios", {}],
     ["notificacoes", "notificacoes/index", {}],
+    ["licencas", "licencas/index", {}],
     ["presenca", "presenca/index", {}],
     ["permutas", "permutas/index", {}],
     ["policiais", "policiais/index", {}],
@@ -38,12 +39,13 @@ test("todos os handlers reais migrados podem ser carregados pelo runtime Node", 
     "../server/api/banco-horas/index.js", "../server/api/cautelas.js", "../server/api/credenciais.js", "../server/api/dashboard.js", "../server/api/drso/index.js",
     "../server/api/equipamentos/index.js",
     "../server/api/oficios.js", "../server/api/notificacoes/index.js", "../server/api/presenca/index.js", "../server/api/permutas/index.js", "../server/api/policiais/index.js",
+    "../server/api/licencas/index.js",
     "../server/api/policiais/[id].js", "../server/api/policiais/[id]/[action].js",
     "../server/api/radios/index.js",
     "../server/api/viaturas/index.js",
   ];
   const handlers = await Promise.all(modulos.map((caminho) => import(caminho)));
-  assert.equal(handlers.length, 17);
+  assert.equal(handlers.length, 18);
   assert.ok(handlers.every((modulo) => typeof modulo.default === "function"));
 });
 

@@ -1,3 +1,5 @@
+import { podeAcessarModuloLicencas } from "./licencasAtestados.js";
+
 const roleOf = (usuario) => String(usuario?.role || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
 export function modulosDashboard(usuario) {
@@ -20,6 +22,7 @@ export function modulosDashboard(usuario) {
     { titulo: "Escalas DRSO", descricao: "Escalas e voluntariado", caminho: "/drso", icone: "calendar", cor: "orange", mostrar: true },
     { titulo: "Banco de Horas", descricao: "Controle e solicitações", caminho: "/banco-horas", icone: "clock", cor: "cyan", mostrar: policial || master || role === "p1" || isOficial },
     { titulo: "Permutas", descricao: "Trocas de serviço", caminho: "/permutas", icone: "swap", cor: "pink", mostrar: podePermutas },
+    { titulo: "Licenças e Atestados", descricao: "Afastamentos e documentos médicos", caminho: "/licencas-atestados", icone: "health", cor: "blue", mostrar: podeAcessarModuloLicencas(usuario) },
     { titulo: "Acervo / Inventário", descricao: "Bens e materiais", caminho: "/inventario", icone: "inventory", cor: "amber", mostrar: !policial && (master || isP4 || isArmeiro || isOficial) },
     { titulo: "Viaturas", descricao: "Gestão da frota", caminho: "/viaturas", icone: "car", cor: "blue", mostrar: !policial && (master || isP4 || isOficial) },
     { titulo: "Check-in Viaturas", descricao: "Entradas e saídas", caminho: "/checkin-viaturas", icone: "carCheck", cor: "blue", mostrar: policial || role === "policial" || master || isP4 || isOficial },

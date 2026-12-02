@@ -5,11 +5,18 @@ import { criarSessao, lerSessao, trocarModoSessao } from "../server/api/auth/_se
 
 const USER_ID = "10000000-0000-4000-8000-000000000001";
 
+function dataRelativa(dias) {
+  const atual = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza" }).format(new Date());
+  const data = new Date(`${atual}T12:00:00-03:00`);
+  data.setDate(data.getDate() + dias);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza" }).format(data);
+}
+
 function resposta() {
   return { statusCode: 200, status(code) { this.statusCode = code; return this; }, setHeader() {}, json(body) { this.body = body; return this; } };
 }
 
-async function executar({ role = "master", modo = "administrativo", actorId = USER_ID } = {}) {
+async function executar({ role = "master", modo = "administrativo", actorId = USER_ID, registrosLicencas = [], periciasLicencas = [] } = {}) {
   const anterior = { fetch: globalThis.fetch, secret: process.env.SESSION_SECRET, url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY };
   const chamadas = [];
   process.env.SESSION_SECRET = "segredo-de-teste-com-comprimento-superior-a-32-caracteres";
@@ -30,6 +37,14 @@ async function executar({ role = "master", modo = "administrativo", actorId = US
       if (url.pathname.endsWith("/permutas_servico_escala")) count = 4;
       if (url.pathname.endsWith("/viaturas")) count = url.searchParams.get("situacao")?.includes("baixada") ? 1 : url.searchParams.get("situacao")?.includes("operando") ? 1 : url.searchParams.get("situacao")?.includes("manutencao") ? 1 : 4;
       return new Response(null, { status: 200, headers: { "content-range": `*/${count}` } });
+    }
+    if (url.pathname === "/rest/v1/licencas_registros") {
+      const proprios = url.searchParams.get("policial_id") === `eq.${actorId}`;
+      return Response.json((proprios ? registrosLicencas.filter((item) => item.policial_id === actorId) : registrosLicencas).slice(0, 1000));
+    }
+    if (url.pathname === "/rest/v1/licencas_pericias") {
+      const ids = url.searchParams.get("registro_id")?.match(/in\.\((.*)\)/)?.[1]?.split(",") || [];
+      return Response.json(periciasLicencas.filter((item) => ids.includes(item.registro_id)));
     }
     if (["/rest/v1/cautelas", "/rest/v1/equipamentos"].includes(url.pathname)) return Response.json([]);
     return Response.json({ message: `Requisição inesperada: ${method} ${url.pathname}` }, { status: 404 });
@@ -66,7 +81,14 @@ test("Master em modo Administrativo recebe somente os indicadores com fonte auto
 test("modo Policial retorna apenas contagens pessoais e filtra com a identidade da sessão", async () => {
   const resultado = await executar({ role: "master", modo: "policial" });
   assert.equal(resultado.status, 200);
-  assert.deepEqual(resultado.body.metrics, { modo: "policial", solicitacoesBancoHorasPessoais: 2, permutasPessoaisPendentes: 3 });
+  assert.deepEqual(resultado.body.metrics, {
+    modo: "policial", solicitacoesBancoHorasPessoais: 2, permutasPessoaisPendentes: 3,
+    licencas: {
+      total: 0, atestadosAtivos: 0, ltsAtivas: 0, aguardandoEntrega: 0, afastamentosAtivos: 0,
+      aguardandoPericia: 0, periciasAgendadas: 0, faltasPendentesReagendamento: 0, retornosProximos: 0,
+      proximosRetornos: [], proximaPericia: null,
+    },
+  });
   const banco = resultado.chamadas.find(({ url }) => url.pathname.endsWith("/banco_horas_solicitacoes"));
   const permutas = resultado.chamadas.find(({ url }) => url.pathname.endsWith("/permutas_servico"));
   assert.equal(banco.url.searchParams.get("policial_id"), `eq.${USER_ID}`);
@@ -89,4 +111,76 @@ test("Oficial comum não pode abrir Dashboard no modo Policial", async () => {
   const resultado = await executar({ role: "oficial", modo: "policial" });
   assert.equal(resultado.status, 403);
   assert.equal(resultado.chamadas.some(({ url }) => url.pathname !== "/rest/v1/policiais"), false);
+});
+
+test("modo Policial de P1 e Master consulta apenas dados próprios de Licenças", async () => {
+  for (const role of ["policial", "p1", "master"]) {
+    const resultado = await executar({ role, modo: "policial" });
+    assert.equal(resultado.status, 200);
+    const consulta = resultado.chamadas.find(({ url }) => url.pathname.endsWith("/licencas_registros"));
+    assert.equal(consulta.url.searchParams.get("policial_id"), `eq.${USER_ID}`);
+  }
+});
+
+test("P1 e Oficial administrativos recebem indicadores médicos administrativos sem campos restritos", async () => {
+  for (const role of ["p1", "oficial"]) {
+    const resultado = await executar({ role });
+    assert.equal(resultado.status, 200);
+    assert.equal(resultado.body.metrics.licencas.total, 0);
+    const consulta = resultado.chamadas.find(({ url }) => url.pathname.endsWith("/licencas_registros"));
+    assert.ok(consulta);
+    assert.equal(consulta.url.searchParams.get("select"), "id,categoria,estado,entrega_fisica_status,data_inicio,retorno_previsto");
+    assert.doesNotMatch(consulta.url.searchParams.get("select"), /cid|medico|crm|anexo|dados_restritos/i);
+  }
+});
+
+test("P1 escalante não recebe indicadores clínicos nem consulta os registros do módulo", async () => {
+  const resultado = await executar({ role: "p1_escalante_servico_ordinario" });
+  assert.equal(resultado.status, 200);
+  assert.equal("licencas" in resultado.body.metrics, false);
+  assert.equal(resultado.chamadas.some(({ url }) => url.pathname.endsWith("/licencas_registros") || url.pathname.endsWith("/licencas_pericias")), false);
+});
+
+test("indicadores próprios contam somente os registros da identidade autenticada", async () => {
+  const ownId = "70000000-0000-4000-8000-000000000001";
+  const otherId = "70000000-0000-4000-8000-000000000002";
+  const resultado = await executar({ role: "policial", modo: "policial", registrosLicencas: [
+    { id: ownId, policial_id: USER_ID, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "PENDENTE", data_inicio: "2026-12-01", retorno_previsto: "2026-12-08" },
+    { id: otherId, policial_id: "10000000-0000-4000-8000-000000000009", categoria: "ATESTADO", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: "2026-12-01", retorno_previsto: "2026-12-02" },
+  ] });
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.metrics.licencas.total, 1);
+  assert.equal(resultado.body.metrics.licencas.ltsAtivas, 1);
+  assert.equal(resultado.body.metrics.licencas.aguardandoEntrega, 1);
+  const chamada = resultado.chamadas.find(({ url }) => url.pathname.endsWith("/licencas_registros"));
+  assert.equal(chamada.url.searchParams.get("policial_id"), `eq.${USER_ID}`);
+  assert.equal(JSON.stringify(resultado.body).includes(otherId), false);
+});
+
+test("contagens administrativas dos quatro recortes usam critérios compartilhados com a listagem", async () => {
+  const registros = [
+    { id: "espera", policial_id: USER_ID, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-1), retorno_previsto: dataRelativa(20) },
+    { id: "agenda", policial_id: USER_ID, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-1), retorno_previsto: dataRelativa(20) },
+    { id: "falta", policial_id: USER_ID, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-1), retorno_previsto: dataRelativa(20) },
+    { id: "reagendada", policial_id: USER_ID, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-1), retorno_previsto: dataRelativa(20) },
+    { id: "retorno", policial_id: USER_ID, categoria: "ATESTADO", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-1), retorno_previsto: dataRelativa(7) },
+  ];
+  const pericias = [
+    { id: "agenda-1", registro_id: "agenda", estado: "AGENDADA", data_hora: new Date(Date.now() + 3_600_000).toISOString() },
+    { id: "agenda-2", registro_id: "agenda", estado: "AGENDADA", data_hora: new Date(Date.now() + 7_200_000).toISOString() },
+    { id: "falta-1", registro_id: "falta", estado: "FALTA" },
+    { id: "falta-2", registro_id: "reagendada", estado: "FALTA" },
+    { id: "reagenda-1", registro_id: "reagendada", estado: "AGENDADA", substitui_pericia_id: "falta-2", data_hora: new Date(Date.now() + 10_800_000).toISOString() },
+  ];
+  for (const role of ["p1", "oficial", "master"]) {
+    const resultado = await executar({ role, registrosLicencas: registros, periciasLicencas: pericias });
+    assert.equal(resultado.status, 200, role);
+    assert.deepEqual({
+      aguardandoPericia: resultado.body.metrics.licencas.aguardandoPericia,
+      periciasAgendadas: resultado.body.metrics.licencas.periciasAgendadas,
+      faltasPendentes: resultado.body.metrics.licencas.faltasPendentesReagendamento,
+      retornosProximos: resultado.body.metrics.licencas.retornosProximos,
+    }, { aguardandoPericia: 2, periciasAgendadas: 2, faltasPendentes: 1, retornosProximos: 1 }, role);
+    assert.doesNotMatch(JSON.stringify(resultado.body.metrics.licencas), /cid|medico|crm|anexo/i);
+  }
 });

@@ -115,3 +115,26 @@ bash tests/postgres/run-permutas-validation.sh NOME_DO_CONTAINER
 Não reutilize o container após a criação dos bancos de teste. Para repetir,
 inicie outro PostgreSQL 17.6 vazio. Nenhuma instrução desta seção acessa o
 Supabase.
+
+## Validação local de notificações de Licenças
+
+`run-licencas-notificacoes.sh` cria um schema central fictício compatível com
+as extensões instaladas de Permutas, Banco de Horas e Controle de Escala,
+aplica a migration de notificações e testa destinatários, unidade ausente,
+privacidade, rollback, recursão, preservação de outros módulos e conflito
+concorrente para a mesma chave de evento. Também aplica a RPC restrita de
+marcação de leitura e verifica referências, destinatário, idempotência,
+permissões diretas e chamadas simultâneas. Ele exige um container **novo** de
+PostgreSQL 17.6 com rede desativada, sem portas publicadas, e não apaga nem
+reutiliza bancos existentes.
+
+Inicie um novo container como descrito acima, usando `--network=none` e sem
+`--publish`, por exemplo `--name log2cia-lic-notif-pg-test`. Depois execute:
+
+```bash
+bash tests/postgres/run-licencas-notificacoes.sh log2cia-lic-notif-pg-test
+```
+
+O runner verifica tag, versão, isolamento de rede e ausência de portas antes
+de criar o banco de fixtures. Ao terminar, interrompa o container para que
+`--rm` descarte todo o ambiente fictício.

@@ -97,7 +97,8 @@ export default function NotificacoesMenu() {
         setNaoLidas((quantidade) => Math.max(0, quantidade - 1));
       }
       if (!montado.current) return;
-      if (item.banco_horas_solicitacao_id) navegar(`/banco-horas?solicitacao_id=${encodeURIComponent(item.banco_horas_solicitacao_id)}`);
+      if (item.licenca_registro_id) navegar(`/licencas-atestados?id=${encodeURIComponent(item.licenca_registro_id)}`);
+      else if (item.banco_horas_solicitacao_id) navegar(`/banco-horas?solicitacao_id=${encodeURIComponent(item.banco_horas_solicitacao_id)}`);
       else if (item.abrir_controle_escala) navegar(`/permutas?visao=controle_escala&permuta_id=${encodeURIComponent(item.permuta_id)}`);
       else navegar(`/permutas?permuta_id=${encodeURIComponent(item.permuta_id)}`);
     } catch (error) {

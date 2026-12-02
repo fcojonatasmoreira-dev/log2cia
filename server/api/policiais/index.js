@@ -21,6 +21,7 @@ export function autorizarLeituraPoliciais(usuario, uso) {
     "nova-cautela": ["p4", "armeiro"],
     livro: ["p1", "permanente", "permanente da guarda", "armeiro", "oficial", "p1_escalante_servico_ordinario"],
     "banco-horas": ["p1", "oficial"],
+    licencas: ["p1", "oficial"],
     permutas: ["policial", "p1", "p1_escalante_servico_ordinario", "oficial"],
     "permutas-calendario": ["p1", "p1_escalante_servico_ordinario", "oficial"],
     ativos: PERFIS_SISTEMA.filter((perfil) => perfil !== "master"),
@@ -65,6 +66,12 @@ export default async function handler(req, res) {
       if (uso === "permutas" && usuario.modo_acesso !== "policial") {
         return respostaErro(res, 403, "A seleção de substituto está disponível somente no modo Policial.");
       }
+      if (uso === "licencas" && usuario.modo_acesso !== "administrativo") {
+        return respostaErro(res, 403, "A consulta administrativa de efetivo exige o modo Administrativo.");
+      }
+      if (uso === "licencas" && role === "p1" && !usuario.unidade) {
+        return respostaErro(res, 403, "A unidade do P1 não está definida para consultar o efetivo.");
+      }
       if (!autorizarLeituraPoliciais(usuario, uso)) {
         return respostaErro(res, 403, "Você não tem permissão para consultar estes dados do efetivo.");
       }
@@ -105,10 +112,15 @@ export default async function handler(req, res) {
       }
       const campos = uso === "gestao"
         ? CAMPOS_LEITURA
+        : uso === "licencas"
+          ? "id, nome_completo, nome_guerra, matricula, posto_graduacao, numeral, unidade, status"
         : "id, nome_completo, nome_guerra, matricula, posto_graduacao, numeral, unidade, status";
-      const { data, error } = await db.from("policiais").select(campos).order("nome_guerra", { ascending: true });
+      let consulta = db.from("policiais").select(campos);
+      if (uso === "licencas" && role === "p1") consulta = consulta.eq("unidade", usuario.unidade);
+      const { data, error } = await consulta.order("nome_guerra", { ascending: true });
       if (error) throw error;
-      const policiais = (data || []).map((policial) => {
+      const lista = data || [];
+      const policiais = lista.map((policial) => {
         const seguro = semSenha(policial);
         if (role === "oficial") delete seguro.role;
         if (!ehMaster) delete seguro.drso_escalante;

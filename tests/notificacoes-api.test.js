@@ -11,7 +11,7 @@ function resposta() {
   return { statusCode: 200, status(valor) { this.statusCode = valor; return this; }, setHeader() {}, json(body) { this.body = body; return this; } };
 }
 
-async function executar({ metodo = "GET", perfil = "p1", modo = null, body, sessaoValida = true, notificacao = null, notificacoes = null, erroReconciliacao = null } = {}) {
+async function executar({ metodo = "GET", perfil = "p1", modo = null, body, sessaoValida = true, notificacao = null, notificacoes = null, erroReconciliacao = null, registrosLicencaProprios = [] } = {}) {
   const anterior = {
     fetch: globalThis.fetch,
     segredo: process.env.SESSION_SECRET,
@@ -19,6 +19,11 @@ async function executar({ metodo = "GET", perfil = "p1", modo = null, body, sess
     chave: process.env.SUPABASE_SERVICE_ROLE_KEY,
   };
   const chamadas = [];
+  const notificacoesMock = notificacoes || [notificacao || {
+    id: NOTIFICACAO_ID, destinatario_id: USUARIO_ID, permuta_id: PERMUTA_ID,
+    tipo: "PERMUTA_DEFERIDA", mensagem_disponivel: true,
+    criado_em: "2026-11-24T12:00:00Z", lida_em: null,
+  }];
   process.env.SESSION_SECRET = "segredo-de-teste-com-comprimento-superior-a-32-caracteres";
   process.env.SUPABASE_URL = "https://supabase.mock.invalid";
   process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test-only";
@@ -32,6 +37,11 @@ async function executar({ metodo = "GET", perfil = "p1", modo = null, body, sess
     if (url.pathname === "/rest/v1/permutas_servico" && url.searchParams.get("select") !== "*") {
       return Response.json([{ id: PERMUTA_ID, solicitante_id: USUARIO_ID, destinatario_id: "40000000-0000-4000-8000-000000000001" }]);
     }
+    if (url.pathname === "/rest/v1/licencas_registros") {
+      const id = url.searchParams.get("id")?.replace(/^eq\./, "");
+      if (id) return Response.json(registrosLicencaProprios.some((registro) => registro.id === id) ? { id, policial_id: USUARIO_ID } : null);
+      return Response.json(registrosLicencaProprios.map(({ id: registroId }) => ({ id: registroId })));
+    }
     if (url.pathname === "/rest/v1/rpc/permutas_notificacoes_reconciliar_v1") {
       if (erroReconciliacao) return Response.json(erroReconciliacao, { status: 400 });
       return Response.json(1);
@@ -41,9 +51,13 @@ async function executar({ metodo = "GET", perfil = "p1", modo = null, body, sess
       const tiposPermitidos = filtroTipo.match(/in\.\((.*)\)/)?.[1]?.split(",") || null;
       const filtroPermuta = url.searchParams.get("permuta_id") || "";
       const idsPermutas = filtroPermuta.match(/in\.\((.*)\)/)?.[1]?.split(",") || null;
-      const registros = notificacoes || [notificacao || { tipo: "PERMUTA_DEFERIDA", permuta_id: PERMUTA_ID, lida_em: null }];
-      const quantidade = registros.filter((item) => (!tiposPermitidos || tiposPermitidos.includes(item.tipo))
+      const filtroLicenca = url.searchParams.get("licenca_registro_id") || "";
+      const idsLicenca = filtroLicenca.match(/in\.\((.*)\)/)?.[1]?.split(",") || null;
+      const quantidade = notificacoesMock.filter((item) => (!tiposPermitidos || tiposPermitidos.includes(item.tipo))
         && (!idsPermutas || idsPermutas.includes(item.permuta_id))
+        && (!idsLicenca || idsLicenca.includes(item.licenca_registro_id))
+        && (!url.searchParams.has("destinatario_id") || !item.destinatario_id || item.destinatario_id === USUARIO_ID)
+        && (!url.searchParams.has("id") || item.id === url.searchParams.get("id")?.replace(/^eq\./, ""))
         && (!url.searchParams.has("lida_em") || item.lida_em == null)).length;
       return new Response(null, { status: 200, headers: { "content-range": `*/${quantidade}` } });
     }
@@ -53,15 +67,32 @@ async function executar({ metodo = "GET", perfil = "p1", modo = null, body, sess
       if (filtroTipo && !permitidos.length && !filtroTipo.includes("PERMUTA_DEFERIDA")) return Response.json([]);
       const filtroPermuta = url.searchParams.get("permuta_id") || "";
       const idsPermutas = filtroPermuta.match(/in\.\((.*)\)/)?.[1]?.split(",") || [];
-      const candidatos = notificacoes || [notificacao || {
-        id: NOTIFICACAO_ID, destinatario_id: "nao-deve-ser-retornado", permuta_id: PERMUTA_ID,
-        tipo: "PERMUTA_DEFERIDA", mensagem_disponivel: true, criado_em: "2026-11-24T12:00:00Z", lida_em: null,
-      }];
-      return Response.json(candidatos.filter((item) => (!permitidos.length || permitidos.includes(item.tipo))
-        && (!idsPermutas.length || idsPermutas.includes(item.permuta_id))));
+      const filtroLicenca = url.searchParams.get("licenca_registro_id") || "";
+      const idsLicenca = filtroLicenca.match(/in\.\((.*)\)/)?.[1]?.split(",") || [];
+      const id = url.searchParams.get("id")?.replace(/^eq\./, "");
+      return Response.json(notificacoesMock.filter((item) => (!permitidos.length || permitidos.includes(item.tipo))
+        && (!idsPermutas.length || idsPermutas.includes(item.permuta_id))
+        && (!idsLicenca.length || idsLicenca.includes(item.licenca_registro_id))
+        && (!url.searchParams.has("destinatario_id") || !item.destinatario_id || item.destinatario_id === USUARIO_ID)
+        && (!id || item.id === id)
+        && (!url.searchParams.has("lida_em") || item.lida_em == null))
+        .map((item) => url.searchParams.get("select") === "id" ? { id: item.id } : item));
     }
     if (url.pathname === "/rest/v1/notificacoes_internas" && method === "PATCH") {
       return Response.json([{ id: NOTIFICACAO_ID }]);
+    }
+    if (url.pathname === "/rest/v1/rpc/notificacoes_marcar_lidas_v1") {
+      const dados = JSON.parse(init.body || "{}");
+      let atualizadas = 0;
+      for (const item of notificacoesMock) {
+        if (dados.p_notificacao_ids?.includes(item.id)
+          && (!item.destinatario_id || item.destinatario_id === dados.p_destinatario_id)
+          && item.lida_em == null) {
+          item.lida_em = "2026-12-02T12:00:00.000Z";
+          atualizadas += 1;
+        }
+      }
+      return Response.json(atualizadas);
     }
     if (url.pathname === "/rest/v1/permutas_servico_manifestacoes") {
       return Response.json([{ permuta_id: PERMUTA_ID, data_servico: "2026-12-01", turno: "A" }]);
@@ -110,31 +141,50 @@ test("listagem usa identidade da sessão, contagem exata e descrição sem corpo
   assert.ok(!JSON.stringify(resultado.body).includes("nao-deve-ser-retornado"));
 });
 
-test("marcar lida restringe a mutação ao destinatário da sessão", async () => {
-  const resultado = await executar({ metodo: "PATCH", body: { acao: "marcar_lida", id: NOTIFICACAO_ID } });
+test("marcar lida usa RPC e deriva destinatário exclusivamente da sessão", async () => {
+  const resultado = await executar({ metodo: "PATCH", body: {
+    acao: "marcar_lida", id: NOTIFICACAO_ID, destinatario_id: "40000000-0000-4000-8000-000000000099",
+  } });
   assert.equal(resultado.status, 200);
-  const chamada = resultado.chamadas.find((item) => item.method === "PATCH");
-  assert.equal(chamada.url.searchParams.get("destinatario_id"), `eq.${USUARIO_ID}`);
-  assert.equal(chamada.url.searchParams.get("id"), `eq.${NOTIFICACAO_ID}`);
-  assert.deepEqual(chamada.body, { lida_em: chamada.body.lida_em });
+  const chamada = resultado.chamadas.find((item) => item.url.pathname === "/rest/v1/rpc/notificacoes_marcar_lidas_v1");
+  assert.deepEqual(chamada.body, { p_destinatario_id: USUARIO_ID, p_notificacao_ids: [NOTIFICACAO_ID] });
+  assert.equal(resultado.chamadas.some((item) => item.method === "PATCH"), false);
+  assert.equal(resultado.body.atualizadas, 1);
+});
+
+test("marcação única mantém perfis e modos e sempre envia o ator autenticado", async () => {
+  for (const [perfil, modo] of [
+    ["policial", "policial"], ["p1", "policial"], ["p1", "administrativo"],
+    ["oficial", "administrativo"], ["master", "administrativo"], ["master", "policial"],
+  ]) {
+    const resultado = await executar({ perfil, modo, metodo: "PATCH", body: { acao: "marcar_lida", id: NOTIFICACAO_ID } });
+    assert.equal(resultado.status, 200, `${perfil}/${modo}`);
+    const chamada = resultado.chamadas.find((item) => item.url.pathname === "/rest/v1/rpc/notificacoes_marcar_lidas_v1");
+    assert.equal(chamada?.body.p_destinatario_id, USUARIO_ID, `${perfil}/${modo}`);
+  }
 });
 
 test("marcar todas altera somente avisos não lidos do destinatário autenticado", async () => {
   const resultado = await executar({ metodo: "PATCH", body: { acao: "marcar_todas_lidas" } });
   assert.equal(resultado.status, 200);
-  const chamada = resultado.chamadas.find((item) => item.method === "PATCH");
-  assert.equal(chamada.url.searchParams.get("destinatario_id"), `eq.${USUARIO_ID}`);
-  assert.equal(chamada.url.searchParams.get("lida_em"), "is.null");
-  assert.equal("id" in chamada.body, false);
+  const chamada = resultado.chamadas.find((item) => item.url.pathname === "/rest/v1/rpc/notificacoes_marcar_lidas_v1");
+  assert.deepEqual(chamada.body, { p_destinatario_id: USUARIO_ID, p_notificacao_ids: [NOTIFICACAO_ID] });
+  assert.ok(resultado.chamadas.some((item) => item.method === "GET" && item.url.searchParams.get("destinatario_id") === `eq.${USUARIO_ID}`
+    && item.url.searchParams.get("lida_em") === "is.null"));
+  assert.equal(resultado.chamadas.some((item) => item.method === "PATCH"), false);
+  assert.equal(resultado.body.atualizadas, 1);
 });
 
 test("marcar todas no modo Policial não altera avisos administrativos ocultos", async () => {
   const resultado = await executar({ perfil: "p1", modo: "policial", metodo: "PATCH", body: { acao: "marcar_todas_lidas" } });
   assert.equal(resultado.status, 200);
-  const atualizacoes = resultado.chamadas.filter((item) => item.method === "PATCH");
-  assert.equal(atualizacoes.length, 2);
-  const filtros = atualizacoes.map((item) => item.url.searchParams.get("tipo") || "");
+  const chamadasRPC = resultado.chamadas.filter((item) => item.url.pathname === "/rest/v1/rpc/notificacoes_marcar_lidas_v1");
+  assert.equal(chamadasRPC.length, 1);
+  const buscas = resultado.chamadas.filter((item) => item.method === "GET" && item.url.pathname === "/rest/v1/notificacoes_internas");
+  const filtros = buscas.map((item) => item.url.searchParams.get("tipo") || "");
   assert.ok(filtros.every((filtro) => !filtro.includes("PERMUTA_AGUARDANDO_ANALISE") && !filtro.includes("BANCO_HORAS_NOVA")));
+  assert.equal(chamadasRPC[0].body.p_destinatario_id, USUARIO_ID);
+  assert.equal(resultado.chamadas.some((item) => item.method === "PATCH"), false);
 });
 
 test("não autenticados e perfis fora do módulo não consultam notificações", async () => {
@@ -167,7 +217,7 @@ test("Oficial e Master reconciliam pendências antigas com identidade da sessão
 test("marcação em nome de terceiro e ações inválidas são rejeitadas antes da escrita", async () => {
   const resultado = await executar({ metodo: "PATCH", body: { acao: "marcar_lida", id: "nao-e-uuid" } });
   assert.equal(resultado.status, 400);
-  assert.equal(resultado.chamadas.some((item) => item.method === "PATCH"), false);
+  assert.equal(resultado.chamadas.some((item) => item.url.pathname === "/rest/v1/rpc/notificacoes_marcar_lidas_v1"), false);
 });
 
 test("notificação de Banco de Horas contém somente referência e texto genérico", async () => {
@@ -212,6 +262,63 @@ test("P1 no modo Policial recebe notificações de participante, sem fila admini
   assert.ok(filtrosTipo.every((filtro) => !filtro.includes("PERMUTA_AGUARDANDO_ANALISE")));
 });
 
+test("notificações médicas do modo Policial são limitadas aos registros do titular e usam texto genérico", async () => {
+  const registroProprio = "70000000-0000-4000-8000-000000000001";
+  const registroAlheio = "70000000-0000-4000-8000-000000000002";
+  const resultado = await executar({ perfil: "policial", modo: "policial", registrosLicencaProprios: [{ id: registroProprio }], notificacoes: [
+    { id: "20000000-0000-4000-8000-000000000031", licenca_registro_id: registroProprio, tipo: "LICENCA_PERICIA_AGENDADA", criado_em: "2026-12-01T10:00:00Z", lida_em: null },
+    { id: "20000000-0000-4000-8000-000000000032", licenca_registro_id: registroAlheio, tipo: "LICENCA_PERICIA_FALTA", criado_em: "2026-12-01T11:00:00Z", lida_em: null },
+  ] });
+  assert.equal(resultado.status, 200);
+  const item = resultado.body.notificacoes.find((notificacaoItem) => notificacaoItem.licenca_registro_id);
+  assert.equal(item.licenca_registro_id, registroProprio);
+  assert.equal(item.tipo, "Perícia agendada");
+  assert.equal(item.descricao, "Uma perícia foi agendada.");
+  assert.equal(/CID|diagn[oó]stico|m[eé]dico|CRM|observa/i.test(JSON.stringify(resultado.body)), false);
+  const consultasLicencas = resultado.chamadas.filter(({ url }) => url.pathname === "/rest/v1/notificacoes_internas" && url.searchParams.has("licenca_registro_id"));
+  assert.ok(consultasLicencas.every(({ url }) => url.searchParams.get("destinatario_id") === `eq.${USUARIO_ID}`));
+  assert.ok(consultasLicencas.every(({ url }) => url.searchParams.get("licenca_registro_id")?.includes(registroProprio)));
+});
+
+test("notification de Licenças abre o registro detalhado, que volta a validar a autorização", async () => {
+  const resultado = await executar({ perfil: "p1", notificacao: {
+    id: NOTIFICACAO_ID, destinatario_id: USUARIO_ID, permuta_id: null,
+    licenca_registro_id: "70000000-0000-4000-8000-000000000001", tipo: "LICENCA_ENTREGA_FISICA_PENDENTE",
+    criado_em: "2026-12-01T10:00:00Z", lida_em: null,
+  } });
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.notificacoes[0].licenca_registro_id, "70000000-0000-4000-8000-000000000001");
+});
+
+test("modo Administrativo apresenta apenas tipos administrativos de Licenças com texto seguro", async () => {
+  const registro = "70000000-0000-4000-8000-000000000001";
+  const resultado = await executar({ perfil: "oficial", notificacao: {
+    id: NOTIFICACAO_ID, destinatario_id: USUARIO_ID, permuta_id: null, licenca_registro_id: registro,
+    tipo: "LICENCA_ENTREGA_FISICA_PENDENTE", criado_em: "2026-12-01T10:00:00Z", lida_em: null,
+  } });
+  assert.equal(resultado.status, 200);
+  assert.deepEqual(resultado.body.notificacoes[0], {
+    id: NOTIFICACAO_ID, permuta_id: null, licenca_registro_id: registro, tipo: "Entrega física pendente",
+    descricao: "A apresentação física do documento está pendente.", criado_em: "2026-12-01T10:00:00Z", lida_em: null,
+  });
+  const consulta = resultado.chamadas.find(({ url, method }) => method === "GET" && url.pathname === "/rest/v1/notificacoes_internas");
+  assert.ok(consulta.url.searchParams.get("tipo").includes("LICENCA_ENTREGA_FISICA_PENDENTE"));
+  assert.equal(consulta.url.searchParams.get("destinatario_id"), `eq.${USUARIO_ID}`);
+  assert.equal(/CID|diagn[oó]stico|m[eé]dico|CRM|observa/i.test(JSON.stringify(resultado.body)), false);
+});
+
+test("marcação de leitura de aviso médico no modo Policial revalida titularidade e nega terceiros", async () => {
+  const registroAlheio = "70000000-0000-4000-8000-000000000099";
+  const resultado = await executar({ perfil: "policial", modo: "policial", metodo: "PATCH",
+    registrosLicencaProprios: [],
+    notificacao: { id: NOTIFICACAO_ID, destinatario_id: USUARIO_ID, licenca_registro_id: registroAlheio, tipo: "LICENCA_PERICIA_FALTA", criado_em: "2026-12-01T10:00:00Z", lida_em: null },
+    body: { acao: "marcar_lida", id: NOTIFICACAO_ID },
+  });
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.atualizadas, 0);
+  assert.equal(resultado.chamadas.some(({ url }) => url.pathname === "/rest/v1/rpc/notificacoes_marcar_lidas_v1"), false);
+});
+
 test("modo Policial vê atualizações de escala somente para permutas próprias", async () => {
   const outraPermuta = "30000000-0000-4000-8000-000000000099";
   const resultado = await executar({ perfil: "p1", modo: "policial", notificacoes: [
@@ -234,9 +341,11 @@ test("modo Administrativo filtra listas, contagem e marcação às categorias ad
   assert.ok(consultas.every((item) => !(item.url.searchParams.get("tipo") || "").includes("PERMUTA_RECEBIDA")));
 
   const marcar = await executar({ perfil: "master", metodo: "PATCH", body: { acao: "marcar_todas_lidas" } });
-  const atualizacao = marcar.chamadas.find((item) => item.method === "PATCH");
+  const atualizacao = marcar.chamadas.find((item) => item.method === "GET" && item.url.pathname === "/rest/v1/notificacoes_internas"
+    && item.url.searchParams.has("lida_em"));
   assert.ok((atualizacao.url.searchParams.get("tipo") || "").includes("BANCO_HORAS_NOVA"));
   assert.ok(!(atualizacao.url.searchParams.get("tipo") || "").includes("BANCO_HORAS_DEFERIDA"));
+  assert.equal(marcar.chamadas.some((item) => item.method === "PATCH"), false);
 });
 
 test("permutas, Banco de Horas e Controle de Escala aparecem juntos na mesma resposta", async () => {

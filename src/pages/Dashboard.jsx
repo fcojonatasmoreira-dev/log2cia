@@ -8,6 +8,7 @@ import { getDashboardMetrics } from "../services/dashboardService";
 import { listarNotificacoes } from "../services/notificacoesService";
 import { podeVerAlertasDashboard } from "../utils/dashboardAccess";
 import { saudacaoOficial } from "../utils/dashboardGreeting";
+import { FILTROS_INDICADORES_LICENCAS } from "../utils/licencasIndicadores";
 import ModuleNavigation from "../components/layout/ModuleNavigation";
 import { Skeleton, SkeletonCard, SkeletonText } from "../components/ui/Skeleton";
 
@@ -34,6 +35,10 @@ function cartoesDoResumo(usuario, metrics = {}) {
   if (policial) return [
     { titulo: "Banco de Horas", valor: metrics.solicitacoesBancoHorasPessoais, legenda: "Solicitações aguardando análise", icone: Clock3, cor: "sky", rota: "/banco-horas" },
     { titulo: "Permutas", valor: metrics.permutasPessoaisPendentes, legenda: "Solicitações em andamento", icone: ArrowRight, cor: "violet", rota: "/permutas" },
+    ...(metrics.licencas ? [
+      { titulo: "Meus Atestados e Licenças", valor: metrics.licencas.total, legenda: "Registros próprios", icone: FileText, cor: "blue", rota: "/licencas-atestados" },
+      { titulo: "Pendências próprias", valor: metrics.licencas.aguardandoEntrega + metrics.licencas.aguardandoPericia + metrics.licencas.faltasPendentesReagendamento, legenda: "Entrega física e etapas administrativas", icone: ShieldAlert, cor: "amber", rota: "/licencas-atestados?pendente=sim" },
+    ] : []),
   ].filter((item) => item.valor !== undefined);
 
   const itens = [];
@@ -43,6 +48,16 @@ function cartoesDoResumo(usuario, metrics = {}) {
   if (metrics.permutasAguardandoAnalise !== undefined) itens.push({ titulo: "Permutas", valor: metrics.permutasAguardandoAnalise, legenda: "Aguardando análise administrativa", icone: ArrowRight, cor: "violet", rota: "/permutas" });
   if (metrics.permutasAguardandoAplicacao !== undefined) itens.push({ titulo: "Controle de Escala", valor: metrics.permutasAguardandoAplicacao, legenda: "Serviços deferidos aguardando aplicação", icone: CalendarDays, cor: "blue", rota: "/permutas" });
   if (metrics.revisoesEscalaNecessarias !== undefined && metrics.revisoesEscalaNecessarias > 0) itens.push({ titulo: "Revisões de escala", valor: metrics.revisoesEscalaNecessarias, legenda: "Revisões que precisam de conferência", icone: ShieldAlert, cor: "rose", rota: "/permutas" });
+  if (metrics.licencas) {
+    itens.push({ titulo: "Atestados ativos", valor: metrics.licencas.atestadosAtivos, legenda: "Afastamentos por atestado em andamento", icone: FileText, cor: "emerald", rota: "/licencas-atestados?categoria=ATESTADO&estado=EM_ACOMPANHAMENTO" });
+    itens.push({ titulo: "LTS ativas", valor: metrics.licencas.ltsAtivas, legenda: "Licenças em acompanhamento", icone: FileText, cor: "amber", rota: "/licencas-atestados?categoria=LTS&estado=EM_ACOMPANHAMENTO" });
+    itens.push({ titulo: "Entrega física pendente", valor: metrics.licencas.aguardandoEntrega, legenda: "Documentos aguardando apresentação", icone: FileText, cor: "amber", rota: "/licencas-atestados?pendente=sim" });
+    itens.push({ titulo: "LTS aguardando perícia", valor: metrics.licencas.aguardandoPericia, legenda: "Licenças em acompanhamento sem perícia ativa ou realizada", icone: CalendarDays, cor: "violet", rota: `/licencas-atestados?indicador=${FILTROS_INDICADORES_LICENCAS.aguardandoPericia}` });
+    itens.push({ titulo: "Perícias agendadas", valor: metrics.licencas.periciasAgendadas, legenda: "LTS com perícia agendada", icone: CalendarDays, cor: "blue", rota: `/licencas-atestados?indicador=${FILTROS_INDICADORES_LICENCAS.periciasAgendadas}` });
+    itens.push({ titulo: "Faltas sem novo agendamento", valor: metrics.licencas.faltasPendentesReagendamento, legenda: "LTS com falta sem agendamento posterior", icone: ShieldAlert, cor: "rose", rota: `/licencas-atestados?indicador=${FILTROS_INDICADORES_LICENCAS.faltasPendentes}` });
+    itens.push({ titulo: "Policiais afastados", valor: metrics.licencas.afastamentosAtivos, legenda: "Atestados e LTS ativos hoje", icone: UsersRound, cor: "emerald", rota: "/licencas-atestados?estado=EM_ACOMPANHAMENTO" });
+    itens.push({ titulo: "Retornos nos próximos 7 dias", valor: metrics.licencas.retornosProximos, legenda: "Previsões de retorno próximas", icone: Clock3, cor: "sky", rota: `/licencas-atestados?indicador=${FILTROS_INDICADORES_LICENCAS.retornosProximos}` });
+  }
   if (metrics.inventario) {
     const inventario = metrics.inventario;
     itens.push({ titulo: "Armamentos disponíveis", valor: inventario.armamentosDisponiveis, legenda: "Disponíveis na reserva", icone: FileText, cor: "blue", rota: "/inventario" });
@@ -144,6 +159,7 @@ export default function Dashboard() {
   const dataReferencia = dataAtual();
   const abrirNotificacao = (item) => {
     if (item.abrir_controle_escala) navigate("/permutas");
+    else if (item.licenca_registro_id) navigate(`/licencas-atestados?id=${encodeURIComponent(item.licenca_registro_id)}`);
     else if (item.banco_horas_solicitacao_id) navigate("/banco-horas");
     else if (item.permuta_id) navigate("/permutas");
   };
@@ -209,6 +225,12 @@ export default function Dashboard() {
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {[["Operacionais", metrics.situacaoViaturas.operacionais, "bg-emerald-500"], ["Baixadas", metrics.situacaoViaturas.baixadas, "bg-rose-500"], ["Em manutenção", metrics.situacaoViaturas.manutencao, "bg-slate-500"], ["Total cadastrado", metrics.situacaoViaturas.total, "bg-blue-500"]].map(([label, value, cor]) => <div key={label} className="flex items-center justify-between gap-2 rounded-xl bg-white px-3 py-3 shadow-sm"><span className="flex items-center gap-2 text-xs text-slate-700"><i className={`h-2.5 w-2.5 rounded-full ${cor}`} />{label}</span><strong className="text-lg text-slate-900">{formatarNumero(value)}</strong></div>)}
               </div>
+            </section>}
+
+            {metrics?.licencas && <section className="rounded-2xl border border-blue-100 bg-gradient-to-br from-white to-[#f5f8ff] p-4 shadow-sm sm:p-5">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-extrabold text-[#101a43]">{modoPolicial ? "Meus próximos marcos" : "Afastamentos e próximos retornos"}</h3><p className="text-[11px] text-slate-500">Resumo administrativo sem dados clínicos ou documentos</p></div><button type="button" onClick={() => navigate("/licencas-atestados")} className="min-h-10 rounded-lg px-3 text-xs font-bold text-blue-700 hover:bg-blue-50">Abrir Licenças e Atestados</button></div>
+              {metrics.licencas.proximaPericia && <button type="button" onClick={() => navigate(`/licencas-atestados?id=${encodeURIComponent(metrics.licencas.proximaPericia.registro_id)}`)} className="mb-2 flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-blue-100 bg-white px-3 py-2 text-left text-xs"><span className="font-semibold text-slate-700">Próxima perícia</span><strong className="text-slate-900">{new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(new Date(metrics.licencas.proximaPericia.data_hora))}</strong></button>}
+              {metrics.licencas.proximosRetornos.length ? <ul className="divide-y divide-blue-100 rounded-xl border border-blue-100 bg-white">{metrics.licencas.proximosRetornos.map((item) => <li key={item.id}><button type="button" onClick={() => navigate(`/licencas-atestados?id=${encodeURIComponent(item.id)}`)} className="flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-blue-50"><span className="font-semibold text-slate-700">{modoPolicial ? "Meu retorno previsto" : "Retorno previsto"} · {item.categoria}</span><strong className="text-slate-900">{new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeZone: "America/Fortaleza" }).format(new Date(`${item.retorno_previsto}T12:00:00-03:00`))}</strong></button></li>)}</ul> : <p className="rounded-xl border border-dashed border-slate-300 p-4 text-xs text-slate-500">Nenhum retorno próximo disponível.</p>}
             </section>}
           </div>
 

@@ -325,6 +325,15 @@
     padding-inline: 0;
   }
   .app-header-mode-notifications > .relative > button > span:not([class*="min-w-5"]) { display: none; }
+  .app-shell [role="dialog"][aria-label="Central de notificações"] {
+    position: fixed !important;
+    top: 7.5rem !important;
+    right: 0.5rem !important;
+    left: 0.5rem !important;
+    width: auto !important;
+    max-width: 22rem !important;
+    margin-inline: auto !important;
+  }
   .app-header-buttons > button {
     box-sizing: border-box;
     width: auto;

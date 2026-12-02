@@ -1,4 +1,5 @@
 import { respostaErro, supabaseAdmin, usuarioAutenticado } from "../_server.js";
+import { permissaoLicenca } from "../../../src/utils/licencasAtestados.js";
 
 const TIPOS = Object.freeze({
   PERMUTA_RECEBIDA: { tipo: "Permuta recebida", descricao: "Você recebeu uma permuta para confirmar." },
@@ -12,6 +13,15 @@ const TIPOS = Object.freeze({
   BANCO_HORAS_NOVA: { tipo: "Nova solicitação no Banco de Horas", descricao: "Há uma solicitação aguardando análise." },
   BANCO_HORAS_DEFERIDA: { tipo: "Solicitação deferida", descricao: "Sua solicitação do Banco de Horas foi deferida." },
   BANCO_HORAS_INDEFERIDA: { tipo: "Solicitação indeferida", descricao: "Sua solicitação do Banco de Horas foi indeferida." },
+  LICENCA_REGISTRO_CRIADO: { tipo: "Atestado ou licença enviado", descricao: "Um registro de saúde foi recebido e aguarda as etapas administrativas aplicáveis." },
+  LICENCA_ENTREGA_FISICA_PENDENTE: { tipo: "Entrega física pendente", descricao: "A apresentação física do documento está pendente." },
+  LICENCA_ENTREGA_FISICA_RECEBIDA: { tipo: "Entrega física confirmada", descricao: "A apresentação física do documento foi registrada." },
+  LICENCA_LTS_AGUARDANDO_PERICIA: { tipo: "LTS aguardando perícia", descricao: "Há uma licença aguardando agendamento ou atualização administrativa de perícia." },
+  LICENCA_PERICIA_AGENDADA: { tipo: "Perícia agendada", descricao: "Uma perícia foi agendada." },
+  LICENCA_PERICIA_REAGENDADA: { tipo: "Perícia reagendada", descricao: "Uma perícia foi reagendada." },
+  LICENCA_PERICIA_FALTA: { tipo: "Falta à perícia", descricao: "Foi registrada uma falta à perícia." },
+  LICENCA_PERICIA_CANCELADA: { tipo: "Perícia cancelada", descricao: "Uma perícia foi cancelada." },
+  LICENCA_PERICIA_COMPLEMENTAR: { tipo: "Perícia complementar agendada", descricao: "Uma perícia complementar foi agendada." },
 });
 const UUID_VALIDO = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const PERFIS_PERMUTAS = new Set(["policial", "p1", "p1_escalante_servico_ordinario", "oficial", "master"]);
@@ -19,6 +29,16 @@ const TIPOS_PESSOAIS_POLICIAL = [
   "PERMUTA_RECEBIDA",
   "BANCO_HORAS_DEFERIDA",
   "BANCO_HORAS_INDEFERIDA",
+];
+const TIPOS_LICENCAS_PESSOAIS = [
+  "LICENCA_REGISTRO_CRIADO", "LICENCA_ENTREGA_FISICA_PENDENTE", "LICENCA_ENTREGA_FISICA_RECEBIDA",
+  "LICENCA_LTS_AGUARDANDO_PERICIA", "LICENCA_PERICIA_AGENDADA", "LICENCA_PERICIA_REAGENDADA",
+  "LICENCA_PERICIA_FALTA", "LICENCA_PERICIA_CANCELADA", "LICENCA_PERICIA_COMPLEMENTAR",
+];
+const TIPOS_LICENCAS_ADMINISTRATIVOS = [
+  "LICENCA_ENTREGA_FISICA_PENDENTE", "LICENCA_ENTREGA_FISICA_RECEBIDA", "LICENCA_LTS_AGUARDANDO_PERICIA",
+  "LICENCA_PERICIA_AGENDADA", "LICENCA_PERICIA_REAGENDADA", "LICENCA_PERICIA_FALTA",
+  "LICENCA_PERICIA_CANCELADA", "LICENCA_PERICIA_COMPLEMENTAR",
 ];
 const TIPOS_ADMINISTRATIVOS = [
   "PERMUTA_AGUARDANDO_ANALISE",
@@ -33,8 +53,9 @@ const TIPOS_ADMINISTRATIVOS = [
 const TIPOS_DECISAO_PERMUTA = ["PERMUTA_DEFERIDA", "PERMUTA_INDEFERIDA", "PERMUTA_CANCELADA"];
 const TIPOS_ESCALA_PERMUTA = ["PERMUTA_ESCALA_APLICADA", "PERMUTA_ESCALA_REABERTA", "PERMUTA_ESCALA_REVISAO_CONCLUIDA"];
 const TIPOS_PERMUTA_PROPRIA = [...TIPOS_DECISAO_PERMUTA, ...TIPOS_ESCALA_PERMUTA];
-const CAMPOS_NOTIFICACAO = "id,permuta_id,escala_id,banco_horas_solicitacao_id,tipo,mensagem_disponivel,criado_em,lida_em";
+const CAMPOS_NOTIFICACAO = "id,permuta_id,escala_id,banco_horas_solicitacao_id,licenca_registro_id,licenca_evento_id,tipo,mensagem_disponivel,criado_em,lida_em";
 const TAMANHO_LOTE_NOTIFICACOES = 100;
+const RPC_MARCAR_LIDAS = "notificacoes_marcar_lidas_v1";
 
 function podeAcessar(usuario) {
   return usuario?.is_master === true || PERFIS_PERMUTAS.has(String(usuario?.role || "").trim().toLowerCase());
@@ -49,7 +70,7 @@ function statusDoErro(error) {
 
 function mensagemDoErro(error, status) {
   if (error?.code === "42P10") return "A reconciliação das notificações não corresponde ao índice parcial do Controle de Escala. Aplique a migration corretiva antes de tentar novamente.";
-  if (["42703", "PGRST204"].includes(error?.code)) return "A estrutura de notificações está incompatível com o código publicado. Confira as migrations de Banco de Horas e Controle de Escala.";
+  if (["42703", "PGRST204"].includes(error?.code)) return "A estrutura de notificações está incompatível com o código publicado. Confira as migrations de Banco de Horas, Controle de Escala e Licenças.";
   if (["42P01", "PGRST205"].includes(error?.code)) return "A tabela necessária à central de notificações não foi encontrada. Confira as migrations aplicadas.";
   if (["42883", "PGRST202"].includes(error?.code)) return "A função de reconciliação de notificações não foi encontrada. Confira as migrations aplicadas.";
   if (status === 500) return "Não foi possível carregar as notificações.";
@@ -64,6 +85,7 @@ function apresentar(notificacao, usuario) {
     permuta_id: notificacao.permuta_id,
     ...(notificacao.escala_id ? { escala_id: notificacao.escala_id } : {}),
     ...(notificacao.banco_horas_solicitacao_id ? { banco_horas_solicitacao_id: notificacao.banco_horas_solicitacao_id } : {}),
+    ...(notificacao.licenca_registro_id ? { licenca_registro_id: notificacao.licenca_registro_id } : {}),
     tipo: conteudo.tipo,
     descricao: conteudo.descricao,
     criado_em: notificacao.criado_em,
@@ -87,10 +109,50 @@ async function buscarPermutasParticipante(db, usuarioId) {
   }
 }
 
+async function buscarRegistrosLicencaProprios(db, usuarioId) {
+  const ids = [];
+  for (let inicio = 0; ; inicio += 1000) {
+    const { data, error } = await db.from("licencas_registros").select("id")
+      .eq("policial_id", usuarioId).range(inicio, inicio + 999);
+    if (error) throw error;
+    ids.push(...(data || []).map((item) => item.id));
+    if (!data || data.length < 1000) return ids;
+  }
+}
+
+async function marcarIDsComoLidas(db, destinatarioId, ids) {
+  if (!ids.length) return 0;
+  const { data, error } = await db.rpc(RPC_MARCAR_LIDAS, {
+    p_destinatario_id: destinatarioId,
+    p_notificacao_ids: [...new Set(ids)],
+  });
+  if (error) throw error;
+  return Number(data) || 0;
+}
+
+async function marcarCorrespondentesComoLidas(db, destinatarioId, { tipos, permutaIds, licencaIds, notificacaoId } = {}) {
+  if (!tipos?.length || permutaIds?.length === 0 || licencaIds?.length === 0) return 0;
+  let total = 0;
+  for (;;) {
+    let consulta = db.from("notificacoes_internas").select("id")
+      .eq("destinatario_id", destinatarioId).in("tipo", tipos).is("lida_em", null)
+      .order("id", { ascending: true }).limit(TAMANHO_LOTE_NOTIFICACOES);
+    if (permutaIds) consulta = consulta.in("permuta_id", permutaIds);
+    if (licencaIds) consulta = consulta.in("licenca_registro_id", licencaIds);
+    if (notificacaoId) consulta = consulta.eq("id", notificacaoId);
+    const { data, error } = await consulta;
+    if (error) throw error;
+    const ids = (data || []).map((item) => item.id).filter(Boolean);
+    if (!ids.length) return total;
+    total += await marcarIDsComoLidas(db, destinatarioId, ids);
+    if (notificacaoId || ids.length < TAMANHO_LOTE_NOTIFICACOES) return total;
+  }
+}
+
 async function listar(db, usuario, res) {
   const role = String(usuario.role || "").trim().toLowerCase();
   const modoPolicial = usuario.modo_acesso === "policial";
-  if (role === "oficial" || role === "master" || usuario.is_master === true) {
+  if (!modoPolicial && (role === "oficial" || role === "master" || usuario.is_master === true)) {
     const { error } = await db.rpc("permutas_notificacoes_reconciliar_v1", {
       p_destinatario_id: usuario.id,
     });
@@ -99,7 +161,11 @@ async function listar(db, usuario, res) {
   let notificacoesBase;
   let naoLidas;
   if (modoPolicial) {
-    const permutasDoUsuario = await buscarPermutasParticipante(db, usuario.id);
+    const [permutasDoUsuario, registrosLicenca] = await Promise.all([
+      buscarPermutasParticipante(db, usuario.id),
+      permissaoLicenca(usuario, "listar_proprios", { policial_id: usuario.id })
+        ? buscarRegistrosLicencaProprios(db, usuario.id) : Promise.resolve([]),
+    ]);
     const idsPermutasProprias = [...new Set(permutasDoUsuario.map((item) => item.id))];
     const carregarGrupo = async (tipos, ids = null) => {
       const lotes = ids
@@ -132,6 +198,27 @@ async function listar(db, usuario, res) {
         ? carregarGrupo(TIPOS_PERMUTA_PROPRIA, idsPermutasProprias)
         : Promise.resolve({ linhas: [], naoLidas: 0 }),
     ]);
+    const carregarLicencasProprias = async () => {
+      if (!registrosLicenca.length) return { linhas: [], naoLidas: 0 };
+      const linhas = [];
+      let naoLidas = 0;
+      for (let inicio = 0; inicio < registrosLicenca.length; inicio += TAMANHO_LOTE_NOTIFICACOES) {
+        const lote = registrosLicenca.slice(inicio, inicio + TAMANHO_LOTE_NOTIFICACOES);
+        const [resultado, contagem] = await Promise.all([
+          db.from("notificacoes_internas").select(CAMPOS_NOTIFICACAO).eq("destinatario_id", usuario.id)
+            .in("tipo", TIPOS_LICENCAS_PESSOAIS).in("licenca_registro_id", lote)
+            .order("criado_em", { ascending: false }).limit(50),
+          db.from("notificacoes_internas").select("id", { count: "exact", head: true }).eq("destinatario_id", usuario.id)
+            .in("tipo", TIPOS_LICENCAS_PESSOAIS).in("licenca_registro_id", lote).is("lida_em", null),
+        ]);
+        if (resultado.error) throw resultado.error;
+        if (contagem.error) throw contagem.error;
+        linhas.push(...(resultado.data || []));
+        naoLidas += contagem.count || 0;
+      }
+      return { linhas, naoLidas };
+    };
+    const licencas = await carregarLicencasProprias();
     const permutaPorId = new Map(permutasDoUsuario.map((item) => [item.id, item]));
     const idsDecididas = [...new Set(decisoes.linhas
       .filter((item) => ["PERMUTA_DEFERIDA", "PERMUTA_INDEFERIDA"].includes(item.tipo))
@@ -152,7 +239,7 @@ async function listar(db, usuario, res) {
         : permuta?.destinatario_id === usuario.id ? evento.mensagem_policial_2 : null;
       if (mensagem?.trim()) mensagensPoliciais.set(`${evento.permuta_id}:${evento.tipo_evento}`, true);
     }
-    notificacoesBase = [...pessoais.linhas, ...decisoes.linhas]
+    notificacoesBase = [...pessoais.linhas, ...decisoes.linhas, ...licencas.linhas]
       .map((item) => {
         if (!["PERMUTA_DEFERIDA", "PERMUTA_INDEFERIDA"].includes(item.tipo)) return item;
         const evento = item.tipo === "PERMUTA_DEFERIDA" ? "DEFERIDA" : "INDEFERIDA";
@@ -160,17 +247,19 @@ async function listar(db, usuario, res) {
       })
       .sort((a, b) => Date.parse(b.criado_em) - Date.parse(a.criado_em))
       .slice(0, 50);
-    naoLidas = pessoais.naoLidas + decisoes.naoLidas;
+    naoLidas = pessoais.naoLidas + decisoes.naoLidas + licencas.naoLidas;
   } else {
+    const podeLicencasAdmin = permissaoLicenca(usuario, "listar_admin");
+    const tiposAdmin = podeLicencasAdmin ? [...TIPOS_ADMINISTRATIVOS, ...TIPOS_LICENCAS_ADMINISTRATIVOS] : TIPOS_ADMINISTRATIVOS;
     const [resultado, contagem] = await Promise.all([
       db.from("notificacoes_internas")
         .select(CAMPOS_NOTIFICACAO)
-        .eq("destinatario_id", usuario.id).in("tipo", TIPOS_ADMINISTRATIVOS)
+        .eq("destinatario_id", usuario.id).in("tipo", tiposAdmin)
         .order("criado_em", { ascending: false })
         .limit(50),
       db.from("notificacoes_internas")
         .select("id", { count: "exact", head: true })
-        .eq("destinatario_id", usuario.id).in("tipo", TIPOS_ADMINISTRATIVOS)
+        .eq("destinatario_id", usuario.id).in("tipo", tiposAdmin)
         .is("lida_em", null),
     ]);
     if (resultado.error) throw resultado.error;
@@ -236,43 +325,51 @@ async function atualizarLeitura(db, usuario, req, res) {
     : null;
   if (modoPolicial && acao === "marcar_lida") {
     const { data, error } = await db.from("notificacoes_internas")
-      .select("id,tipo,permuta_id")
+      .select("id,tipo,permuta_id,licenca_registro_id")
       .eq("destinatario_id", usuario.id).eq("id", id).maybeSingle();
     if (error) throw error;
     const pessoal = TIPOS_PESSOAIS_POLICIAL.includes(data?.tipo);
     const eventoProprio = TIPOS_PERMUTA_PROPRIA.includes(data?.tipo)
       && idsPermutasProprias.has(data?.permuta_id);
-    if (!data || (!pessoal && !eventoProprio)) return res.status(200).json({ atualizadas: 0 });
+    let licencaPropria = false;
+    if (data?.licenca_registro_id && TIPOS_LICENCAS_PESSOAIS.includes(data.tipo)
+      && permissaoLicenca(usuario, "listar_proprios", { policial_id: usuario.id })) {
+      const titularidade = await db.from("licencas_registros").select("id")
+        .eq("id", data.licenca_registro_id).eq("policial_id", usuario.id).maybeSingle();
+      if (titularidade.error) throw titularidade.error;
+      licencaPropria = Boolean(titularidade.data);
+    }
+    if (!data || (!pessoal && !eventoProprio && !licencaPropria)) return res.status(200).json({ atualizadas: 0 });
+    const atualizadas = await marcarIDsComoLidas(db, usuario.id, [id]);
+    return res.status(200).json({ atualizadas });
   }
 
   if (modoPolicial && acao === "marcar_todas_lidas") {
-    const atualizarGrupo = async (tipos, permutaIds = null) => {
-      let consulta = db.from("notificacoes_internas")
-        .update({ lida_em: new Date().toISOString() })
-        .eq("destinatario_id", usuario.id).in("tipo", tipos).is("lida_em", null);
-      if (permutaIds) consulta = consulta.in("permuta_id", permutaIds);
-      const { data, error } = await consulta.select("id");
-      if (error) throw error;
-      return (data || []).length;
-    };
     const [pessoais, decisoes] = await Promise.all([
-      atualizarGrupo(TIPOS_PESSOAIS_POLICIAL),
+      marcarCorrespondentesComoLidas(db, usuario.id, { tipos: TIPOS_PESSOAIS_POLICIAL }),
       idsPermutasProprias.size
-        ? atualizarGrupo(TIPOS_PERMUTA_PROPRIA, [...idsPermutasProprias])
+        ? marcarCorrespondentesComoLidas(db, usuario.id, { tipos: TIPOS_PERMUTA_PROPRIA, permutaIds: [...idsPermutasProprias] })
         : Promise.resolve(0),
     ]);
-    return res.status(200).json({ atualizadas: pessoais + decisoes });
+    let licencasAtualizadas = 0;
+    if (permissaoLicenca(usuario, "listar_proprios", { policial_id: usuario.id })) {
+      const idsRegistros = await buscarRegistrosLicencaProprios(db, usuario.id);
+      licencasAtualizadas = await marcarCorrespondentesComoLidas(db, usuario.id, {
+        tipos: TIPOS_LICENCAS_PESSOAIS,
+        licencaIds: idsRegistros,
+      });
+    }
+    return res.status(200).json({ atualizadas: pessoais + decisoes + licencasAtualizadas });
   }
 
-  let consulta = db.from("notificacoes_internas")
-    .update({ lida_em: new Date().toISOString() })
-    .eq("destinatario_id", usuario.id)
-    .in("tipo", TIPOS_ADMINISTRATIVOS)
-    .is("lida_em", null);
-  if (acao === "marcar_lida") consulta = consulta.eq("id", id);
-  const { data, error } = await consulta.select("id");
-  if (error) throw error;
-  return res.status(200).json({ atualizadas: (data || []).length });
+  const tiposAdmin = permissaoLicenca(usuario, "listar_admin")
+    ? [...TIPOS_ADMINISTRATIVOS, ...TIPOS_LICENCAS_ADMINISTRATIVOS]
+    : TIPOS_ADMINISTRATIVOS;
+  const atualizadas = await marcarCorrespondentesComoLidas(db, usuario.id, {
+    tipos: tiposAdmin,
+    ...(acao === "marcar_lida" ? { notificacaoId: id } : {}),
+  });
+  return res.status(200).json({ atualizadas });
 }
 
 export default async function handler(req, res) {
