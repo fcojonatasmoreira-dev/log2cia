@@ -38,7 +38,7 @@ function resposta() {
   };
 }
 
-async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1" }) {
+async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1", movimentacoesTeste = [] }) {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -52,7 +52,12 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     const metodo = (init.method || "GET").toUpperCase();
-    chamadas.push({ path: url.pathname, metodo, search: url.searchParams });
+    chamadas.push({
+      path: url.pathname,
+      metodo,
+      search: url.searchParams,
+      body: typeof init.body === "string" ? JSON.parse(init.body) : null,
+    });
 
     if (url.pathname === "/rest/v1/policiais") {
       return Response.json({
@@ -69,6 +74,7 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
     }
 
     if (url.pathname === "/rest/v1/banco_horas_movimentacoes") {
+      if (metodo === "GET") return Response.json(movimentacoesTeste);
       return Response.json({ id: "movimentacao-1" });
     }
 
@@ -117,6 +123,52 @@ test("solicitação pessoal do Banco de Horas exige modo Policial também na API
   const policial = await executar({ role: "master", modo: "policial", method: "POST", body });
   assert.equal(policial.status, 201);
   assert.ok(policial.chamadas.some(({ path }) => path === "/rest/v1/banco_horas_solicitacoes"));
+});
+
+test("API aceita dispensa no turno OUTRO com descrição quando há folga disponível", async () => {
+  const resultado = await executar({
+    role: "policial",
+    modo: "policial",
+    method: "POST",
+    body: {
+      tipo: "dispensa",
+      origem_dispensa: "folga",
+      horas_solicitadas: 12,
+      data_servico: "2026-12-06",
+      turno: "OUTRO",
+      turno_descricao: "ahf",
+      justificativa: "teste",
+    },
+    movimentacoesTeste: [{ tipo: "concessao_folga", quantidade_folgas: 1 }],
+  });
+
+  assert.equal(resultado.status, 201);
+  const consultaFolgas = resultado.chamadas.find(({ path, metodo }) => path === "/rest/v1/banco_horas_movimentacoes" && metodo === "GET");
+  assert.equal(consultaFolgas.search.get("policial_id"), "eq.ator-1");
+  const insercao = resultado.chamadas.find(({ path, metodo }) => path === "/rest/v1/banco_horas_solicitacoes" && metodo === "POST");
+  assert.equal(insercao.body.turno, "OUTRO");
+  assert.equal(insercao.body.turno_descricao, "ahf");
+  assert.equal(insercao.body.origem_dispensa, "folga");
+});
+
+test("API continua recusando dispensa por folga sem saldo disponível", async () => {
+  const resultado = await executar({
+    role: "policial",
+    modo: "policial",
+    method: "POST",
+    body: {
+      tipo: "dispensa",
+      origem_dispensa: "folga",
+      horas_solicitadas: 12,
+      data_servico: "2026-12-06",
+      turno: "OUTRO",
+      turno_descricao: "ahf",
+      justificativa: "teste",
+    },
+  });
+
+  assert.equal(resultado.status, 409);
+  assert.equal(resultado.chamadas.some(({ path, metodo }) => path === "/rest/v1/banco_horas_solicitacoes" && metodo === "POST"), false);
 });
 
 const acoesGestao = [

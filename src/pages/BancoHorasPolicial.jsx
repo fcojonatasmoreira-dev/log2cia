@@ -3,6 +3,12 @@ import { AlertCircle, Clock3, PlusCircle, RefreshCw, X } from "lucide-react";
 import { Skeleton, SkeletonTable } from "../components/ui/Skeleton";
 import { createLatestRequestGuard } from "../utils/latestRequestGuard";
 import { chaveContextoSessao } from "../utils/sessionContext";
+import {
+  montarPayloadSolicitacaoBancoHoras,
+  textoOpcaoFolgaDispensa,
+  validarSolicitacaoBancoHoras,
+  valorHorasFormularioBancoHoras,
+} from "../utils/bancoHorasSolicitacao";
 import { solicitarRevalidacaoSessao } from "../services/sessionService";
 
 const dataBR = (valor) => {
@@ -88,30 +94,18 @@ export default function BancoHorasPolicial({ user }) {
     e.preventDefault();
     setErro("");
     setSucesso("");
-    if (tipo === "folga") {
-      if (!dataFatoFolga || !justificativa.trim() || !ocorrencia.trim()) {
-        setErro(
-          "Para solicitar folga, informe a data do fato gerador, a referência da ocorrência e a justificativa.",
-        );
-        return;
-      }
-    } else if (
-      !dataServico ||
-      !["A", "B"].includes(turno) ||
-      !justificativa.trim()
-    ) {
-      setErro("Informe a data do serviço, o turno e a justificativa.");
-      return;
-    }
-    if (
-      tipo === "inclusao_horas" &&
-      (!Number.isFinite(Number(horas)) ||
-        Number(horas) <= 0 ||
-        !ocorrencia.trim())
-    ) {
-      setErro(
-        "Para solicitar inclusão, informe uma quantidade válida de horas e a referência da ocorrência.",
-      );
+    const mensagemValidacao = validarSolicitacaoBancoHoras({
+      tipo,
+      dataFatoFolga,
+      dataServico,
+      turno,
+      turnoDescricao,
+      justificativa,
+      ocorrencia,
+      horas,
+    });
+    if (mensagemValidacao) {
+      setErro(mensagemValidacao);
       return;
     }
     setEnviando(true);
@@ -120,21 +114,18 @@ export default function BancoHorasPolicial({ user }) {
         method: "POST",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+        body: JSON.stringify(montarPayloadSolicitacaoBancoHoras({
           tipo,
-          origem_dispensa: tipo === "dispensa" ? origemDispensa : null,
-          horas_solicitadas:
-            tipo === "folga" ? 0 : tipo === "dispensa" ? 12 : Number(horas),
-          quantidade_folgas: tipo === "folga" ? Number(quantidadeFolgas) : 0,
-          data_fato_beneficio: tipo === "folga" ? dataFatoFolga : null,
-          data_servico: tipo === "folga" ? null : dataServico,
-          turno: tipo === "folga" ? null : turno,
-          numero_ocorrencia:
-            tipo === "inclusao_horas" || tipo === "folga"
-              ? ocorrencia.trim()
-              : null,
-          justificativa: justificativa.trim(),
-        }),
+          origemDispensa,
+          horas,
+          quantidadeFolgas,
+          dataFatoFolga,
+          dataServico,
+          turno,
+          turnoDescricao,
+          ocorrencia,
+          justificativa,
+        })),
       });
       const json = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -328,12 +319,19 @@ export default function BancoHorasPolicial({ user }) {
                     min="0.01"
                     max="9999"
                     step="0.01"
-                    value={horas}
+                    value={valorHorasFormularioBancoHoras(tipo, horas)}
                     onChange={(e) => setHoras(e.target.value)}
                     required
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
-                    placeholder="Ex.: 8, 12 ou 24"
+                    readOnly={tipo === "dispensa"}
+                    aria-describedby={tipo === "dispensa" ? "dispensa-horas-fixas" : undefined}
+                    className={`w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm ${tipo === "dispensa" ? "cursor-not-allowed bg-slate-100 text-slate-600" : "bg-white"}`}
+                    placeholder={tipo === "dispensa" ? undefined : "Ex.: 8, 12 ou 24"}
                   />
+                  {tipo === "dispensa" && (
+                    <p id="dispensa-horas-fixas" className="mt-1 text-xs text-slate-500">
+                      A dispensa corresponde a um turno de 12 horas.
+                    </p>
+                  )}
                 </div>
                 {tipo === "dispensa" && (
                   <div>
@@ -352,10 +350,7 @@ export default function BancoHorasPolicial({ user }) {
                         value="folga"
                         disabled={Number(dados.folgasDisponiveis || 0) < 1}
                       >
-                        Utilizar folga disponível
-                        {Number(dados.folgasDisponiveis || 0) > 0
-                          ? ` (${dados.folgasDisponiveis} disponível${Number(dados.folgasDisponiveis) === 1 ? "" : "eis"})`
-                          : " (nenhuma disponível)"}
+                        {textoOpcaoFolgaDispensa(dados.folgasDisponiveis)}
                       </option>
                     </select>
                   </div>
