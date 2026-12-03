@@ -82,7 +82,7 @@ export function permissaoLicenca(usuario, operacao, registro) {
   if (roleBase === "p1_escalante_servico_ordinario") return operacao === "resumo_escala" && admin;
   const master = usuario?.is_master === true || role === "master" || roleBase === "master";
   if (master) {
-    if (admin) return ["listar_admin", "ler_admin", "anexo_download"].includes(operacao);
+    if (admin) return ["listar_admin", "ler_admin", "criar_presencial", "receber", "pericia", "periodo", "anexar", "validar_anexo_proprio", "anexo_download"].includes(operacao);
     return usuario.modo_acesso === "policial" && registro?.policial_id === usuario.id
       && ["listar_proprios", "ler_proprio", "criar_digital", "anexar", "validar_anexo_proprio", "anexo_download"].includes(operacao);
   }

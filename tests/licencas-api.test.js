@@ -486,17 +486,74 @@ test("cadastro digital deriva titular da sessão e nega perfis ou modos incompat
   assert.equal(perfilNaoAutorizado.rpcCalls.length, 0);
 });
 
-test("cadastro presencial é aceito somente para P1 em modo Administrativo", async () => {
+test("cadastro presencial administrativo é aceito por P1 e Master, e mantém os demais perfis restritos", async () => {
   const dados = { acao: "criar", origem: "PRESENCIAL_P1", policial_id: "00000000-0000-4000-8000-000000000020", data_emissao: "2026-11-30", data_inicio: "2026-12-01", dias_prescritos: 4, medico_nome: "Dra. Teste", crm_uf: "12345/CE" };
   const p1 = await mutacao("p1", "administrativo", dados);
   assert.equal(p1.res.statusCode, 200);
   assert.equal(p1.rpcCalls[0].p_dados.origem, "PRESENCIAL_P1");
+  const master = await mutacao("master", "administrativo", { ...dados, policial_id: "00000000-0000-4000-8000-000000000030" });
+  assert.equal(master.res.statusCode, 200);
+  assert.equal(master.rpcCalls[0].p_dados.modo_acesso, "administrativo");
+  assert.equal(master.rpcCalls[0].p_dados.policial_id, "00000000-0000-4000-8000-000000000030");
   const outraUnidade = await mutacao("p1", "administrativo", { ...dados, policial_id: "00000000-0000-4000-8000-000000000030" });
   assert.equal(outraUnidade.res.statusCode, 403);
   assert.equal(outraUnidade.rpcCalls.length, 0);
   const oficial = await mutacao("oficial", "administrativo", dados);
   assert.equal(oficial.res.statusCode, 403);
   assert.equal(oficial.rpcCalls.length, 0);
+  for (const [role, modo] of [["master", "policial"], ["p4", "administrativo"], ["p1_escalante_servico_ordinario", "administrativo"]]) {
+    const negado = await mutacao(role, modo, dados);
+    assert.equal(negado.res.statusCode, 403, `${role}/${modo}`);
+    assert.equal(negado.rpcCalls.length, 0, `${role}/${modo}`);
+  }
+});
+
+test("Master administrativo confirma entrega e administra perícias e anexos via RPC", async () => {
+  const registroId = "00000000-0000-4000-8000-000000000001";
+  const receber = await mutacao("master", "administrativo", { acao: "receber", registro_id: registroId });
+  assert.equal(receber.res.statusCode, 200);
+  assert.equal(receber.rpcCalls[0].p_acao, "receber");
+  assert.equal(receber.rpcCalls[0].p_ator_id, "00000000-0000-4000-8000-000000000010");
+  assert.equal(receber.rpcCalls[0].p_dados.modo_acesso, "administrativo");
+
+  const periodo = await mutacao("master", "administrativo", {
+    acao: "periodo", registro_id: registroId, data_inicio: "2026-12-01", data_fim: "2026-12-04", origem: "ADMINISTRATIVA",
+  });
+  assert.equal(periodo.res.statusCode, 200);
+  assert.equal(periodo.rpcCalls[0].p_acao, "periodo");
+  assert.equal(periodo.rpcCalls[0].p_dados.modo_acesso, "administrativo");
+
+  const agendar = await mutacao("master", "administrativo", {
+    acao: "pericia_agendar", registro_id: registroId,
+    data_hora: "2026-12-05T11:00:00.000Z", local: "NUS", observacoes: "Levar documento original.",
+  });
+  assert.equal(agendar.res.statusCode, 200);
+  assert.equal(agendar.rpcCalls[0].p_acao, "pericia_agendar");
+  assert.equal(agendar.rpcCalls[0].p_dados.modo_acesso, "administrativo");
+
+  const falta = await mutacao("master", "administrativo", {
+    acao: "pericia_evento", registro_id: registroId,
+    pericia_id: "00000000-0000-4000-8000-000000000002", estado: "FALTA",
+  });
+  assert.equal(falta.res.statusCode, 200);
+  assert.equal(falta.rpcCalls[0].p_acao, "pericia_evento");
+  assert.equal(falta.rpcCalls[0].p_dados.modo_acesso, "administrativo");
+
+  const anexo = await mutacao("master", "administrativo", {
+    acao: "anexo_reservar", registro_id: registroId,
+    nome_original: "teste.pdf", mime_type: "application/pdf", tamanho_bytes: 12,
+  });
+  assert.equal(anexo.res.statusCode, 201);
+  assert.equal(anexo.rpcCalls[0].p_acao, "anexo_reservar");
+  assert.equal(anexo.rpcCalls[0].p_dados.modo_acesso, "administrativo");
+
+  const validarAnexo = await mutacao("master", "administrativo", {
+    acao: "anexo_validar_upload", registro_id: registroId,
+    anexo_id: "00000000-0000-4000-8000-000000000099",
+  });
+  assert.equal(validarAnexo.res.statusCode, 200);
+  assert.equal(validarAnexo.rpcCalls[0].p_acao, "anexo_validar");
+  assert.equal(validarAnexo.rpcCalls[0].p_dados.modo_acesso, "administrativo");
 });
 
 test("Master em modo Policial reserva e valida/rejeita anexos somente dos próprios registros", async () => {

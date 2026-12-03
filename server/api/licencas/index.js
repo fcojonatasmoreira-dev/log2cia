@@ -376,11 +376,15 @@ async function executarMutacao(req, res, db, usuario) {
       return respostaPrivada(res, 400, { error: "Policial inválido." });
     }
     if (dados.origem === "PRESENCIAL_P1") {
-      if (role !== "p1") return respostaPrivada(res, 403, { error: "Somente P1 pode cadastrar presencialmente." });
-      if (!usuario.unidade) return respostaPrivada(res, 403, { error: "A unidade do P1 não está definida para validar o titular." });
+      const master = usuario.is_master === true || role === "master"
+        || String(usuario.perfil_base || "").trim().toLowerCase() === "master";
+      if (usuario.modo_acesso !== "administrativo" || (role !== "p1" && !master)) {
+        return respostaPrivada(res, 403, { error: "Somente P1 ou Master administrativo pode cadastrar presencialmente." });
+      }
+      if (!master && !usuario.unidade) return respostaPrivada(res, 403, { error: "A unidade do P1 não está definida para validar o titular." });
       const { data: titular, error: erroTitular } = await db.from("policiais").select("id,unidade").eq("id", dados.policial_id).maybeSingle();
       if (erroTitular) throw erroTitular;
-      if (!titular || titular.unidade !== usuario.unidade) return respostaPrivada(res, 403, { error: "O cadastro presencial deve pertencer à unidade do P1." });
+      if (!titular || (!master && titular.unidade !== usuario.unidade)) return respostaPrivada(res, 403, { error: "O cadastro presencial deve pertencer à unidade autorizada." });
     }
     const medico = String(dados.medico_nome || "").trim();
     const crm = String(dados.crm_uf || "").trim();

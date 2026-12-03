@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 
 const migrationBase = readFileSync(new URL("../supabase/manual/20261130_licencas_atestados_medicos.sql", import.meta.url), "utf8");
 const migrationPericias = readFileSync(new URL("../supabase/manual/20261203_licencas_pericias_controle.sql", import.meta.url), "utf8");
+const migrationMasterAdmin = readFileSync(new URL("../supabase/manual/20261203_licencas_master_admin_acoes.sql", import.meta.url), "utf8");
 const pagina = readFileSync(new URL("../src/pages/LicencasAtestados.jsx", import.meta.url), "utf8");
 
 test("controle de perícias usa estados existentes e mantém dados no histórico", () => {
@@ -45,9 +46,31 @@ test("perícias exigem P1 administrativo e LTS, mantêm trilha, e não alteram p
   assert.match(migrationPericias, /revoke all on function public\.licencas_operar_v1[\s\S]*from public, anon, authenticated, service_role[\s\S]*grant execute on function public\.licencas_operar_v1[\s\S]*to service_role/i);
 });
 
+test("migration manual libera ações administrativas ao Master sem alterar modo Policial ou ACL", () => {
+  assert.match(migrationMasterAdmin, /create or replace function public\.licencas_operar_v1/);
+  assert.match(migrationMasterAdmin, /security definer/i);
+  assert.match(migrationMasterAdmin, /set search_path = pg_catalog, pg_temp/i);
+  assert.match(migrationMasterAdmin, /v_master_admin_operation := \(v_role = 'master' or v_is_master\)[\s\S]*p_dados->>'modo_acesso' = 'administrativo'/);
+  assert.match(migrationMasterAdmin, /p_acao = 'criar' and p_dados->>'origem' = 'PRESENCIAL_P1'/);
+  for (const acao of ["receber", "periodo", "pericia_agendar", "pericia_agendar_v2", "pericia_evento", "pericia_evento_v2", "anexo_reservar", "anexo_validar", "anexo_rejeitar"]) {
+    assert.ok(migrationMasterAdmin.includes(`'${acao}'`), `ação administrativa ${acao}`);
+  }
+  assert.match(migrationMasterAdmin, /v_role = 'p1_escalante_servico_ordinario'/);
+  assert.match(migrationMasterAdmin, /p_ator_id <> v_registro\.policial_id/);
+  assert.match(migrationMasterAdmin, /p_dados->>'policial_id' = p_ator_id::text/);
+  assert.match(migrationMasterAdmin, /if \(v_role <> 'p1' and not v_master_admin_operation\) or p_dados->>'modo_acesso' is distinct from 'administrativo' or v_registro\.categoria <> 'LTS'/);
+  assert.match(migrationMasterAdmin, /if \(v_role <> 'p1' and not v_master_admin_operation\) or p_dados->>'modo_acesso' is distinct from 'administrativo' then/);
+  assert.match(migrationMasterAdmin, /has_function_privilege\('service_role', v_funcao, 'EXECUTE'\)/);
+  assert.match(migrationMasterAdmin, /has_function_privilege\('anon', v_funcao, 'EXECUTE'\)/);
+  assert.match(migrationMasterAdmin, /has_function_privilege\('authenticated', v_funcao, 'EXECUTE'\)/);
+  assert.match(migrationMasterAdmin, /acl\.grantee = 0 and acl\.privilege_type = 'EXECUTE'/);
+  assert.doesNotMatch(migrationMasterAdmin, /\b(?:grant|revoke)\s+(?:all|execute)/i);
+  assert.match(migrationMasterAdmin, /begin;[\s\S]*commit;/i);
+});
+
 test("tela apresenta histórico, responsável e estados sem indicar homologação", () => {
   for (const trecho of [
-    "Agendar primeira perícia", "Registrar comparecimento", "Registrar falta", "Cancelar", "Perícia complementar", "Agendar perícia complementar",
+    "Agendar primeira perícia", "Registrar comparecimento", "Registrar falta", "Cancelar", "Agendar perícia complementar", "licenca-timeline-track",
     "Agendar perícia relacionada", "responsável", "Quarta-feira é o dia preferencial",
     "não homologa nem altera o período do afastamento", "Informe apenas dados administrativos. Não registre CID ou diagnóstico.",
   ]) assert.ok(pagina.includes(trecho), trecho);

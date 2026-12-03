@@ -59,7 +59,9 @@ test("permissões respeitam modo, titular e separação entre P1, Oficial e esca
   assert.equal(permissaoLicenca(oficial, "anexo_download", registro), true);
   assert.equal(permissaoLicenca(master, "ler_admin"), true);
   assert.equal(permissaoLicenca(master, "anexo_download", registro), true);
-  assert.equal(permissaoLicenca(master, "receber"), false);
+  for (const operacao of ["criar_presencial", "receber", "periodo", "pericia", "anexar", "validar_anexo_proprio"]) {
+    assert.equal(permissaoLicenca(master, operacao, registro), true, `Master administrativo: ${operacao}`);
+  }
   assert.equal(permissaoLicenca(p1ModoPolicial, "ler_proprio", { policial_id: "p1-1" }), true);
   assert.equal(permissaoLicenca(p1ModoPolicial, "ler_admin", { policial_id: "p1-1" }), false);
   assert.equal(permissaoLicenca(p4ModoPolicial, "ler_proprio", { policial_id: "p4-1" }), false);
@@ -70,6 +72,7 @@ test("permissões respeitam modo, titular e separação entre P1, Oficial e esca
   assert.equal(permissaoLicenca(masterModoPolicial, "anexar", registro), false);
   assert.equal(permissaoLicenca(masterModoPolicial, "receber", { policial_id: "master-1" }), false);
   assert.equal(permissaoLicenca(masterModoPolicial, "pericia", { policial_id: "master-1" }), false);
+  assert.equal(permissaoLicenca(masterModoPolicial, "criar_presencial"), false);
   assert.equal(permissaoLicenca(escalante, "resumo_escala"), true);
   assert.equal(permissaoLicenca(escalante, "ler_admin"), false);
   assert.equal(permissaoLicenca(escalanteNoModoPolicial, "resumo_escala"), false);

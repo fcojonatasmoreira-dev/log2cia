@@ -550,7 +550,7 @@ export default function LicencasAtestados({ user }) {
     const podeAnexar = permissaoLicenca(user, "anexar", registro);
     const anexos = detalhe.anexos || [];
     const restritos = detalhe.dados_restritos;
-    const timeline = montarTimelineLicencas(detalhe.eventos, detalhe.pericias);
+    const timeline = montarTimelineLicencas(registro, detalhe.eventos, detalhe.pericias);
     const periciasOrdenadas = [...(detalhe.pericias || [])].sort((a, b) => new Date(a.criado_em) - new Date(b.criado_em));
     const numeroPericia = new Map(periciasOrdenadas.map((item, indice) => [item.id, indice + 1]));
     const ultimaPericia = periciasOrdenadas.at(-1);
@@ -559,15 +559,18 @@ export default function LicencasAtestados({ user }) {
     const ultimaLinhaPericiaId = ultimaPericia
       ? ultimaLinhaPorPericia.get(ultimaPericia.id)
       : null;
-    const podeGerirPericias = permissaoLicenca(user, "pericia", registro);
-    const rotulosPericia = { AGENDADA: "Agendada", REALIZADA: "Comparecimento registrado", FALTA: "Não compareceu", CANCELADA: "Cancelada", REAGENDADA: "Reagendada" };
-    const coresPericia = {
-      AGENDADA: "border-blue-200 bg-blue-50 text-blue-900",
-      REALIZADA: "border-emerald-200 bg-emerald-50 text-emerald-900",
-      FALTA: "border-rose-200 bg-rose-50 text-rose-900",
-      CANCELADA: "border-slate-200 bg-slate-100 text-slate-700",
-      REAGENDADA: "border-slate-200 bg-slate-100 text-slate-700",
+    const indiceEtapaAtual = timeline.findIndex((item) => item.situacao === "atual");
+    const progressoTimeline = timeline.length <= 1 ? 100
+      : Math.round((Math.max(indiceEtapaAtual, 0) / (timeline.length - 1)) * 100);
+    const estiloTimeline = {
+      "--licenca-timeline-etapas": timeline.length,
+      "--licenca-timeline-largura": `${Math.max(timeline.length, 1) * 9}rem`,
+      "--licenca-timeline-recuo": `${50 / Math.max(timeline.length, 1)}%`,
+      "--licenca-timeline-progresso-linha": `${timeline.length > 1
+        ? (((timeline.length - 1) / timeline.length) * (indiceEtapaAtual < 0 ? 100 : progressoTimeline))
+        : 0}%`,
     };
+    const podeGerirPericias = permissaoLicenca(user, "pericia", registro);
     return (
       <section className={`${classePainel} mx-auto max-w-6xl`}>
         <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
@@ -592,21 +595,34 @@ export default function LicencasAtestados({ user }) {
             <div><h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><Activity className="h-4 w-4 text-blue-700" />Linha do tempo do registro</h2><p className="mt-1 text-xs text-slate-600">Eventos administrativos registrados, em ordem cronológica.</p></div>
             {podeGerirPericias && registro.categoria === "LTS" && periciasOrdenadas.length === 0 && <button type="button" className={classeBotaoPrimario} onClick={() => abrirAgendamentoPericia()}><CalendarDays className="h-4 w-4" />Agendar primeira perícia</button>}
           </div>
-          {registro.categoria !== "LTS" && <p className="mb-3 rounded-lg border border-dashed border-slate-300 p-3 text-sm text-slate-600">Atestados de até três dias não recebem agendamento de perícia.</p>}
-          {timeline.length === 0 ? <p className="text-sm text-slate-500">Nenhum evento administrativo registrado.</p> : <ol className="space-y-0" aria-label="Eventos cronológicos">
-            {timeline.map((item, indice) => {
+          {timeline.length === 0 ? <p className="text-sm text-slate-500">Nenhum evento administrativo registrado.</p> : <div className="licenca-timeline-scroll" role="region" aria-label="Linha do tempo cronológica" tabIndex={0}>
+            <ol className="licenca-timeline-track" style={estiloTimeline} aria-label="Etapas cronológicas">
+            {timeline.map((item) => {
               const ator = item.ator || porId.get(item.ator_id) || (item.ator_id === user?.id ? user : null);
               const pericia = item.pericia;
               const anteriorNumero = numeroPericia.get(pericia?.substitui_pericia_id);
               const ultimaLinhaDaPericia = pericia && item.id === ultimaLinhaPericiaId;
-              const corMarcador = item.tipo === "PERICIA_FALTA" ? "bg-rose-600 ring-rose-100" : item.tipo === "PERICIA_REALIZADA" || item.tipo === "ENTREGA_FISICA_RECEBIDA" ? "bg-emerald-600 ring-emerald-100" : item.tipo === "PERICIA_CANCELADA" ? "bg-slate-500 ring-slate-100" : "bg-blue-600 ring-blue-100";
-              return <li key={item.id} className="relative flex gap-3 pb-4 last:pb-0">
-                {indice < timeline.length - 1 && <span aria-hidden="true" className="absolute bottom-0 left-[0.42rem] top-3 w-px bg-blue-200" />}
-                <span aria-hidden="true" className={`relative z-10 mt-1 h-3.5 w-3.5 shrink-0 rounded-full ring-4 ${corMarcador}`} />
-                <article className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
-                  <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{item.titulo}{item.relacao === "COMPLEMENTAR" && <span className="ml-2 inline-flex rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 align-middle text-[10px] font-bold text-violet-800">Perícia complementar</span>}</h3><p className="mt-1 text-xs text-slate-500">{dataHoraPt(item.criado_em)}{ator ? ` · ${identificar(ator, user)}` : ""}</p></div>{pericia && <span className={`rounded-full border px-2.5 py-1 text-[11px] font-bold ${coresPericia[pericia.estado] || "border-slate-200 bg-slate-50 text-slate-700"}`}>{rotulosPericia[pericia.estado] || pericia.estado}</span>}</div>
-                  <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-700 dark:text-slate-300">{item.descricao}</p>
-                  {anteriorNumero && <p className="mt-1 text-[11px] text-slate-500">Vinculada à perícia {String(anteriorNumero).padStart(2, "0")}.</p>}
+              const rotuloEtapa = item.situacao === "concluida" ? "Concluída"
+                : item.situacao === "atual" ? "Em andamento"
+                  : item.situacao === "falha" ? "Falta registrada"
+                    : item.situacao === "cancelada" ? "Cancelada" : "Pendente";
+              const classeEstado = item.situacao === "concluida" ? "licenca-timeline-state--concluida"
+                : item.situacao === "atual" ? "licenca-timeline-state--atual"
+                  : item.situacao === "falha" ? "licenca-timeline-state--falha"
+                    : item.situacao === "cancelada" ? "licenca-timeline-state--cancelada" : "licenca-timeline-state--pendente";
+              const IconeEtapa = item.situacao === "concluida" ? Check
+                : item.situacao === "falha" ? AlertCircle
+                  : item.situacao === "cancelada" ? Ban
+                    : item.tipo.includes("PERICIA") ? CalendarDays : Clock3;
+              return <li key={item.id} className="licenca-timeline-stage">
+                <span className={`licenca-timeline-marker licenca-timeline-marker--${item.situacao}`} aria-label={rotuloEtapa}><IconeEtapa className="h-4 w-4" /></span>
+                <div className="licenca-timeline-content">
+                  <h3 className="licenca-timeline-title">{item.titulo}</h3>
+                  {ator && <p className="licenca-timeline-responsavel">{identificar(ator, user)}</p>}
+                  {item.criado_em && <time className="licenca-timeline-date" dateTime={item.criado_em}>{dataHoraPt(item.criado_em)}</time>}
+                  <span className={`licenca-timeline-state ${classeEstado}`}>{item.derivada ? `Estado atual · ${rotuloEtapa}` : rotuloEtapa}</span>
+                  <p className="licenca-timeline-description">{item.descricao}</p>
+                  {anteriorNumero && <p className="licenca-timeline-link">Vinculada à perícia {String(anteriorNumero).padStart(2, "0")}.</p>}
                   {podeGerirPericias && ultimaLinhaDaPericia && <div className="mt-3 flex flex-wrap gap-2">
                     {pericia.estado === "AGENDADA" && <>
                       <button type="button" className={`${classeBotaoSecundario} min-h-9 px-3 py-1.5 text-xs`} onClick={() => { setDadosEventoPericia({ motivo_informado: "", observacoes_administrativas: "" }); setModalPericia({ tipo: "evento", pericia, estado: "REALIZADA" }); }}><Check className="h-3.5 w-3.5" />Registrar comparecimento</button>
@@ -615,10 +631,11 @@ export default function LicencasAtestados({ user }) {
                     </>}
                     <button type="button" className={`${classeBotaoSecundario} min-h-9 px-3 py-1.5 text-xs`} onClick={() => abrirAgendamentoPericia(pericia)}><CalendarDays className="h-3.5 w-3.5" />{pericia.estado === "REALIZADA" ? "Agendar perícia complementar" : pericia.estado === "AGENDADA" ? "Reagendar" : "Agendar perícia relacionada"}</button>
                   </div>}
-                </article>
+                </div>
               </li>;
             })}
-          </ol>}
+            </ol>
+          </div>}
           {registro.categoria === "LTS" && podeGerirPericias && <p className="mt-4 text-[11px] text-slate-500">Quarta-feira é preferencial, mas outros dias podem ser agendados. Comparecimento não homologa nem altera o período do afastamento.</p>}
         </section>
         {visualizacaoAnexo && <div className="fixed inset-0 z-[110] flex items-end justify-center bg-slate-950/70 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="licenca-anexo-dialog-titulo" onMouseDown={(evento) => { if (evento.target === evento.currentTarget) fecharVisualizacaoAnexo(); }}>
