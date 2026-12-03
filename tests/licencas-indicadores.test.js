@@ -43,10 +43,28 @@ test("cada recorte de indicador corresponde exatamente às regras usadas para su
   assert.equal(Object.keys(resumo).some((campo) => /cid|medico|crm|anexo/i.test(campo)), false);
 });
 
+test("entrega física pendente conta o status exato sem restringir estado, origem ou período", () => {
+  const exemplos = [
+    { id: "digital-em-acompanhamento", categoria: "LTS", origem: "DIGITAL_POLICIAL", estado: "EM_ACOMPANHAMENTO", data_inicio: "2026-11-01", retorno_previsto: "2026-11-10", entrega_fisica_status: "PENDENTE" },
+    { id: "presencial-concluido", categoria: "ATESTADO", origem: "PRESENCIAL_P1", estado: "CONCLUIDO", data_inicio: "2025-01-01", retorno_previsto: "2025-01-02", entrega_fisica_status: "PENDENTE" },
+    { id: "recebido", categoria: "ATESTADO", origem: "DIGITAL_POLICIAL", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA" },
+  ];
+  assert.equal(calcularIndicadoresLicencas(exemplos, [], { hoje: HOJE }).aguardandoEntrega, 2);
+  assert.deepEqual(exemplos.filter((item) => item.entrega_fisica_status === "PENDENTE").map((item) => item.id), ["digital-em-acompanhamento", "presencial-concluido"]);
+
+  const api = readFileSync(new URL("../server/api/licencas/index.js", import.meta.url), "utf8");
+  const dashboardApi = readFileSync(new URL("../server/api/dashboard.js", import.meta.url), "utf8");
+  const service = readFileSync(new URL("../src/services/licencasService.js", import.meta.url), "utf8");
+  assert.match(api, /query\.eq\("entrega_fisica_status", "PENDENTE"\)/);
+  assert.match(api, /contar\("licencas_registros", \(query\) => query\.eq\("entrega_fisica_status", "PENDENTE"\)\)/);
+  assert.match(dashboardApi, /entrega_fisica_status/);
+  assert.match(service, /if \(pendente\) query\.set\("pendente", "sim"\)/);
+});
+
 test("a tela preserva o recorte do indicador em filtros, detalhes e retorno à listagem", () => {
   const tela = readFileSync(new URL("../src/pages/LicencasAtestados.jsx", import.meta.url), "utf8");
   const servico = readFileSync(new URL("../src/services/licencasService.js", import.meta.url), "utf8");
-  const dashboard = readFileSync(new URL("../src/pages/Dashboard.jsx", import.meta.url), "utf8");
+  const dashboard = readFileSync(new URL("../src/utils/dashboardLicencas.js", import.meta.url), "utf8");
   assert.match(tela, /params\.get\("indicador"\)/);
   assert.match(tela, /parametrosListagem\(filtrosAplicados, aba\)/);
   assert.match(tela, /onClick=\{\(\) => abrirDetalhe\(registro\.id\)\}/);

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Activity, AlertCircle, ArrowLeft, Ban, CalendarDays, Check, ChevronRight,
-  CircleCheck, Clock3, Download, FileCheck2, FileText, HeartPulse,
+  CircleCheck, Clock3, Download, Eye, FileCheck2, FileText, HeartPulse,
   Paperclip, Plus, RefreshCw, ShieldCheck, Stethoscope, Upload, UserRound, X,
 } from "lucide-react";
 import FilterPanel from "../components/ui/FilterPanel";
@@ -19,24 +19,9 @@ import {
 } from "../utils/licencasAtestados";
 import { ROTULOS_FILTROS_INDICADORES_LICENCAS } from "../utils/licencasIndicadores";
 import { formatarIdentificacaoPolicial } from "../utils/hierarquiaPolicial";
+import { montarTimelineLicencas } from "../utils/licencasTimeline";
 
 const CAMPO = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
-const ROTULOS_EVENTO = {
-  REGISTRO_CRIADO: "Registro criado",
-  ENTREGA_FISICA_RECEBIDA: "Entrega física recebida",
-  PERIODO_ADICIONADO: "Período de afastamento registrado",
-  PERICIA_AGENDADA: "Perícia agendada",
-  PERICIA_REAGENDADA: "Perícia reagendada",
-  PERICIA_REALIZADA: "Perícia realizada",
-  PERICIA_FALTA: "Falta à perícia",
-  PERICIA_CANCELADA: "Perícia cancelada",
-  ANEXO_RESERVADO: "Documento recebido para validação",
-  ANEXO_VALIDADO: "Documento validado",
-  ANEXO_REJEITADO: "Documento rejeitado",
-  ANEXO_URL_EMITIDA: "Acesso autorizado a um documento",
-  ESTADO_ALTERADO: "Situação do registro alterada",
-};
-
 function dataPt(valor) {
   if (!valor) return "—";
   const [ano, mes, dia] = String(valor).slice(0, 10).split("-");
@@ -154,6 +139,8 @@ export default function LicencasAtestados({ user }) {
   const [registroCriadoId, setRegistroCriadoId] = useState("");
   const [confirmandoEntrega, setConfirmandoEntrega] = useState(false);
   const [arquivoAbrindo, setArquivoAbrindo] = useState("");
+  const [visualizacaoAnexo, setVisualizacaoAnexo] = useState(null);
+  const visualizacaoSequencia = useRef(0);
   const [avisoOperacao, setAvisoOperacao] = useState("");
   const [modalPericia, setModalPericia] = useState(null);
   const [dadosAgendamento, setDadosAgendamento] = useState({ data_hora: "", local: "", observacoes: "" });
@@ -161,6 +148,10 @@ export default function LicencasAtestados({ user }) {
   const [salvandoPericia, setSalvandoPericia] = useState(false);
 
   const porId = useMemo(() => new Map(policiais.map((item) => [item.id, item])), [policiais]);
+  const fecharVisualizacaoAnexo = useCallback(() => {
+    visualizacaoSequencia.current += 1;
+    setVisualizacaoAnexo(null);
+  }, []);
   const opcoesPoliciais = useMemo(() => {
     const termo = filtros.busca.trim().toLocaleLowerCase("pt-BR");
     if (!termo) return policiais.slice(0, 50);
@@ -169,11 +160,12 @@ export default function LicencasAtestados({ user }) {
   }, [filtros.busca, policiais]);
 
   const voltarPainel = useCallback(() => {
+    fecharVisualizacaoAnexo();
     setCarregando(true);
     setErro("");
     const query = parametrosListagem(filtrosAplicados, aba);
     navigate(`/licencas-atestados${query.size ? `?${query}` : ""}`);
-  }, [aba, filtrosAplicados, navigate]);
+  }, [aba, filtrosAplicados, navigate, fecharVisualizacaoAnexo]);
   const abrirNovoRegistro = () => {
     setRegistroCriadoId("");
     setAvisoOperacao("");
@@ -216,6 +208,12 @@ export default function LicencasAtestados({ user }) {
       .finally(() => { if (ativo) setCarregando(false); });
     return () => { ativo = false; };
   }, [detalheId]);
+
+  useEffect(() => {
+    const fecharAoNavegar = () => fecharVisualizacaoAnexo();
+    window.addEventListener("popstate", fecharAoNavegar);
+    return () => window.removeEventListener("popstate", fecharAoNavegar);
+  }, [fecharVisualizacaoAnexo]);
 
   useEffect(() => {
     if (detalheId) return undefined;
@@ -280,6 +278,7 @@ export default function LicencasAtestados({ user }) {
   };
 
   const abrirDetalhe = (id) => {
+    fecharVisualizacaoAnexo();
     const query = parametrosListagem(filtrosAplicados, aba);
     query.set("id", id);
     navigate(`/licencas-atestados?${query}`);
@@ -431,20 +430,37 @@ export default function LicencasAtestados({ user }) {
     finally { setSalvando(false); }
   };
 
-  const abrirAnexo = async (anexo) => {
-    const janela = window.open("about:blank", "_blank");
-    if (janela) janela.opener = null;
+  const visualizarAnexo = async (anexo) => {
+    const sequencia = ++visualizacaoSequencia.current;
+    setVisualizacaoAnexo({ anexo, url: "", carregando: true, erro: "" });
+    try {
+      const resultado = await obterUrlAnexoLicenca(anexo.id, { visualizar: true });
+      if (visualizacaoSequencia.current === sequencia) {
+        setVisualizacaoAnexo({ anexo, url: resultado.url, carregando: true, erro: "" });
+      }
+    } catch (errorVisualizacao) {
+      if (visualizacaoSequencia.current === sequencia) {
+        setVisualizacaoAnexo({ anexo, url: "", carregando: false, erro: errorVisualizacao.message || "Não foi possível visualizar o documento." });
+      }
+    }
+  };
+
+  const baixarAnexo = async (anexo) => {
     setArquivoAbrindo(anexo.id);
     setErro("");
     try {
       const resultado = await obterUrlAnexoLicenca(anexo.id);
-      if (!janela) throw new Error("O navegador bloqueou a nova aba. Permita pop-ups para abrir este documento.");
-      janela.location.replace(resultado.url);
+      const link = document.createElement("a");
+      link.href = resultado.url;
+      link.rel = "noopener";
+      document.body.append(link);
+      link.click();
+      link.remove();
     } catch (errorDownload) {
-      janela?.close();
-      setErro(errorDownload.message || "Não foi possível abrir o documento.");
+      setErro(errorDownload.message || "Não foi possível baixar o documento.");
+    } finally {
+      setArquivoAbrindo("");
     }
-    finally { setArquivoAbrindo(""); }
   };
 
   const classePainel = "theme-surface rounded-2xl border border-blue-100 bg-white p-4 shadow-[0_8px_22px_#163b7210] sm:p-5";
@@ -526,7 +542,7 @@ export default function LicencasAtestados({ user }) {
 
   if (detalheId) {
     const registro = detalhe?.registro?.id === detalheId ? detalhe.registro : null;
-    const policial = porId.get(registro?.policial_id) || (registro?.policial_id === user?.id ? user : null);
+    const policial = registro?.policial || porId.get(registro?.policial_id) || (registro?.policial_id === user?.id ? user : null);
     const recebedor = porId.get(registro?.recebido_por) || (registro?.recebido_por === user?.id ? user : null);
     if (erro && !registro) return <section className={`${classePainel} text-center`} role="alert"><AlertCircle className="mx-auto h-8 w-8 text-rose-600" /><p className="mt-2 text-sm text-rose-700">{erro}</p><button type="button" className={`${classeBotaoSecundario} mt-4`} onClick={voltarPainel}>Voltar ao painel</button></section>;
     if (!registro) return null;
@@ -534,10 +550,15 @@ export default function LicencasAtestados({ user }) {
     const podeAnexar = permissaoLicenca(user, "anexar", registro);
     const anexos = detalhe.anexos || [];
     const restritos = detalhe.dados_restritos;
-    const timeline = [...(detalhe.eventos || [])].sort((a, b) => new Date(a.criado_em) - new Date(b.criado_em));
+    const timeline = montarTimelineLicencas(detalhe.eventos, detalhe.pericias);
     const periciasOrdenadas = [...(detalhe.pericias || [])].sort((a, b) => new Date(a.criado_em) - new Date(b.criado_em));
-    const eventosPorPericia = new Map(timeline.filter((item) => item.pericia_id).map((item) => [item.pericia_id, item]));
     const numeroPericia = new Map(periciasOrdenadas.map((item, indice) => [item.id, indice + 1]));
+    const ultimaPericia = periciasOrdenadas.at(-1);
+    const ultimaLinhaPorPericia = new Map();
+    timeline.forEach((item) => { if (item.pericia) ultimaLinhaPorPericia.set(item.pericia.id, item.id); });
+    const ultimaLinhaPericiaId = ultimaPericia
+      ? ultimaLinhaPorPericia.get(ultimaPericia.id)
+      : null;
     const podeGerirPericias = permissaoLicenca(user, "pericia", registro);
     const rotulosPericia = { AGENDADA: "Agendada", REALIZADA: "Comparecimento registrado", FALTA: "Não compareceu", CANCELADA: "Cancelada", REAGENDADA: "Reagendada" };
     const coresPericia = {
@@ -556,7 +577,7 @@ export default function LicencasAtestados({ user }) {
         {erro && <p className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800" role="alert">{erro}</p>}
         {avisoOperacao && <p className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800" role="status">{avisoOperacao}</p>}
         <div className="mt-4 grid gap-3 lg:grid-cols-3">
-          <article className="rounded-xl border border-blue-100 p-4 lg:col-span-1"><h2 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-slate-900"><UserRound className="h-4 w-4 text-blue-700" />Dados do Policial</h2><p className="font-bold text-slate-900">{identificar(policial, registro.policial_id === user?.id ? user : null)}</p><p className="mt-1 text-xs text-slate-600">Matrícula: {policial?.matricula || "—"}</p></article>
+          <article className="rounded-xl border border-blue-100 p-4 lg:col-span-1"><h2 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-slate-900"><UserRound className="h-4 w-4 text-blue-700" />Dados do Policial</h2><p className="font-bold text-slate-900">{identificar(policial, registro.policial_id === user?.id ? user : null)}</p><p className="mt-1 text-xs text-slate-600">Matrícula: {policial?.matricula || "—"}</p><p className="mt-1 text-xs text-slate-600">Nome completo: {policial?.nome_completo || "—"}</p><p className="mt-1 text-xs text-slate-600">Unidade: {policial?.unidade || "—"}</p></article>
           <article className="rounded-xl border border-blue-100 p-4 lg:col-span-2"><h2 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-slate-900"><CalendarDays className="h-4 w-4 text-blue-700" />Período do Afastamento</h2><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Info label="Emissão" value={dataPt(registro.data_emissao)} /><Info label="Início" value={dataPt(registro.data_inicio)} /><Info label="Dias prescritos" value={`${registro.dias_prescritos} dias`} /><Info label="Último dia" value={dataPt(registro.data_fim)} /><Info label="Retorno previsto" value={dataPt(registro.retorno_previsto)} /><Info label="Origem" value={registro.origem === "PRESENCIAL_P1" ? "Cadastro presencial · P1" : "Envio digital · Policial"} /></div></article>
         </div>
         <div className="mt-3 grid gap-3 lg:grid-cols-2">
@@ -564,41 +585,29 @@ export default function LicencasAtestados({ user }) {
           <article className="rounded-xl border border-blue-100 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><FileCheck2 className="h-4 w-4 text-blue-700" />Entrega Física</h2>{registro.entrega_fisica_status === "RECEBIDA" ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800"><CircleCheck className="h-3.5 w-3.5" />Recebimento confirmado</span> : <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-900">Pendente</span>}</div><p className="mt-3 text-xs text-slate-600">{registro.recebido_em ? `Recebido em ${dataHoraPt(registro.recebido_em)} · responsável ${recebedor ? identificar(recebedor, user) : "P1"}` : "A apresentação física do documento ainda está pendente."}</p>{podeReceber && registro.entrega_fisica_status === "PENDENTE" && <button type="button" className={`${classeBotaoPrimario} mt-4`} onClick={confirmarRecebimento} disabled={confirmandoEntrega}>{confirmandoEntrega ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}Confirmar recebimento físico</button>}</article>
         </div>
         <section className="mt-3 rounded-xl border border-blue-100 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><Paperclip className="h-4 w-4 text-blue-700" />Documentos anexados ({anexos.length})</h2><p className="mt-1 text-xs text-slate-500">Acesso a cada documento autorizado pelo servidor e por URL temporária.</p></div>{podeAnexar && anexos.length < MAX_ANEXOS_LICENCA && <label className={`${classeBotaoSecundario} cursor-pointer`}><Plus className="h-4 w-4" />Adicionar documento<input className="sr-only" type="file" accept="application/pdf,image/jpeg,image/png" multiple onChange={(evento) => { void anexarAoRegistro(evento.target.files); evento.target.value = ""; }} disabled={salvando} /></label>}</div>
-          {anexos.length === 0 ? <p className="mt-3 text-sm text-slate-500">Nenhum documento anexado.</p> : <ul className="mt-3 grid gap-2 sm:grid-cols-2">{anexos.map((anexo) => <li key={anexo.id} className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-slate-200 p-3"><div className="flex min-w-0 items-center gap-2"><FileText className="h-4 w-4 shrink-0 text-rose-600" /><div className="min-w-0"><p className="truncate text-xs font-semibold text-slate-800">{anexo.nome_original}</p><p className="text-[10px] text-slate-500">{anexo.estado === "VALIDADO" ? "Validado" : anexo.estado === "REJEITADO" ? "Rejeitado" : "Aguardando validação"} · {(anexo.tamanho_bytes / 1024 / 1024).toFixed(2)} MiB</p></div></div>{anexo.estado === "VALIDADO" && <button type="button" className="grid h-10 w-10 shrink-0 place-items-center rounded-lg text-blue-700 hover:bg-blue-50" title="Abrir documento protegido" aria-label={`Abrir ${anexo.nome_original}`} onClick={() => void abrirAnexo(anexo)} disabled={arquivoAbrindo === anexo.id}><Download className="h-4 w-4" /></button>}</li>)}</ul>}
+          {anexos.length === 0 ? <p className="mt-3 text-sm text-slate-500">Nenhum documento anexado.</p> : <ul className="mt-3 grid gap-2 sm:grid-cols-2">{anexos.map((anexo) => <li key={anexo.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3"><div className="flex min-w-0 flex-1 items-center gap-2"><FileText className="h-4 w-4 shrink-0 text-rose-600" /><div className="min-w-0"><p className="truncate text-xs font-semibold text-slate-800">{anexo.nome_original}</p><p className="text-[10px] text-slate-500">{anexo.estado === "VALIDADO" ? "Validado" : anexo.estado === "REJEITADO" ? "Rejeitado" : "Aguardando validação"} · {(anexo.tamanho_bytes / 1024 / 1024).toFixed(2)} MiB</p></div></div>{anexo.estado === "VALIDADO" && <div className="flex shrink-0 gap-1"><button type="button" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-50" onClick={() => void visualizarAnexo(anexo)} disabled={arquivoAbrindo === anexo.id} aria-label={`Visualizar ${anexo.nome_original}`}><Eye className="h-4 w-4" />Visualizar</button><button type="button" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-50" onClick={() => void baixarAnexo(anexo)} disabled={arquivoAbrindo === anexo.id} aria-label={`Baixar ${anexo.nome_original}`}><Download className="h-4 w-4" />Baixar</button></div>}</li>)}</ul>}
         </section>
-        <section className="mt-3 rounded-xl border border-blue-100 p-4"><h2 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-slate-900"><Activity className="h-4 w-4 text-blue-700" />Histórico administrativo</h2>{timeline.length === 0 ? <p className="text-sm text-slate-500">Nenhum evento registrado.</p> : <ol className="space-y-3">{timeline.map((item) => { const ator = item.ator || porId.get(item.ator_id) || (item.ator_id === user?.id ? user : null); return <li key={item.id} className="relative flex gap-3"><span className="mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full bg-blue-600 ring-4 ring-blue-50" /><div className="min-w-0 flex-1"><p className="text-sm font-semibold text-slate-800">{ROTULOS_EVENTO[item.tipo] || "Evento administrativo"}</p><p className="text-xs text-slate-500">{dataHoraPt(item.criado_em)}{ator ? ` · ${identificar(ator, user)}` : ""}</p></div></li>; })}</ol>}</section>
-        <section className="mt-3 rounded-xl border border-blue-100 p-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><Clock3 className="h-4 w-4 text-blue-700" />Histórico de perícias</h2>
-              <p className="mt-1 text-xs text-slate-600">{identificar(policial, registro.policial_id === user?.id ? user : null)} · {nomeCategoria(registro.categoria)} · afastamento {dataPt(registro.data_inicio)} a {dataPt(registro.data_fim)}</p>
-            </div>
+        <section className="mt-3 rounded-xl border border-blue-100 p-4" aria-label="Linha do tempo do registro">
+          <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+            <div><h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><Activity className="h-4 w-4 text-blue-700" />Linha do tempo do registro</h2><p className="mt-1 text-xs text-slate-600">Eventos administrativos registrados, em ordem cronológica.</p></div>
             {podeGerirPericias && registro.categoria === "LTS" && periciasOrdenadas.length === 0 && <button type="button" className={classeBotaoPrimario} onClick={() => abrirAgendamentoPericia()}><CalendarDays className="h-4 w-4" />Agendar primeira perícia</button>}
           </div>
-          {registro.categoria !== "LTS" ? <p className="mt-3 rounded-lg border border-dashed border-slate-300 p-3 text-sm text-slate-600">Atestados de até três dias não recebem agendamento de perícia.</p> : periciasOrdenadas.length === 0 ? <p className="mt-3 rounded-lg border border-dashed border-slate-300 p-3 text-sm text-slate-600">Nenhuma perícia foi agendada.</p> : <ol className="mt-4 space-y-3" aria-label="Histórico cronológico de perícias">
-            {periciasOrdenadas.map((pericia, indice) => {
-              const evento = eventosPorPericia.get(pericia.id);
-              const responsavel = evento?.ator || porId.get(evento?.ator_id || pericia.criado_por) || ((evento?.ator_id || pericia.criado_por) === user?.id ? user : null);
-              const anteriorNumero = numeroPericia.get(pericia.substitui_pericia_id);
-              const dadosEvento = evento?.dados || {};
-              return <li key={pericia.id} className="relative pl-6">
-                {indice < periciasOrdenadas.length - 1 && <span aria-hidden="true" className="absolute bottom-[-0.9rem] left-[0.42rem] top-3 w-px bg-slate-200" />}
-                <span aria-hidden="true" className={`absolute left-0 top-1.5 h-3.5 w-3.5 rounded-full border-2 border-white ring-1 ${pericia.estado === "AGENDADA" ? "bg-blue-600 ring-blue-300" : pericia.estado === "REALIZADA" ? "bg-emerald-600 ring-emerald-300" : pericia.estado === "FALTA" ? "bg-rose-600 ring-rose-300" : "bg-slate-500 ring-slate-300"}`} />
-                <article className={`rounded-xl border p-3 ${coresPericia[pericia.estado] || "border-slate-200 bg-slate-50 text-slate-800"}`}>
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                  <p className="font-bold">Perícia {String(indice + 1).padStart(2, "0")} · {dataHoraPt(pericia.data_hora)}</p>
-                  {dadosEvento.relacao === "COMPLEMENTAR" && <span className="mt-1 inline-flex rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-800">Perícia complementar</span>}
-                      <p className="mt-1 text-xs">{pericia.local}</p>
-                    </div>
-                    <span className="rounded-full border border-current/20 bg-white/70 px-2.5 py-1 text-[11px] font-bold">{rotulosPericia[pericia.estado] || pericia.estado}</span>
-                  </div>
-                  {anteriorNumero && <p className="mt-2 text-xs">Relacionada ao agendamento {String(anteriorNumero).padStart(2, "0")}.</p>}
-                  {pericia.observacoes && <p className="mt-2 whitespace-pre-wrap text-xs">Orientações: {pericia.observacoes}</p>}
-                  <p className="mt-2 text-[11px]">Registrada em {dataHoraPt(pericia.criado_em)}{responsavel ? ` · responsável ${identificar(responsavel, user)}` : ""}</p>
-                  {dadosEvento.motivo_informado && <p className="mt-2 text-xs">Motivo informado: {dadosEvento.motivo_informado}</p>}
-                  {dadosEvento.observacoes_administrativas && <p className="mt-1 whitespace-pre-wrap text-xs">Observações administrativas: {dadosEvento.observacoes_administrativas}</p>}
-                  {podeGerirPericias && indice === periciasOrdenadas.length - 1 && <div className="mt-3 flex flex-wrap gap-2">
+          {registro.categoria !== "LTS" && <p className="mb-3 rounded-lg border border-dashed border-slate-300 p-3 text-sm text-slate-600">Atestados de até três dias não recebem agendamento de perícia.</p>}
+          {timeline.length === 0 ? <p className="text-sm text-slate-500">Nenhum evento administrativo registrado.</p> : <ol className="space-y-0" aria-label="Eventos cronológicos">
+            {timeline.map((item, indice) => {
+              const ator = item.ator || porId.get(item.ator_id) || (item.ator_id === user?.id ? user : null);
+              const pericia = item.pericia;
+              const anteriorNumero = numeroPericia.get(pericia?.substitui_pericia_id);
+              const ultimaLinhaDaPericia = pericia && item.id === ultimaLinhaPericiaId;
+              const corMarcador = item.tipo === "PERICIA_FALTA" ? "bg-rose-600 ring-rose-100" : item.tipo === "PERICIA_REALIZADA" || item.tipo === "ENTREGA_FISICA_RECEBIDA" ? "bg-emerald-600 ring-emerald-100" : item.tipo === "PERICIA_CANCELADA" ? "bg-slate-500 ring-slate-100" : "bg-blue-600 ring-blue-100";
+              return <li key={item.id} className="relative flex gap-3 pb-4 last:pb-0">
+                {indice < timeline.length - 1 && <span aria-hidden="true" className="absolute bottom-0 left-[0.42rem] top-3 w-px bg-blue-200" />}
+                <span aria-hidden="true" className={`relative z-10 mt-1 h-3.5 w-3.5 shrink-0 rounded-full ring-4 ${corMarcador}`} />
+                <article className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+                  <div className="flex flex-wrap items-start justify-between gap-2"><div className="min-w-0"><h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{item.titulo}{item.relacao === "COMPLEMENTAR" && <span className="ml-2 inline-flex rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 align-middle text-[10px] font-bold text-violet-800">Perícia complementar</span>}</h3><p className="mt-1 text-xs text-slate-500">{dataHoraPt(item.criado_em)}{ator ? ` · ${identificar(ator, user)}` : ""}</p></div>{pericia && <span className={`rounded-full border px-2.5 py-1 text-[11px] font-bold ${coresPericia[pericia.estado] || "border-slate-200 bg-slate-50 text-slate-700"}`}>{rotulosPericia[pericia.estado] || pericia.estado}</span>}</div>
+                  <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-slate-700 dark:text-slate-300">{item.descricao}</p>
+                  {anteriorNumero && <p className="mt-1 text-[11px] text-slate-500">Vinculada à perícia {String(anteriorNumero).padStart(2, "0")}.</p>}
+                  {podeGerirPericias && ultimaLinhaDaPericia && <div className="mt-3 flex flex-wrap gap-2">
                     {pericia.estado === "AGENDADA" && <>
                       <button type="button" className={`${classeBotaoSecundario} min-h-9 px-3 py-1.5 text-xs`} onClick={() => { setDadosEventoPericia({ motivo_informado: "", observacoes_administrativas: "" }); setModalPericia({ tipo: "evento", pericia, estado: "REALIZADA" }); }}><Check className="h-3.5 w-3.5" />Registrar comparecimento</button>
                       <button type="button" className="inline-flex min-h-9 items-center gap-2 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-50" onClick={() => { setDadosEventoPericia({ motivo_informado: "", observacoes_administrativas: "" }); setModalPericia({ tipo: "evento", pericia, estado: "FALTA" }); }}><AlertCircle className="h-3.5 w-3.5" />Registrar falta</button>
@@ -610,8 +619,18 @@ export default function LicencasAtestados({ user }) {
               </li>;
             })}
           </ol>}
-          {registro.categoria === "LTS" && podeGerirPericias && <p className="mt-3 text-[11px] text-slate-500">Quarta-feira é preferencial, mas outros dias podem ser agendados. Comparecimento não homologa nem altera o período do afastamento.</p>}
+          {registro.categoria === "LTS" && podeGerirPericias && <p className="mt-4 text-[11px] text-slate-500">Quarta-feira é preferencial, mas outros dias podem ser agendados. Comparecimento não homologa nem altera o período do afastamento.</p>}
         </section>
+        {visualizacaoAnexo && <div className="fixed inset-0 z-[110] flex items-end justify-center bg-slate-950/70 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="licenca-anexo-dialog-titulo" onMouseDown={(evento) => { if (evento.target === evento.currentTarget) fecharVisualizacaoAnexo(); }}>
+          <section className="theme-surface flex max-h-[96vh] w-full max-w-5xl flex-col overflow-hidden rounded-t-2xl border border-slate-200 bg-white shadow-2xl sm:rounded-2xl">
+            <header className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3"><div className="min-w-0"><h2 id="licenca-anexo-dialog-titulo" className="truncate text-sm font-extrabold text-slate-900">Visualizar documento</h2><p className="truncate text-xs text-slate-500">{visualizacaoAnexo.anexo.nome_original} · acesso temporário</p></div><button type="button" onClick={fecharVisualizacaoAnexo} className="grid h-10 w-10 shrink-0 place-items-center rounded-lg text-slate-600 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500" aria-label="Fechar visualização"><X className="h-5 w-5" /></button></header>
+            <div className="relative flex min-h-[55vh] flex-1 items-center justify-center overflow-auto bg-slate-100 p-2 sm:min-h-[68vh] sm:p-4">
+              {visualizacaoAnexo.erro ? <div className="max-w-md rounded-xl border border-rose-200 bg-rose-50 p-4 text-center text-sm text-rose-800" role="alert"><AlertCircle className="mx-auto mb-2 h-6 w-6" />{visualizacaoAnexo.erro}</div> : visualizacaoAnexo.url && (visualizacaoAnexo.anexo.mime_type === "application/pdf" ? <iframe title={`Visualização de ${visualizacaoAnexo.anexo.nome_original}`} src={visualizacaoAnexo.url} onLoad={() => setVisualizacaoAnexo((atual) => atual?.anexo.id === visualizacaoAnexo.anexo.id ? { ...atual, carregando: false } : atual)} onError={() => setVisualizacaoAnexo((atual) => atual?.anexo.id === visualizacaoAnexo.anexo.id ? { ...atual, carregando: false, erro: "Não foi possível carregar a pré-visualização deste PDF." } : atual)} className="h-[68vh] w-full rounded-lg border border-slate-300 bg-white" /> : <img src={visualizacaoAnexo.url} alt={visualizacaoAnexo.anexo.nome_original} onLoad={() => setVisualizacaoAnexo((atual) => atual?.anexo.id === visualizacaoAnexo.anexo.id ? { ...atual, carregando: false } : atual)} onError={() => setVisualizacaoAnexo((atual) => atual?.anexo.id === visualizacaoAnexo.anexo.id ? { ...atual, carregando: false, erro: "Não foi possível carregar a pré-visualização desta imagem." } : atual)} className="max-h-[68vh] max-w-full object-contain" />)}
+              {visualizacaoAnexo.carregando && !visualizacaoAnexo.erro && <div className="absolute inset-0 grid place-items-center bg-slate-100/80" role="status"><RefreshCw className="h-6 w-6 animate-spin text-blue-700" /><span className="sr-only">Carregando documento</span></div>}
+            </div>
+            <footer className="flex justify-end border-t border-slate-200 p-3"><button type="button" className={classeBotaoSecundario} onClick={fecharVisualizacaoAnexo}>Fechar</button></footer>
+          </section>
+        </div>}
         {modalPericia && <div className="fixed inset-0 z-[100] flex items-end justify-center bg-slate-950/60 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="licenca-pericia-dialog-titulo" onMouseDown={(evento) => { if (evento.target === evento.currentTarget && !salvandoPericia) setModalPericia(null); }}>
           <section className="relative max-h-[94vh] w-full max-w-2xl overflow-y-auto rounded-t-2xl bg-white p-4 shadow-2xl sm:rounded-2xl sm:p-6">
             <button type="button" onClick={() => setModalPericia(null)} disabled={salvandoPericia} className="absolute right-3 top-3 rounded-full p-2 text-slate-600 hover:bg-slate-100 disabled:opacity-50" aria-label="Fechar"><X className="h-5 w-5" /></button>
@@ -675,8 +694,8 @@ export default function LicencasAtestados({ user }) {
             </form>
           </FilterPanel>
           {carregando ? <div className="mt-4 overflow-x-auto"><SkeletonTable rows={5} columns={5} /></div> : registros.length === 0 ? <div className="p-8 text-center"><FileText className="mx-auto h-8 w-8 text-slate-300" /><p className="mt-2 text-sm font-semibold text-slate-700">Nenhum registro encontrado.</p><p className="mt-1 text-xs text-slate-500">Ajuste os filtros ou tente outra aba.</p></div> : <>
-            <div className="mt-4 hidden overflow-x-auto rounded-xl border border-slate-200 md:block"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-slate-50 text-slate-600"><tr>{["Policial", "Tipo", "Período de afastamento", "Situação", "Ações"].map((titulo) => <th key={titulo} className="px-3 py-3 font-bold">{titulo}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{registros.map((registro) => <tr key={registro.id} className="hover:bg-blue-50/50"><td className="px-3 py-3 font-bold text-slate-900">{identificar(porId.get(registro.policial_id), registro.policial_id === user?.id ? user : null)}</td><td className="px-3 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${registro.categoria === "LTS" ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-900"}`}>{registro.categoria}</span></td><td className="px-3 py-3 text-slate-700">{dataPt(registro.data_inicio)}–{dataPt(registro.data_fim)} <span className="text-slate-500">({registro.dias_prescritos} dias)</span></td><td className="px-3 py-3"><span className="rounded-full bg-blue-100 px-2 py-1 text-[10px] font-bold text-blue-800">{nomeEstado(registro.estado, registro.entrega_fisica_status)}</span></td><td className="px-3 py-3"><button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2.5 font-bold text-blue-700 hover:bg-blue-50" onClick={() => abrirDetalhe(registro.id)}>Detalhes <ChevronRight className="h-4 w-4" /></button></td></tr>)}</tbody></table></div>
-            <ul className="mt-3 space-y-2 md:hidden">{registros.map((registro) => <li key={registro.id} className="rounded-xl border border-slate-200 p-3"><div className="flex items-start justify-between gap-2"><p className="text-sm font-bold text-slate-900">{identificar(porId.get(registro.policial_id), registro.policial_id === user?.id ? user : null)}</p><span className="shrink-0 rounded-full bg-blue-100 px-2 py-1 text-[10px] font-bold text-blue-800">{registro.categoria}</span></div><p className="mt-2 text-xs text-slate-600">{dataPt(registro.data_inicio)}–{dataPt(registro.data_fim)} · {registro.dias_prescritos} dias</p><div className="mt-2 flex items-center justify-between gap-2"><span className="text-[11px] font-semibold text-slate-600">{nomeEstado(registro.estado, registro.entrega_fisica_status)}</span><button type="button" className="min-h-10 rounded-lg px-3 text-xs font-bold text-blue-700 hover:bg-blue-50" onClick={() => abrirDetalhe(registro.id)}>Ver detalhes</button></div></li>)}</ul>
+            <div className="mt-4 hidden overflow-x-auto rounded-xl border border-slate-200 md:block"><table className="w-full min-w-[760px] text-left text-xs"><thead className="bg-slate-50 text-slate-600"><tr>{["Policial", "Tipo", "Período de afastamento", "Situação", "Ações"].map((titulo) => <th key={titulo} className="px-3 py-3 font-bold">{titulo}</th>)}</tr></thead><tbody className="divide-y divide-slate-100">{registros.map((registro) => <tr key={registro.id} className="hover:bg-blue-50/50"><td className="px-3 py-3 font-bold text-slate-900">{identificar(registro.policial || porId.get(registro.policial_id), registro.policial_id === user?.id ? user : null)}</td><td className="px-3 py-3"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${registro.categoria === "LTS" ? "bg-amber-100 text-amber-900" : "bg-emerald-100 text-emerald-900"}`}>{registro.categoria}</span></td><td className="px-3 py-3 text-slate-700">{dataPt(registro.data_inicio)}–{dataPt(registro.data_fim)} <span className="text-slate-500">({registro.dias_prescritos} dias)</span></td><td className="px-3 py-3"><span className="rounded-full bg-blue-100 px-2 py-1 text-[10px] font-bold text-blue-800">{nomeEstado(registro.estado, registro.entrega_fisica_status)}</span></td><td className="px-3 py-3"><button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2.5 font-bold text-blue-700 hover:bg-blue-50" onClick={() => abrirDetalhe(registro.id)}>Detalhes <ChevronRight className="h-4 w-4" /></button></td></tr>)}</tbody></table></div>
+            <ul className="mt-3 space-y-2 md:hidden">{registros.map((registro) => <li key={registro.id} className="rounded-xl border border-slate-200 p-3"><div className="flex items-start justify-between gap-2"><p className="text-sm font-bold text-slate-900">{identificar(registro.policial || porId.get(registro.policial_id), registro.policial_id === user?.id ? user : null)}</p><span className="shrink-0 rounded-full bg-blue-100 px-2 py-1 text-[10px] font-bold text-blue-800">{registro.categoria}</span></div><p className="mt-2 text-xs text-slate-600">{dataPt(registro.data_inicio)}–{dataPt(registro.data_fim)} · {registro.dias_prescritos} dias</p><div className="mt-2 flex items-center justify-between gap-2"><span className="text-[11px] font-semibold text-slate-600">{nomeEstado(registro.estado, registro.entrega_fisica_status)}</span><button type="button" className="min-h-10 rounded-lg px-3 text-xs font-bold text-blue-700 hover:bg-blue-50" onClick={() => abrirDetalhe(registro.id)}>Ver detalhes</button></div></li>)}</ul>
             {totalResultados > registros.length && <p className="mt-3 text-center text-[11px] text-slate-500">Exibindo {registros.length} de {totalResultados} resultados. Refine os filtros para localizar outros registros.</p>}
           </>}
           <div className="mt-3 flex justify-end"><button type="button" className={`${classeBotaoSecundario} min-h-10 px-3 text-xs`} onClick={() => { setCarregando(true); setErro(""); void carregarPainel(); }}><RefreshCw className="h-3.5 w-3.5" />Atualizar</button></div>

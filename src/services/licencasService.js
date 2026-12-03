@@ -39,8 +39,10 @@ export function listarAfastamentosParaEscala() {
   return request({}, new URLSearchParams({ acao: "resumo_escala" }).toString());
 }
 
-export function obterUrlAnexoLicenca(id) {
-  return request({}, new URLSearchParams({ acao: "anexo_download", id }).toString());
+export function obterUrlAnexoLicenca(id, { visualizar = false } = {}) {
+  const query = new URLSearchParams({ acao: "anexo_download", id });
+  if (visualizar) query.set("visualizar", "1");
+  return request({}, query.toString());
 }
 
 export function criarRegistroLicenca(dados) {

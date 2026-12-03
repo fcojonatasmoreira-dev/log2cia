@@ -52,6 +52,6 @@ test("tela apresenta histórico, responsável e estados sem indicar homologaçã
     "não homologa nem altera o período do afastamento", "Informe apenas dados administrativos. Não registre CID ou diagnóstico.",
   ]) assert.ok(pagina.includes(trecho), trecho);
   assert.match(pagina, /podeGerirPericias && registro\.categoria === "LTS"/);
-  assert.match(pagina, /podeGerirPericias && indice === periciasOrdenadas\.length - 1 && <div/);
+  assert.match(pagina, /podeGerirPericias && ultimaLinhaDaPericia && <div/);
   assert.match(pagina, /Informe apenas dados administrativos\. Não registre CID ou diagnóstico\./);
 });

@@ -6,6 +6,16 @@ import { FILTROS_INDICADORES_LICENCAS, registrosDoIndicadorLicencas } from "../.
 const BUCKET = "licencas-medicas";
 const CAMPOS_REGISTRO = "id,policial_id,data_emissao,data_inicio,dias_prescritos,data_fim,retorno_previsto,categoria,origem,entrega_fisica_status,recebido_por,recebido_em,estado,criado_por,criado_em,atualizado_em";
 const CAMPOS_PERICIA = "id,registro_id,data_hora,local,observacoes,estado,substitui_pericia_id,criado_por,criado_em";
+const CAMPOS_IDENTIFICACAO_POLICIAL = "id,nome_guerra,nome_completo,posto_graduacao,numeral,matricula,unidade";
+
+async function identificarTitulares(db, registros) {
+  const ids = [...new Set((registros || []).map((item) => item.policial_id).filter(validarUuid))];
+  if (!ids.length) return registros || [];
+  const { data, error } = await db.from("policiais").select(CAMPOS_IDENTIFICACAO_POLICIAL).in("id", ids);
+  if (error) throw error;
+  const porId = new Map((data || []).map((policial) => [policial.id, policial]));
+  return (registros || []).map((item) => ({ ...item, policial: porId.get(item.policial_id) || null }));
+}
 
 function hojeLocal() {
   const partes = new Intl.DateTimeFormat("en-CA", {
@@ -70,7 +80,7 @@ async function listarPorIndicador(req, res, db, usuario, proprio, indicador) {
   const selecionados = registrosDoIndicadorLicencas(registros, pericias, indicador, hojeLocal());
   if (!selecionados) return respostaPrivada(res, 400, { error: "Indicador de Licenças inválido." });
   return respostaPrivada(res, 200, {
-    registros: selecionados.slice(0, 100), total: selecionados.length, limite: 100,
+    registros: await identificarTitulares(db, selecionados.slice(0, 100)), total: selecionados.length, limite: 100,
     dados_clinicos_incluidos: false,
   });
 }
@@ -212,7 +222,7 @@ async function listar(req, res, db, usuario) {
   query = aplicarFiltrosLista(query, req, proprio, usuario);
   const { data, error, count } = await query.limit(100);
   if (error) throw error;
-  return respostaPrivada(res, 200, { registros: data || [], total: count ?? (data || []).length, limite: 100, dados_clinicos_incluidos: false });
+  return respostaPrivada(res, 200, { registros: await identificarTitulares(db, data || []), total: count ?? (data || []).length, limite: 100, dados_clinicos_incluidos: false });
 }
 
 async function downloadAnexo(req, res, db, usuario) {
@@ -224,7 +234,7 @@ async function downloadAnexo(req, res, db, usuario) {
     : permissaoLicenca(usuario, "anexo_download");
   if (!podeConsultarAntesDoRegistro) return respostaPrivada(res, 403, { error: "Sem permissão para acessar este anexo." });
   const { data: anexo, error } = await db.from("licencas_anexos")
-    .select("id,registro_id,objeto_path,nome_original,estado")
+    .select("id,registro_id,objeto_path,nome_original,mime_type,estado")
     .eq("id", anexoId).eq("estado", "VALIDADO").maybeSingle();
   if (error) throw error;
   if (!anexo) return respostaPrivada(res, 404, { error: "Anexo não encontrado." });
@@ -232,7 +242,13 @@ async function downloadAnexo(req, res, db, usuario) {
     .select("id,policial_id").eq("id", anexo.registro_id).maybeSingle();
   if (erroRegistro) throw erroRegistro;
   if (!permissaoLicenca(usuario, "anexo_download", registro)) return respostaPrivada(res, 403, { error: "Sem permissão para acessar este anexo." });
-  const { data, error: erroUrl } = await db.storage.from(BUCKET).createSignedUrl(anexo.objeto_path, 60, { download: anexo.nome_original });
+  const visualizar = req.query?.visualizar === "1";
+  if (visualizar && !["application/pdf", "image/jpeg", "image/png"].includes(anexo.mime_type)) {
+    return respostaPrivada(res, 415, { error: "Este formato não pode ser visualizado no navegador." });
+  }
+  const { data, error: erroUrl } = await db.storage.from(BUCKET).createSignedUrl(
+    anexo.objeto_path, 60, { download: visualizar ? false : anexo.nome_original },
+  );
   if (erroUrl) throw erroUrl;
   const { error: erroAuditoria } = await db.rpc("licencas_operar_v1", {
     p_acao: "anexo_url_emitida", p_ator_id: usuario.id,
@@ -256,24 +272,26 @@ async function detalhe(req, res, db, usuario) {
   const proprio = registro.policial_id === usuario.id;
   const op = proprio && usuario.modo_acesso === "policial" ? "ler_proprio" : "ler_admin";
   if (!permissaoLicenca(usuario, op, registro)) return respostaPrivada(res, 403, { error: "Sem permissão para consultar este registro." });
-  const [periodos, pericias, eventos] = await Promise.all([
+  const [periodos, pericias, eventos, policiaisTitulares] = await Promise.all([
     db.from("licencas_periodos").select("id,registro_id,data_inicio,data_fim,retorno_previsto,origem,criado_por,criado_em").eq("registro_id", id).order("criado_em"),
     db.from("licencas_pericias").select(CAMPOS_PERICIA).eq("registro_id", id).order("data_hora"),
     db.from("licencas_eventos").select("id,registro_id,ator_id,tipo,pericia_id,anexo_id,dados,criado_em").eq("registro_id", id).order("criado_em"),
+    db.from("policiais").select(CAMPOS_IDENTIFICACAO_POLICIAL).eq("id", registro.policial_id).maybeSingle(),
   ]);
   for (const resultado of [periodos, pericias, eventos]) if (resultado.error) throw resultado.error;
+  if (policiaisTitulares.error) throw policiaisTitulares.error;
   const eventosRegistros = eventos.data || [];
   const atoresIds = [...new Set(eventosRegistros.map((item) => item.ator_id).filter(validarUuid))];
   let atoresPorId = new Map();
   if (atoresIds.length) {
     const { data: atores, error: erroAtores } = await db.from("policiais")
-      .select("id,nome_guerra,nome_completo,posto_graduacao,numeral")
+      .select(CAMPOS_IDENTIFICACAO_POLICIAL)
       .in("id", atoresIds);
     if (erroAtores) throw erroAtores;
     atoresPorId = new Map((atores || []).map((ator) => [ator.id, ator]));
   }
   const body = {
-    registro, periodos: periodos.data || [], pericias: pericias.data || [],
+    registro: { ...registro, policial: policiaisTitulares.data || null }, periodos: periodos.data || [], pericias: pericias.data || [],
     eventos: eventosRegistros.map((item) => ({ ...item, ator: atoresPorId.get(item.ator_id) || null })),
     dados_restritos: null, anexos: [],
   };

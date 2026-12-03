@@ -8,7 +8,7 @@ import { getDashboardMetrics } from "../services/dashboardService";
 import { listarNotificacoes } from "../services/notificacoesService";
 import { podeVerAlertasDashboard } from "../utils/dashboardAccess";
 import { saudacaoOficial } from "../utils/dashboardGreeting";
-import { FILTROS_INDICADORES_LICENCAS } from "../utils/licencasIndicadores";
+import { cartoesLicencasDashboard } from "../utils/dashboardLicencas";
 import ModuleNavigation from "../components/layout/ModuleNavigation";
 import { Skeleton, SkeletonCard, SkeletonText } from "../components/ui/Skeleton";
 
@@ -35,29 +35,15 @@ function cartoesDoResumo(usuario, metrics = {}) {
   if (policial) return [
     { titulo: "Banco de Horas", valor: metrics.solicitacoesBancoHorasPessoais, legenda: "Solicitações aguardando análise", icone: Clock3, cor: "sky", rota: "/banco-horas" },
     { titulo: "Permutas", valor: metrics.permutasPessoaisPendentes, legenda: "Solicitações em andamento", icone: ArrowRight, cor: "violet", rota: "/permutas" },
-    ...(metrics.licencas ? [
-      { titulo: "Meus Atestados e Licenças", valor: metrics.licencas.total, legenda: "Registros próprios", icone: FileText, cor: "blue", rota: "/licencas-atestados" },
-      { titulo: "Pendências próprias", valor: metrics.licencas.aguardandoEntrega + metrics.licencas.aguardandoPericia + metrics.licencas.faltasPendentesReagendamento, legenda: "Entrega física e etapas administrativas", icone: ShieldAlert, cor: "amber", rota: "/licencas-atestados?pendente=sim" },
-    ] : []),
   ].filter((item) => item.valor !== undefined);
 
   const itens = [];
   if (metrics.situacaoViaturas) itens.push({ titulo: "Viaturas baixadas", valor: metrics.situacaoViaturas.baixadas, legenda: "Veículos com situação baixada", icone: Car, cor: "sky", rota: "/viaturas" });
-  if (metrics.efetivoAtivoCadastrado !== undefined) itens.push({ titulo: "Efetivo cadastrado ativo", valor: metrics.efetivoAtivoCadastrado, legenda: "Cadastro em situação EM ATIVIDADE", icone: UsersRound, cor: "emerald", rota: "/policiais" });
+  if (metrics.efetivoAtivoCadastrado !== undefined) itens.push({ titulo: "Efetivo cadastrado ativo", valor: metrics.efetivoAtivoCadastrado, legenda: "Cadastros marcados EM ATIVIDADE", icone: UsersRound, cor: "emerald", rota: "/policiais" });
   if (metrics.solicitacoesBancoHorasPendentes !== undefined) itens.push({ titulo: "Banco de Horas", valor: metrics.solicitacoesBancoHorasPendentes, legenda: "Solicitações pendentes", icone: Clock3, cor: "amber", rota: "/banco-horas" });
   if (metrics.permutasAguardandoAnalise !== undefined) itens.push({ titulo: "Permutas", valor: metrics.permutasAguardandoAnalise, legenda: "Aguardando análise administrativa", icone: ArrowRight, cor: "violet", rota: "/permutas" });
   if (metrics.permutasAguardandoAplicacao !== undefined) itens.push({ titulo: "Controle de Escala", valor: metrics.permutasAguardandoAplicacao, legenda: "Serviços deferidos aguardando aplicação", icone: CalendarDays, cor: "blue", rota: "/permutas" });
   if (metrics.revisoesEscalaNecessarias !== undefined && metrics.revisoesEscalaNecessarias > 0) itens.push({ titulo: "Revisões de escala", valor: metrics.revisoesEscalaNecessarias, legenda: "Revisões que precisam de conferência", icone: ShieldAlert, cor: "rose", rota: "/permutas" });
-  if (metrics.licencas) {
-    itens.push({ titulo: "Atestados ativos", valor: metrics.licencas.atestadosAtivos, legenda: "Afastamentos por atestado em andamento", icone: FileText, cor: "emerald", rota: "/licencas-atestados?categoria=ATESTADO&estado=EM_ACOMPANHAMENTO" });
-    itens.push({ titulo: "LTS ativas", valor: metrics.licencas.ltsAtivas, legenda: "Licenças em acompanhamento", icone: FileText, cor: "amber", rota: "/licencas-atestados?categoria=LTS&estado=EM_ACOMPANHAMENTO" });
-    itens.push({ titulo: "Entrega física pendente", valor: metrics.licencas.aguardandoEntrega, legenda: "Documentos aguardando apresentação", icone: FileText, cor: "amber", rota: "/licencas-atestados?pendente=sim" });
-    itens.push({ titulo: "LTS aguardando perícia", valor: metrics.licencas.aguardandoPericia, legenda: "Licenças em acompanhamento sem perícia ativa ou realizada", icone: CalendarDays, cor: "violet", rota: `/licencas-atestados?indicador=${FILTROS_INDICADORES_LICENCAS.aguardandoPericia}` });
-    itens.push({ titulo: "Perícias agendadas", valor: metrics.licencas.periciasAgendadas, legenda: "LTS com perícia agendada", icone: CalendarDays, cor: "blue", rota: `/licencas-atestados?indicador=${FILTROS_INDICADORES_LICENCAS.periciasAgendadas}` });
-    itens.push({ titulo: "Faltas sem novo agendamento", valor: metrics.licencas.faltasPendentesReagendamento, legenda: "LTS com falta sem agendamento posterior", icone: ShieldAlert, cor: "rose", rota: `/licencas-atestados?indicador=${FILTROS_INDICADORES_LICENCAS.faltasPendentes}` });
-    itens.push({ titulo: "Policiais afastados", valor: metrics.licencas.afastamentosAtivos, legenda: "Atestados e LTS ativos hoje", icone: UsersRound, cor: "emerald", rota: "/licencas-atestados?estado=EM_ACOMPANHAMENTO" });
-    itens.push({ titulo: "Retornos nos próximos 7 dias", valor: metrics.licencas.retornosProximos, legenda: "Previsões de retorno próximas", icone: Clock3, cor: "sky", rota: `/licencas-atestados?indicador=${FILTROS_INDICADORES_LICENCAS.retornosProximos}` });
-  }
   if (metrics.inventario) {
     const inventario = metrics.inventario;
     itens.push({ titulo: "Armamentos disponíveis", valor: inventario.armamentosDisponiveis, legenda: "Disponíveis na reserva", icone: FileText, cor: "blue", rota: "/inventario" });
@@ -155,6 +141,7 @@ export default function Dashboard() {
   const carregando = carregandoMetricas || carregandoNotificacoes || atualizandoManualmente;
   const atualizadoEm = metricasAtuais?.atualizadoEm || null;
   const cards = cartoesDoResumo(usuario, metrics || {});
+  const cardsLicencas = cartoesLicencasDashboard(metrics, modoPolicial);
   const alertasRecentes = notificacoes.slice(0, 5);
   const dataReferencia = dataAtual();
   const abrirNotificacao = (item) => {
@@ -191,7 +178,7 @@ export default function Dashboard() {
       <section className="rounded-2xl border border-blue-100 bg-white/80 p-4 shadow-[0_8px_25px_#163b7210] sm:p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-blue-100 pb-4">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <div className="flex items-center gap-3"><ChartNoAxesColumnIncreasing className="h-7 w-7 text-blue-500" /><h2 className="text-xl font-extrabold tracking-tight text-[#111a40] sm:text-2xl">Resumo Operacional</h2></div>
+            <div className="flex items-center gap-3"><ChartNoAxesColumnIncreasing className="h-7 w-7 text-blue-500" /><h2 className="text-xl font-extrabold tracking-tight text-[#111a40] sm:text-2xl">A. Resumo Operacional</h2></div>
             {!modoPolicial && <p className="max-w-3xl border-l border-blue-300 pl-4 text-xs leading-relaxed text-slate-600">Visão contextual do sistema. Os indicadores aparecem somente quando há fonte de dados disponível e autorização para o perfil.</p>}
           </div>
           <div className="flex items-center gap-2 rounded-xl border border-blue-100 bg-white px-3 py-2 text-xs text-slate-600 shadow-sm"><CalendarDays className="h-4 w-4 text-slate-700" />Referência: <strong className="text-slate-900">{dataReferencia}</strong></div>
@@ -215,9 +202,9 @@ export default function Dashboard() {
 
             {carregandoMetricas && !metrics && <div className="grid gap-4 sm:grid-cols-2" aria-hidden="true"><SkeletonCard lines={3} /><SkeletonCard lines={3} /></div>}
 
-            {metrics?.efetivoAtivoCadastrado !== undefined && <section className="rounded-2xl border border-blue-100 bg-gradient-to-br from-white to-[#f5f8ff] p-4 shadow-sm sm:p-5">
-              <div className="mb-4 flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-blue-50 text-blue-600"><UsersRound className="h-5 w-5" /></span><div><h3 className="font-extrabold text-[#101a43]">Efetivo da Unidade</h3><p className="text-[11px] text-slate-500">Cadastros ativos — não representa presença no serviço</p></div></div>
-              <div className="flex items-center gap-4 rounded-xl bg-white/80 px-4 py-3"><span className="text-4xl font-extrabold text-[#10214d]">{formatarNumero(metrics.efetivoAtivoCadastrado)}</span><span className="max-w-md text-xs leading-relaxed text-slate-600">Policiais cujo cadastro está marcado como <strong>EM ATIVIDADE</strong>. O sistema não dispõe, neste resumo, de registro confirmado de presença ou ausência no turno.</span></div>
+              {metrics?.efetivoAtivoCadastrado !== undefined && <section className="rounded-2xl border border-blue-100 bg-gradient-to-br from-white to-[#f5f8ff] p-4 shadow-sm sm:p-5" aria-labelledby="dashboard-efetivo-titulo">
+              <div className="mb-4 flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-xl bg-blue-50 text-blue-600"><UsersRound className="h-5 w-5" /></span><div><h3 id="dashboard-efetivo-titulo" className="font-extrabold text-[#101a43]">D. Efetivo da Unidade</h3><p className="text-[11px] text-slate-500">Cadastros ativos — não representa presença no serviço</p></div></div>
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-white/80 px-4 py-3"><span className="max-w-md text-xs leading-relaxed text-slate-600">O total está no resumo operacional acima. Esse número representa policiais cujo cadastro está marcado como <strong>EM ATIVIDADE</strong>, não presença ou ausência confirmada no turno.</span><button type="button" onClick={() => navigate("/policiais")} className="min-h-10 rounded-lg px-3 text-xs font-bold text-blue-700 hover:bg-blue-50">Abrir efetivo <ArrowRight className="ml-1 inline h-3.5 w-3.5" /></button></div>
             </section>}
 
             {metrics?.situacaoViaturas && <section className="rounded-2xl border border-blue-100 bg-gradient-to-br from-white to-[#f5f8ff] p-4 shadow-sm sm:p-5">
@@ -227,15 +214,23 @@ export default function Dashboard() {
               </div>
             </section>}
 
-            {metrics?.licencas && <section className="rounded-2xl border border-blue-100 bg-gradient-to-br from-white to-[#f5f8ff] p-4 shadow-sm sm:p-5">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-extrabold text-[#101a43]">{modoPolicial ? "Meus próximos marcos" : "Afastamentos e próximos retornos"}</h3><p className="text-[11px] text-slate-500">Resumo administrativo sem dados clínicos ou documentos</p></div><button type="button" onClick={() => navigate("/licencas-atestados")} className="min-h-10 rounded-lg px-3 text-xs font-bold text-blue-700 hover:bg-blue-50">Abrir Licenças e Atestados</button></div>
-              {metrics.licencas.proximaPericia && <button type="button" onClick={() => navigate(`/licencas-atestados?id=${encodeURIComponent(metrics.licencas.proximaPericia.registro_id)}`)} className="mb-2 flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-blue-100 bg-white px-3 py-2 text-left text-xs"><span className="font-semibold text-slate-700">Próxima perícia</span><strong className="text-slate-900">{new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(new Date(metrics.licencas.proximaPericia.data_hora))}</strong></button>}
-              {metrics.licencas.proximosRetornos.length ? <ul className="divide-y divide-blue-100 rounded-xl border border-blue-100 bg-white">{metrics.licencas.proximosRetornos.map((item) => <li key={item.id}><button type="button" onClick={() => navigate(`/licencas-atestados?id=${encodeURIComponent(item.id)}`)} className="flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-blue-50"><span className="font-semibold text-slate-700">{modoPolicial ? "Meu retorno previsto" : "Retorno previsto"} · {item.categoria}</span><strong className="text-slate-900">{new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeZone: "America/Fortaleza" }).format(new Date(`${item.retorno_previsto}T12:00:00-03:00`))}</strong></button></li>)}</ul> : <p className="rounded-xl border border-dashed border-slate-300 p-4 text-xs text-slate-500">Nenhum retorno próximo disponível.</p>}
+            {metrics?.licencas && <section className="theme-surface rounded-2xl border border-blue-100 bg-gradient-to-br from-white to-[#f5f8ff] p-4 shadow-sm sm:p-5" aria-labelledby="dashboard-licencas-titulo">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-2"><div><h3 id="dashboard-licencas-titulo" className="font-extrabold text-[#101a43]">B. Licenças e Atestados</h3><p className="text-[11px] text-slate-500">Indicadores administrativos, sem dados clínicos ou documentos.</p></div><button type="button" onClick={() => navigate("/licencas-atestados")} className="min-h-10 rounded-lg px-3 text-xs font-bold text-blue-700 hover:bg-blue-50">Abrir módulo</button></div>
+              <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-2 2xl:grid-cols-3">
+                {cardsLicencas.map((item) => { const Icone = item.icone; return <button key={item.titulo} type="button" onClick={() => navigate(item.rota)} className={`dashboard-metric dashboard-metric--${item.cor} flex min-h-24 items-center gap-3 rounded-xl border bg-white p-3 text-left shadow-sm transition hover:-translate-y-0.5 hover:shadow-md`}><span className={`grid h-9 w-9 shrink-0 place-items-center rounded-lg border ${CORES[item.cor]}`}><Icone className="h-5 w-5" /></span><span className="min-w-0 flex-1"><span className="block text-xs font-bold text-slate-800">{item.titulo}</span><span className="mt-0.5 block text-[10px] leading-snug text-slate-500">{item.legenda}</span></span><strong className="text-xl font-extrabold text-slate-900">{formatarNumero(item.valor || 0)}</strong></button>; })}
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                <button type="button" onClick={() => navigate("/licencas-atestados?categoria=ATESTADO&estado=EM_ACOMPANHAMENTO")} className="min-h-10 rounded-lg border border-blue-100 bg-white px-3 font-bold text-blue-700 hover:bg-blue-50">Atestados ativos · {formatarNumero(metrics.licencas.atestadosAtivos || 0)}</button>
+                <button type="button" onClick={() => navigate("/licencas-atestados?categoria=LTS&estado=EM_ACOMPANHAMENTO")} className="min-h-10 rounded-lg border border-blue-100 bg-white px-3 font-bold text-blue-700 hover:bg-blue-50">LTS ativas · {formatarNumero(metrics.licencas.ltsAtivas || 0)}</button>
+                {modoPolicial && <button type="button" onClick={() => navigate("/licencas-atestados")} className="min-h-10 rounded-lg border border-blue-100 bg-white px-3 font-bold text-blue-700 hover:bg-blue-50">Meus registros · {formatarNumero(metrics.licencas.total || 0)}</button>}
+              </div>
+              {metrics.licencas.proximaPericia && <button type="button" onClick={() => navigate(`/licencas-atestados?id=${encodeURIComponent(metrics.licencas.proximaPericia.registro_id)}`)} className="mt-3 flex min-h-11 w-full items-center justify-between gap-3 rounded-xl border border-blue-100 bg-white px-3 py-2 text-left text-xs"><span className="font-semibold text-slate-700">Minha próxima perícia</span><strong className="text-slate-900">{new Intl.DateTimeFormat("pt-BR", { dateStyle: "short", timeStyle: "short" }).format(new Date(metrics.licencas.proximaPericia.data_hora))}</strong></button>}
+              {metrics.licencas.proximosRetornos.length ? <ul className="mt-2 divide-y divide-blue-100 rounded-xl border border-blue-100 bg-white">{metrics.licencas.proximosRetornos.map((item) => <li key={item.id}><button type="button" onClick={() => navigate(`/licencas-atestados?id=${encodeURIComponent(item.id)}`)} className="flex min-h-11 w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs hover:bg-blue-50"><span className="font-semibold text-slate-700">{modoPolicial ? "Meu retorno previsto" : "Retorno previsto"} · {item.categoria}</span><strong className="text-slate-900">{new Intl.DateTimeFormat("pt-BR", { dateStyle: "medium", timeZone: "America/Fortaleza" }).format(new Date(`${item.retorno_previsto}T12:00:00-03:00`))}</strong></button></li>)}</ul> : <p className="mt-2 rounded-xl border border-dashed border-slate-300 p-4 text-xs text-slate-500">Nenhum retorno próximo disponível.</p>}
             </section>}
           </div>
 
-          {podeAlertas && <aside className="dashboard-alerts rounded-2xl border border-blue-100 bg-gradient-to-br from-white to-[#f5f8ff] p-4 shadow-sm sm:p-5">
-            <div className="mb-3 flex items-center justify-between border-b border-blue-100 pb-3"><div className="flex items-center gap-2.5"><Bell className="h-6 w-6 text-blue-500" /><h3 className="text-lg font-extrabold text-[#101a43]">Alertas Recentes</h3></div><span className="text-[11px] text-slate-500">Da Central</span></div>
+          {podeAlertas && <aside className="dashboard-alerts self-start rounded-2xl border border-blue-100 bg-gradient-to-br from-white to-[#f5f8ff] p-4 shadow-sm sm:p-5">
+            <div className="mb-3 flex items-center justify-between border-b border-blue-100 pb-3"><div className="flex items-center gap-2.5"><Bell className="h-6 w-6 text-blue-500" /><h3 className="text-lg font-extrabold text-[#101a43]">C. Alertas Recentes</h3></div><span className="text-[11px] text-slate-500">Da Central</span></div>
             {carregandoNotificacoes && !notificacoesAtuais?.valor ? <div className="space-y-2" aria-busy="true" aria-label="Carregando alertas">{Array.from({ length: 3 }, (_, index) => <div key={`alert-skeleton-${index}`} className="flex items-start gap-3 rounded-xl border border-blue-100 bg-white p-3"><Skeleton className="h-10 w-10 shrink-0 rounded-xl" /><div className="min-w-0 flex-1 space-y-2 pt-1"><SkeletonText lines={1} /><Skeleton className="h-3 w-[72%]" /></div></div>)}</div> : erroNotificacoes ? <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">{erroNotificacoes}</div> : alertasRecentes.length ? <ul className="space-y-2">{alertasRecentes.map((item) => {
               const categoria = categoriaAlerta(item);
               const Icone = categoria === "orange" ? Clock3 : categoria === "pink" ? ArrowLeftRight : categoria === "blue" ? Car : Bell;

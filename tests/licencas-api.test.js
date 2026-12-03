@@ -15,7 +15,7 @@ function dataRelativa(dias) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza" }).format(data);
 }
 
-async function chamada(role, query, modo = "administrativo", titularId = "ator-1", eventosTeste = [], { registrosTeste = [], periciasTeste = [] } = {}) {
+async function chamada(role, query, modo = "administrativo", titularId = "ator-1", eventosTeste = [], { registrosTeste = [], periciasTeste = [], mimeAnexo = "application/pdf" } = {}) {
   const anteriores = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -27,14 +27,20 @@ async function chamada(role, query, modo = "administrativo", titularId = "ator-1
   process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test-only";
   const consultas = [];
   const rpcCalls = [];
+  const storageRequests = [];
   globalThis.fetch = async (destino, opcoes = {}) => {
     const url = new URL(destino);
     consultas.push(url);
     if (url.pathname === "/rest/v1/policiais" && url.searchParams.get("select") === "*") {
       return Response.json({ id: "ator-1", auth_version: 0, role, is_master: role === "master", credencial_provisionada: true, primeiro_acesso: false });
     }
-    if (url.pathname === "/rest/v1/policiais" && url.searchParams.get("select") === "id,nome_guerra,nome_completo,posto_graduacao,numeral") {
-      return Response.json([{ id: "00000000-0000-4000-8000-000000000020", posto_graduacao: "CB", numeral: "30729", nome_guerra: "C NETO" }]);
+    if (url.pathname === "/rest/v1/policiais" && url.searchParams.get("select") === "id,nome_guerra,nome_completo,posto_graduacao,numeral,matricula,unidade") {
+      const filtroId = url.searchParams.get("id") || "";
+      const ids = filtroId.startsWith("eq.") ? [filtroId.slice(3)] : filtroId.match(/^in\.\((.*)\)$/)?.[1]?.split(",") || [];
+      const policiais = ids.map((id) => id === "00000000-0000-4000-8000-000000000020"
+        ? { id, posto_graduacao: "CB", numeral: "30729", nome_guerra: "C NETO", nome_completo: "Cabo Exemplo Neto", matricula: "30729", unidade: "2CIA" }
+        : { id, posto_graduacao: "SD", numeral: "36854", nome_guerra: "SILVA NETO", nome_completo: "Soldado Exemplo Silva Neto", matricula: "36854", unidade: "2CIA" });
+      return filtroId.startsWith("eq.") ? Response.json(policiais[0] || null) : Response.json(policiais);
     }
     if (url.pathname === "/rest/v1/policiais") return Response.json({ role, is_master: role === "master" });
     if (url.pathname === "/rest/v1/licencas_registros") {
@@ -48,7 +54,7 @@ async function chamada(role, query, modo = "administrativo", titularId = "ator-1
       if (estado?.startsWith("eq.")) registros = registros.filter((item) => item.estado === estado.slice(3));
       return Response.json(registros);
     }
-    if (url.pathname === "/rest/v1/licencas_anexos" && url.searchParams.has("id")) return Response.json({ id: "00000000-0000-4000-8000-000000000002", registro_id: "00000000-0000-4000-8000-000000000001", objeto_path: "ator-1/registro/arquivo.pdf", nome_original: "arquivo.pdf", mime_type: "application/pdf", tamanho_bytes: 12, estado: "VALIDADO" });
+    if (url.pathname === "/rest/v1/licencas_anexos" && url.searchParams.has("id")) return Response.json({ id: "00000000-0000-4000-8000-000000000002", registro_id: "00000000-0000-4000-8000-000000000001", objeto_path: "ator-1/registro/arquivo.pdf", nome_original: "arquivo.pdf", mime_type: mimeAnexo, tamanho_bytes: 12, estado: "VALIDADO" });
     if (url.pathname === "/rest/v1/licencas_eventos") return Response.json(eventosTeste);
     if (url.pathname === "/rest/v1/licencas_pericias") {
       const ids = url.searchParams.get("registro_id")?.match(/^in\.\((.*)\)$/)?.[1]?.split(",") || [];
@@ -60,7 +66,10 @@ async function chamada(role, query, modo = "administrativo", titularId = "ator-1
       rpcCalls.push(JSON.parse(opcoes.body));
       return Response.json({ auditado: true });
     }
-    if (url.pathname.includes("/storage/v1/object/sign/")) return Response.json({ signedURL: "/object/sign/licencas-medicas/arquivo.pdf?token=temporary" });
+    if (url.pathname.includes("/storage/v1/object/sign/")) {
+      storageRequests.push(JSON.parse(opcoes.body || "{}"));
+      return Response.json({ signedURL: "/object/sign/licencas-medicas/arquivo.pdf?token=temporary" });
+    }
     return Response.json({ message: `Consulta inesperada: ${url.pathname}` }, { status: 500 });
   };
   try {
@@ -70,7 +79,7 @@ async function chamada(role, query, modo = "administrativo", titularId = "ator-1
     if (sessao?.modo !== modo) token = trocarModoSessao(sessao, modo);
     const cookie = `log2cia_session=${token}`;
     await handler({ method: "GET", query, headers: { cookie } }, res);
-    return { res, consultas, rpcCalls };
+    return { res, consultas, rpcCalls, storageRequests };
   } finally {
     globalThis.fetch = anteriores.fetch;
     for (const [nome, valor] of [["SESSION_SECRET", anteriores.sessionSecret], ["SUPABASE_URL", anteriores.supabaseUrl], ["SUPABASE_SERVICE_ROLE_KEY", anteriores.serviceRoleKey]]) {
@@ -182,6 +191,16 @@ test("listagem preserva filtros de período e categoria e mantém estado vazio",
   assert.equal(consulta.searchParams.get("categoria"), "eq.LTS");
   assert.equal(consulta.searchParams.get("data_fim"), "gte.2026-11-01");
   assert.equal(consulta.searchParams.get("data_inicio"), "lte.2026-11-30");
+});
+
+test("listagem enriquece cada registro somente com a identidade ligada ao policial_id", async () => {
+  const titularId = "00000000-0000-4000-8000-000000000030";
+  const registro = { id: "registro-identidade", policial_id: titularId, categoria: "ATESTADO", estado: "EM_ACOMPANHAMENTO" };
+  const { res, consultas } = await chamada("p1", { acao: "lista" }, "administrativo", "ator-1", [], { registrosTeste: [registro] });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.registros[0].policial.id, titularId);
+  assert.equal(res.body.registros[0].policial.nome_guerra, "SILVA NETO");
+  assert.ok(consultas.some((url) => url.pathname === "/rest/v1/policiais" && url.searchParams.get("id") === `in.(${titularId})`));
 });
 
 test("indicadores e listagens administrativas usam o mesmo recorte sem campos clínicos", async () => {
@@ -317,8 +336,18 @@ test("detalhe inclui identificação pública do responsável por evento autoriz
   const eventos = [{ id: 1, registro_id: "00000000-0000-4000-8000-000000000001", ator_id: atorId, tipo: "PERICIA_AGENDADA", pericia_id: "00000000-0000-4000-8000-000000000003", dados: {}, criado_em: "2026-12-01T12:00:00.000Z" }];
   const { res, consultas } = await chamada("policial", { acao: "detalhe", id: eventos[0].registro_id }, "policial", "ator-1", eventos);
   assert.equal(res.statusCode, 200);
-  assert.deepEqual(res.body.eventos[0].ator, { id: atorId, posto_graduacao: "CB", numeral: "30729", nome_guerra: "C NETO" });
+  assert.deepEqual(res.body.eventos[0].ator, { id: atorId, posto_graduacao: "CB", numeral: "30729", nome_guerra: "C NETO", nome_completo: "Cabo Exemplo Neto", matricula: "30729", unidade: "2CIA" });
   assert.ok(consultas.some((url) => url.pathname === "/rest/v1/policiais" && url.searchParams.has("id")));
+});
+
+test("detalhe carrega identidade e matrícula do titular pelo ID exato do registro", async () => {
+  const titularId = "00000000-0000-4000-8000-000000000030";
+  const { res, consultas } = await chamada("p1", { acao: "detalhe", id: "00000000-0000-4000-8000-000000000001" }, "administrativo", titularId);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.registro.policial.id, titularId);
+  assert.equal(res.body.registro.policial.matricula, "36854");
+  assert.equal(res.body.registro.policial.nome_guerra, "SILVA NETO");
+  assert.ok(consultas.some((url) => url.pathname === "/rest/v1/policiais" && url.searchParams.get("id") === `eq.${titularId}`));
 });
 
 test("documentos recebem URL temporária e evento de auditoria para os perfis autorizados", async () => {
@@ -346,6 +375,21 @@ test("documentos recebem URL temporária e evento de auditoria para os perfis au
   const masterAlheio = await chamada("master", { acao: "anexo_download", id: idAnexo }, "policial", "policial-2");
   assert.equal(masterAlheio.res.statusCode, 403);
   assert.equal(masterAlheio.rpcCalls.length, 0);
+});
+
+test("pré-visualização emite URL temporária inline após a mesma autorização e auditoria", async () => {
+  const idAnexo = "00000000-0000-4000-8000-000000000002";
+  const { res, rpcCalls, storageRequests } = await chamada("p1", { acao: "anexo_download", id: idAnexo, visualizar: "1" });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.expira_em_segundos, 60);
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].p_acao, "anexo_url_emitida");
+  assert.equal(storageRequests[0].expiresIn, 60);
+  assert.notEqual(storageRequests[0].download, true);
+  const formatoInvalido = await chamada("p1", { acao: "anexo_download", id: idAnexo, visualizar: "1" }, "administrativo", "ator-1", [], { mimeAnexo: "text/plain" });
+  assert.equal(formatoInvalido.res.statusCode, 415);
+  assert.equal(formatoInvalido.storageRequests.length, 0);
+  assert.equal(formatoInvalido.rpcCalls.length, 0);
 });
 
 test("não permite marcar anexo validado sem a inspeção da assinatura pelo servidor", async () => {
