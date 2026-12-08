@@ -108,6 +108,8 @@ test('intercepta apenas navegações GET da mesma origem e nunca intercepta API 
     { method: 'GET', mode: 'navigate', url: 'https://log2cia.example/' },
     { method: 'GET', mode: 'navigate', url: 'https://log2cia.example/api/permutas' },
     { method: 'GET', mode: 'navigate', url: 'https://log2cia.example/api' },
+    { method: 'GET', mode: 'cors', url: 'https://log2cia.example/api/permutas' },
+    { method: 'POST', mode: 'cors', url: 'https://log2cia.example/api/permutas' },
     { method: 'POST', mode: 'navigate', url: 'https://log2cia.example/acao' },
     { method: 'GET', mode: 'cors', url: 'https://log2cia.example/app.js' },
     { method: 'GET', mode: 'navigate', url: 'https://terceiro.example/' },
@@ -125,6 +127,12 @@ test('intercepta apenas navegações GET da mesma origem e nunca intercepta API 
   }
   assert.equal(fetchCount, 1);
   assert.equal(fetchOptions[0].cache, 'no-store', 'navegação autenticada não pode reutilizar HTML do cache HTTP');
+});
+
+test('alerta da confirmação rola para a área visível quando chega uma falha', async () => {
+  const componente = await readFile(new URL('../src/pages/Permutas.jsx', import.meta.url), 'utf8');
+  assert.match(componente, /erroConfirmacaoRef\.current\?\.scrollIntoView\(\{ block: "nearest", behavior: "auto" \}\)/);
+  assert.match(componente, /ref=\{erroConfirmacaoRef\} role="alert" aria-live="assertive"/);
 });
 
 test('em navegação offline retorna a página estática, sem substituir chamadas de API', async () => {

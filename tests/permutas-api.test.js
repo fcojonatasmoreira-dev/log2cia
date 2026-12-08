@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import handler from "../server/api/permutas/index.js";
+import handler, { classificarErroConfirmacao } from "../server/api/permutas/index.js";
 import { criarSessao, lerSessao, trocarModoSessao } from "../server/api/auth/_session.js";
 
 const ATOR_ID = "11111111-1111-4111-8111-111111111111";
@@ -10,22 +10,27 @@ const QUARTO_ID = "66666666-6666-4666-8666-666666666666";
 const PERMUTA_ID = "33333333-3333-4333-8333-333333333333";
 
 function resposta() {
+  const headers = {};
   return {
+    headers,
     statusCode: 200,
     status(codigo) { this.statusCode = codigo; return this; },
-    setHeader() { return this; },
+    setHeader(nome, valor) { headers[nome.toLowerCase()] = valor; return this; },
     json(body) { this.body = body; return this; },
   };
 }
 
-async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInfo = {}, destinatarioInfo, sessaoValida = true, contaSuspensa = false }) {
+async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInfo = {}, destinatarioInfo, sessaoValida = true, contaSuspensa = false, erroRpc, capturarLogs = false }) {
   const anterior = {
     fetch: globalThis.fetch,
+    consoleWarn: console.warn,
     sessionSecret: process.env.SESSION_SECRET,
     supabaseUrl: process.env.SUPABASE_URL,
     serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY,
   };
   const chamadas = [];
+  const logs = [];
+  if (capturarLogs) console.warn = (...argumentos) => logs.push(argumentos);
   process.env.SESSION_SECRET = "segredo-de-teste-com-comprimento-superior-a-32-caracteres";
   process.env.SUPABASE_URL = "https://supabase.mock.invalid";
   process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test-only";
@@ -45,6 +50,7 @@ async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInf
     if (url.pathname.startsWith("/rest/v1/rpc/")) {
       if (url.pathname.endsWith("permutas_servico_criar_v1")) return Response.json(PERMUTA_ID);
       if (url.pathname.endsWith("permutas_servico_escala_atualizar_v1")) return Response.json("APLICADA_NA_ESCALA");
+      if (url.pathname.endsWith("permutas_servico_confirmar_v1") && erroRpc) return Response.json(erroRpc, { status: 409 });
       const status = url.pathname.endsWith("decidir_v2")
         ? (JSON.parse(init.body).p_deferir ? "DEFERIDA" : "INDEFERIDA")
         : url.pathname.endsWith("editar_v1") ? "AGUARDANDO_CONFIRMACAO"
@@ -62,9 +68,10 @@ async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInf
   const res = resposta();
   try {
     await handler(req, res);
-    return { status: res.statusCode, body: res.body, chamadas };
+    return { status: res.statusCode, body: res.body, headers: res.headers, chamadas, logs };
   } finally {
     globalThis.fetch = anterior.fetch;
+    console.warn = anterior.consoleWarn;
     for (const [nome, valor] of [
       ["SESSION_SECRET", anterior.sessionSecret],
       ["SUPABASE_URL", anterior.supabaseUrl],
@@ -75,6 +82,44 @@ async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInf
     }
   }
 }
+
+test("classifica apenas as condições conhecidas da RPC de confirmação", () => {
+  assert.deepEqual(classificarErroConfirmacao({ code: "23505", message: "Este policial já confirmou a permuta." }), {
+    sqlstate: "23505", condicao: "CONFIRMACAO_DUPLICADA",
+  });
+  assert.deepEqual(classificarErroConfirmacao({ code: "40001", message: "A permuta não está aguardando confirmação." }), {
+    sqlstate: "40001", condicao: "ESTADO_INCOMPATIVEL",
+  });
+  assert.deepEqual(classificarErroConfirmacao({ code: "23505", message: "Há conflito de horário com outra permuta ativa." }), {
+    sqlstate: "23505", condicao: "CONFLITO_SERVICO_RECIPROCO",
+  });
+  assert.deepEqual(classificarErroConfirmacao({ code: "23505", message: "duplicate key value violates a unique constraint" }), {
+    sqlstate: "23505", condicao: "OUTRA_VIOLACAO_UNICIDADE",
+  });
+  assert.deepEqual(classificarErroConfirmacao({ code: "40001", message: "serialization failure" }), {
+    sqlstate: "40001", condicao: "OUTRA_CONDICAO_CONCORRENCIA",
+  });
+});
+
+test("log de 409 da confirmação contém somente SQLSTATE e categoria allowlisted", async () => {
+  const uuidSensivel = "33333333-3333-4333-8333-333333333333";
+  const mensagemSensivel = `falha envolvendo matrícula 123456, SD Rocha e ${uuidSensivel}`;
+  const resultado = await executar({
+    role: "policial",
+    body: { acao: "confirmar", permuta_id: uuidSensivel, policial_id: "não confiável" },
+    erroRpc: { code: "23505", message: mensagemSensivel, details: `registro pessoal ${uuidSensivel}`, hint: "não registrar" },
+    capturarLogs: true,
+  });
+  assert.equal(resultado.status, 409);
+  assert.deepEqual(resultado.logs, [["Falha de confirmação de permuta", {
+    sqlstate: "23505", condicao: "OUTRA_VIOLACAO_UNICIDADE",
+  }]]);
+  const textoLog = JSON.stringify(resultado.logs);
+  assert.equal(textoLog.includes(uuidSensivel), false);
+  assert.equal(textoLog.includes("123456"), false);
+  assert.equal(textoLog.includes("Rocha"), false);
+  assert.equal(textoLog.includes(mensagemSensivel), false);
+});
 
 test("ações pessoais e administrativas de Permutas obedecem ao modo assinado", async () => {
   const motivo = "Necessidade de serviço";
@@ -300,6 +345,7 @@ test("cada policial envolvido pode registrar somente a própria confirmação", 
       body: { acao: "confirmar", permuta_id: PERMUTA_ID, policial_id: "forjado" },
     });
     assert.equal(resultado.status, 200);
+    assert.equal(resultado.headers["cache-control"], "private, no-store, max-age=0");
     const chamada = resultado.chamadas.find((item) => item.path.endsWith("permutas_servico_confirmar_v1"));
     assert.equal(chamada.body.p_ator_id, actorId);
   }

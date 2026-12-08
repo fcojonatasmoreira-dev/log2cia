@@ -9,6 +9,29 @@ const TAMANHO_PAGINA = 1000;
 const TAMANHO_LOTE_IDS = 100;
 const TAMANHO_LOTE_MINI_CALENDARIO = 25;
 const texto = (valor) => typeof valor === "string" ? valor.trim() : "";
+const ERROS_CONFIRMAR = {
+  confirmacaoDuplicada: "Este policial já confirmou a permuta.",
+  estadoIncompativel: "A permuta não está aguardando confirmação.",
+  conflitoServico: "Há conflito de horário com outra permuta ativa.",
+};
+
+export function classificarErroConfirmacao(error) {
+  const codigo = ["23505", "40001"].includes(error?.code) ? error.code : "OUTRO";
+  const mensagem = typeof error?.message === "string" ? error.message : "";
+
+  if (codigo === "23505" && mensagem === ERROS_CONFIRMAR.confirmacaoDuplicada) {
+    return { sqlstate: codigo, condicao: "CONFIRMACAO_DUPLICADA" };
+  }
+  if (codigo === "40001" && mensagem === ERROS_CONFIRMAR.estadoIncompativel) {
+    return { sqlstate: codigo, condicao: "ESTADO_INCOMPATIVEL" };
+  }
+  if (codigo === "23505" && mensagem === ERROS_CONFIRMAR.conflitoServico) {
+    return { sqlstate: codigo, condicao: "CONFLITO_SERVICO_RECIPROCO" };
+  }
+  if (codigo === "23505") return { sqlstate: codigo, condicao: "OUTRA_VIOLACAO_UNICIDADE" };
+  if (codigo === "40001") return { sqlstate: codigo, condicao: "OUTRA_CONDICAO_CONCORRENCIA" };
+  return { sqlstate: codigo, condicao: "OUTRO_ERRO" };
+}
 
 function dataIsoValida(valor) {
   if (!DATA_VALIDA.test(valor)) return false;
@@ -531,7 +554,10 @@ async function executarAcao(db, usuario, body, res) {
       p_fim: registraServicoReciproco ? servico.horario_fim : null,
       p_descricao: registraServicoReciproco ? servico.descricao.trim() : null,
     });
-    if (error) throw error;
+    if (error) {
+      if (statusDoErro(error) === 409) console.warn("Falha de confirmação de permuta", classificarErroConfirmacao(error));
+      throw error;
+    }
     return res.status(200).json({ id: permutaId, status: data });
   }
 
@@ -585,6 +611,7 @@ async function executarAcao(db, usuario, body, res) {
 }
 
 export default async function handler(req, res) {
+  res.setHeader("Cache-Control", "private, no-store, max-age=0");
   try {
     const usuario = await usuarioAutenticado(req, res);
     if (!usuario) return;

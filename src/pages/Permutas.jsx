@@ -321,6 +321,7 @@ export default function Permutas({ user }) {
   const [permutaConfirmando, setPermutaConfirmando] = useState(null);
   const [confirmacaoExplicita, setConfirmacaoExplicita] = useState(false);
   const [servicoConfirmacao, setServicoConfirmacao] = useState(SERVICO_VAZIO);
+  const erroConfirmacaoRef = useRef(null);
   const confirmacaoEmAndamentoRef = useRef(false);
   const [filtroStatus, setFiltroStatus] = useState(statusInicial);
   const [filtroPolicialId, setFiltroPolicialId] = useState("");
@@ -375,6 +376,11 @@ export default function Permutas({ user }) {
   const listasEscala = useMemo(() => separarServicosControleEscala(servicosEscala, intervaloEscala), [servicosEscala, intervaloEscala]);
 
   const versaoConsultaLista = useRef(0);
+
+  useEffect(() => {
+    if (!erro || !permutaConfirmando) return;
+    erroConfirmacaoRef.current?.scrollIntoView({ block: "nearest", behavior: "auto" });
+  }, [erro, permutaConfirmando]);
 
   const parametrosConsulta = useMemo(() => {
     if (permutaDestinoId) return { permuta_id: permutaDestinoId };
@@ -1645,7 +1651,7 @@ export default function Permutas({ user }) {
               <div><h2 id="titulo-confirmacao-permuta" className="text-lg font-bold text-slate-900">Confirmar participação</h2><p className="mt-1 text-sm text-slate-600">Revise os dados antes de enviar sua confirmação.</p></div>
               <button type="button" onClick={fecharConfirmacao} disabled={enviando} aria-label="Fechar confirmação" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"><X className="h-4 w-4" /></button>
             </div>
-            {erro && <div role="alert" aria-live="assertive" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{erro}</div>}
+            {erro && <div ref={erroConfirmacaoRef} role="alert" aria-live="assertive" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{erro}</div>}
             <div className="space-y-2">
               {(permutaConfirmando.manifestacoes || []).map((manifestacao) => <LinhaServico key={manifestacao.id} titulo="Serviço apresentado pelo solicitante" servico={manifestacao} />)}
             </div>
