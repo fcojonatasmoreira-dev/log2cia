@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../src/utils/permutasUi.js";
+
+const fontePermutas = readFileSync(new URL("../src/pages/Permutas.jsx", import.meta.url), "utf8");
 
 test("identificação da Permuta usa somente posto, numeral e nome cadastrado", () => {
   assert.equal(formatarIdentificacaoPermuta({ posto_graduacao: "SD", numeral: "36854", nome_guerra: "SILVA NETO" }), "SD 36854 SILVA NETO");
@@ -52,6 +55,29 @@ test("linha do tempo destaca indeferimento registrado em vermelho sem confundi-l
   const indeferimento = etapas.find((etapa) => etapa.tipo === "INDEFERIDA");
   assert.equal(indeferimento?.situacao, "indeferida");
   assert.equal(indeferimento?.ocorrido_em, null);
+});
+
+test("diálogo de confirmação expõe erros e explica por que a confirmação está desabilitada", () => {
+  const inicio = fontePermutas.indexOf("      {permutaConfirmando && (");
+  const fim = fontePermutas.indexOf("      {acaoAdministrativa && (", inicio);
+  assert.notEqual(inicio, -1);
+  assert.notEqual(fim, -1);
+  const dialogo = fontePermutas.slice(inicio, fim);
+  assert.match(dialogo, /role="alert" aria-live="assertive"[\s\S]*?\{erro\}/);
+  assert.match(dialogo, /Marque a caixa acima para habilitar a confirmação\./);
+  assert.match(dialogo, /disabled=\{enviando \|\| !confirmacaoExplicita\}/);
+  assert.match(fontePermutas, /\{erro && !permutaConfirmando && <div role="alert"/);
+});
+
+test("handler de confirmação bloqueia submits simultâneos no cliente", () => {
+  const inicio = fontePermutas.indexOf("async function confirmarParticipacao(evento)");
+  const fim = fontePermutas.indexOf("function fecharConfirmacao()", inicio);
+  assert.notEqual(inicio, -1);
+  assert.notEqual(fim, -1);
+  const handler = fontePermutas.slice(inicio, fim);
+  assert.match(handler, /confirmacaoEmAndamentoRef\.current\) return/);
+  assert.match(handler, /confirmacaoEmAndamentoRef\.current = true/);
+  assert.match(handler, /confirmacaoEmAndamentoRef\.current = false/);
 });
 
 test("somente P1, escalante P1, Oficial e Master consultam o calendário geral", () => {

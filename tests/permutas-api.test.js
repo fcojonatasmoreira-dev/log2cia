@@ -414,6 +414,26 @@ test("confirmação recíproca envia o segundo serviço com os argumentos da RPC
   });
 });
 
+test("confirmação recíproca rejeita serviço obrigatório ausente ou inválido antes da RPC", async () => {
+  const servicosInvalidos = [
+    undefined,
+    {},
+    { data: "2026-12-09", turno: "A", horario_inicio: "06:00", horario_fim: "18:00", descricao: " " },
+    { data: "2026-02-30", turno: "A", horario_inicio: "06:00", horario_fim: "18:00", descricao: "Serviço" },
+    { data: "2026-12-09", turno: "A", horario_inicio: "06:00", horario_fim: "06:00", descricao: "Serviço" },
+  ];
+
+  for (const servico of servicosInvalidos) {
+    const resultado = await executar({
+      role: "policial", actorId: ATOR_ID,
+      permutaInfo: { tipo: "TROCA_RECIPROCA", solicitante_id: OUTRO_ID, destinatario_id: ATOR_ID },
+      body: { acao: "confirmar", permuta_id: PERMUTA_ID, servico },
+    });
+    assert.equal(resultado.status, 400);
+    assert.equal(resultado.chamadas.some((item) => item.path.endsWith("permutas_servico_confirmar_v1")), false);
+  }
+});
+
 test("Oficial registra deferimento e indeferimento como decisões autenticadas", async () => {
   for (const deferir of [true, false]) {
     const resultado = await executar({

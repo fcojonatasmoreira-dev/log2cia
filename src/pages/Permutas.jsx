@@ -321,6 +321,7 @@ export default function Permutas({ user }) {
   const [permutaConfirmando, setPermutaConfirmando] = useState(null);
   const [confirmacaoExplicita, setConfirmacaoExplicita] = useState(false);
   const [servicoConfirmacao, setServicoConfirmacao] = useState(SERVICO_VAZIO);
+  const confirmacaoEmAndamentoRef = useRef(false);
   const [filtroStatus, setFiltroStatus] = useState(statusInicial);
   const [filtroPolicialId, setFiltroPolicialId] = useState("");
   const [filtroTipoLista, setFiltroTipoLista] = useState("");
@@ -771,13 +772,18 @@ export default function Permutas({ user }) {
 
   async function confirmarParticipacao(evento) {
     evento.preventDefault();
-    if (!permutaConfirmando || !confirmacaoExplicita) return;
+    if (!permutaConfirmando || confirmacaoEmAndamentoRef.current) return;
     limparMensagens();
+    if (!confirmacaoExplicita) {
+      setErro("Marque a caixa de confirmação para continuar.");
+      return;
+    }
     const registraServico = permutaConfirmando.tipo === "TROCA_RECIPROCA" && usuarioId === permutaConfirmando.destinatario_id;
     if (registraServico) {
       const erroServico = validarServico(servicoConfirmacao);
       if (erroServico) { setErro(erroServico); return; }
     }
+    confirmacaoEmAndamentoRef.current = true;
     setEnviando(true);
     try {
       const resultado = await confirmarPermuta(permutaConfirmando.id, registraServico ? servicoConfirmacao : undefined);
@@ -790,6 +796,7 @@ export default function Permutas({ user }) {
     } catch (error) {
       setErro(error.message || "Não foi possível registrar sua confirmação.");
     } finally {
+      confirmacaoEmAndamentoRef.current = false;
       setEnviando(false);
     }
   }
@@ -1255,7 +1262,7 @@ export default function Permutas({ user }) {
         </div>
       </header>
 
-      {erro && <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{erro}</div>}
+      {erro && !permutaConfirmando && <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{erro}</div>}
       {erroPoliciais && <div role="alert" className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{erroPoliciais}</div>}
       {sucesso && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{sucesso}</div>}
 
@@ -1638,6 +1645,7 @@ export default function Permutas({ user }) {
               <div><h2 id="titulo-confirmacao-permuta" className="text-lg font-bold text-slate-900">Confirmar participação</h2><p className="mt-1 text-sm text-slate-600">Revise os dados antes de enviar sua confirmação.</p></div>
               <button type="button" onClick={fecharConfirmacao} disabled={enviando} aria-label="Fechar confirmação" className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 disabled:opacity-50"><X className="h-4 w-4" /></button>
             </div>
+            {erro && <div role="alert" aria-live="assertive" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{erro}</div>}
             <div className="space-y-2">
               {(permutaConfirmando.manifestacoes || []).map((manifestacao) => <LinhaServico key={manifestacao.id} titulo="Serviço apresentado pelo solicitante" servico={manifestacao} />)}
             </div>
@@ -1652,6 +1660,7 @@ export default function Permutas({ user }) {
                 <input type="checkbox" className="mt-0.5 h-4 w-4 accent-blue-600" required checked={confirmacaoExplicita} onChange={(evento) => setConfirmacaoExplicita(evento.target.checked)} />
                 <span>Confirmo individualmente minha participação e que revisei os dados apresentados.</span>
               </label>
+              {!confirmacaoExplicita && <p role="status" aria-live="polite" className="text-xs font-medium text-slate-600">Marque a caixa acima para habilitar a confirmação.</p>}
               <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                 <button type="button" onClick={fecharConfirmacao} disabled={enviando} className="rounded-lg border border-slate-300 px-4 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50">Voltar</button>
                 <button type="submit" disabled={enviando || !confirmacaoExplicita} className="rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50">{enviando ? "Registrando..." : "Confirmar e enviar"}</button>
