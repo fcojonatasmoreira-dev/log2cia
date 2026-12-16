@@ -68,9 +68,14 @@ test("permissões respeitam modo, titular e separação entre P1, Oficial e esca
   assert.equal(permissaoLicenca(adminP1, "receber"), true);
   assert.equal(permissaoLicenca(adminP1, "ler_admin", registro), true);
   assert.equal(permissaoLicenca(adminP1, "anexo_download", registro), true);
+  assert.equal(permissaoLicenca(adminP1, "editar_registro", registro), true);
+  assert.equal(permissaoLicenca(adminP1, "anexar_laudo", registro), true);
+  assert.equal(permissaoLicenca(adminP1, "editar_registro", { policial_id: "p1-1" }), true);
   assert.equal(permissaoLicenca(oficial, "receber"), false);
   assert.equal(permissaoLicenca(oficial, "ler_admin"), true);
   assert.equal(permissaoLicenca(oficial, "anexo_download", registro), true);
+  assert.equal(permissaoLicenca(oficial, "editar_registro", registro), false);
+  assert.equal(permissaoLicenca(oficial, "anexar_laudo", registro), false);
   assert.equal(permissaoLicenca(master, "ler_admin"), true);
   assert.equal(permissaoLicenca(master, "excluir", registro), true);
   assert.equal(permissaoLicenca(master, "anexo_download", registro), true);
@@ -79,10 +84,13 @@ test("permissões respeitam modo, titular e separação entre P1, Oficial e esca
   }
   assert.equal(permissaoLicenca(p1ModoPolicial, "ler_proprio", { policial_id: "p1-1" }), true);
   assert.equal(permissaoLicenca(p1ModoPolicial, "ler_admin", { policial_id: "p1-1" }), false);
+  assert.equal(permissaoLicenca(p1ModoPolicial, "editar_registro", { policial_id: "p1-1" }), false);
   assert.equal(permissaoLicenca(p4ModoPolicial, "ler_proprio", { policial_id: "p4-1" }), false);
   assert.equal(permissaoLicenca(masterModoPolicial, "ler_proprio", { policial_id: "master-1" }), true);
   assert.equal(permissaoLicenca(masterModoPolicial, "ler_proprio", registro), false);
   assert.equal(permissaoLicenca(masterModoPolicial, "anexar", { policial_id: "master-1" }), true);
+  assert.equal(permissaoLicenca(masterModoPolicial, "anexar_laudo", { policial_id: "master-1" }), true);
+  assert.equal(permissaoLicenca(masterModoPolicial, "editar_registro", { policial_id: "master-1" }), false);
   assert.equal(permissaoLicenca(masterModoPolicial, "validar_anexo_proprio", { policial_id: "master-1" }), true);
   assert.equal(permissaoLicenca(masterModoPolicial, "anexar", registro), false);
   assert.equal(permissaoLicenca(masterModoPolicial, "receber", { policial_id: "master-1" }), false);

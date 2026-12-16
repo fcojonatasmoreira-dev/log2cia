@@ -110,7 +110,7 @@ async function chamada(role, query, modo = "administrativo", titularId = "ator-1
   }
 }
 
-async function mutacao(role, modo, body, { rpcError, localDiagnostic = false, vercelLocalDiagnostic = false, viaGateway = false, vercelEnv, host = "localhost:3000", production = false, titularId, arquivoValido = true, categoria = "LTS" } = {}) {
+async function mutacao(role, modo, body, { rpcError, localDiagnostic = false, vercelLocalDiagnostic = false, viaGateway = false, vercelEnv, host = "localhost:3000", production = false, titularId, arquivoValido = true, categoria = "LTS", registroEstado = "EM_ACOMPANHAMENTO", tipoDocumental = "LICENCA_ATESTADO" } = {}) {
   const actorId = "00000000-0000-4000-8000-000000000010";
   const anteriores = {
     fetch: globalThis.fetch,
@@ -152,16 +152,18 @@ async function mutacao(role, modo, body, { rpcError, localDiagnostic = false, ve
       return Response.json({ id: actorId, auth_version: 0, role, unidade: "2CIA", is_master: role === "master", credencial_provisionada: true, primeiro_acesso: false });
     }
     if (url.pathname === "/rest/v1/licencas_registros") {
-      return Response.json({ id: body.registro_id, policial_id: titularId || actorId, categoria, tipo_documental: "LICENCA_ATESTADO", excluido_em: null });
+      return Response.json({ id: body.registro_id, policial_id: titularId || actorId, categoria, tipo_documental: tipoDocumental, estado: registroEstado, excluido_em: null });
     }
     if (url.pathname === "/rest/v1/licencas_anexos") {
       return Response.json({ id: body.anexo_id || anexoId, registro_id: body.registro_id, objeto_path: `${actorId}/${body.registro_id}/teste.pdf`, nome_original: "teste.pdf", mime_type: "application/pdf", tamanho_bytes: assinaturaPdf.length, estado: "PENDENTE_VALIDACAO" });
     }
-    if (["/rest/v1/rpc/licencas_operar_v2", "/rest/v1/rpc/licencas_operar_v3"].includes(url.pathname)) {
+    if (["/rest/v1/rpc/licencas_operar_v2", "/rest/v1/rpc/licencas_operar_v3", "/rest/v1/rpc/licencas_operar_v4"].includes(url.pathname)) {
       const chamadaRpc = JSON.parse(opcoes.body);
+      chamadaRpc.__rpc_name = url.pathname.split("/").at(-1);
       rpcCalls.push(chamadaRpc);
       if (rpcError) return Response.json(rpcError, { status: 403 });
       if (chamadaRpc.p_acao === "anexo_reservar") return Response.json({ anexo_id: anexoId });
+      if (chamadaRpc.p_acao === "laudo_reservar") return Response.json({ anexo_id: anexoId, tipo_anexo: "LAUDO_PERICIA" });
       if (["anexo_validar", "anexo_rejeitar"].includes(chamadaRpc.p_acao)) return Response.json({ anexo_id: anexoId, estado: chamadaRpc.p_acao === "anexo_validar" ? "VALIDADO" : "REJEITADO" });
       return Response.json({ id: "00000000-0000-4000-8000-000000000001", data_fim: "2026-12-01", retorno_previsto: "2026-12-02", categoria: "ATESTADO" });
     }
@@ -1006,4 +1008,92 @@ test("sessão inválida é rejeitada antes de consultar perfil ou acionar RPC", 
     if (anterior.secret === undefined) delete process.env.SESSION_SECRET;
     else process.env.SESSION_SECRET = anterior.secret;
   }
+});
+
+test("correção administrativa envia somente campos autorizados, ator da sessão e preserva a RPC v3", async () => {
+  const registroId = "00000000-0000-4000-8000-000000000001";
+  const payload = {
+    acao: "editar_registro", registro_id: registroId,
+    data_emissao: "2026-11-30", data_inicio: "2026-12-01", data_fim: "2026-12-02",
+    retorno_previsto: "2026-12-03", observacao_administrativa: "Correção administrativa conferida.",
+  };
+  for (const role of ["p1", "master"]) {
+    const resultado = await mutacao(role, "administrativo", structuredClone(payload), { categoria: "ATESTADO" });
+    assert.equal(resultado.res.statusCode, 200, `${role}: ${resultado.res.body?.error || ""}`);
+    assert.equal(resultado.rpcCalls.length, 1);
+    assert.equal(resultado.rpcCalls[0].__rpc_name, "licencas_operar_v4");
+    assert.equal(resultado.rpcCalls[0].p_acao, "editar_registro");
+    assert.equal(resultado.rpcCalls[0].p_ator_id, "00000000-0000-4000-8000-000000000010");
+    assert.equal("ator_id" in resultado.rpcCalls[0].p_dados, false);
+    assert.equal(resultado.rpcCalls[0].p_dados.modo_acesso, "administrativo");
+  }
+  const outraAcao = await mutacao("p1", "administrativo", {
+    acao: "pericia_agendar", registro_id: registroId, data_hora: "2026-12-20T12:00:00.000Z", local: "NUS",
+  });
+  assert.equal(outraAcao.res.statusCode, 200);
+  assert.equal(outraAcao.rpcCalls[0].__rpc_name, "licencas_operar_v3");
+});
+
+test("edição nega perfis sem autorização, estados concluídos, campos clínicos e categorias incompatíveis", async () => {
+  const payload = {
+    acao: "editar_registro", registro_id: "00000000-0000-4000-8000-000000000001",
+    data_emissao: "2026-11-30", data_inicio: "2026-12-01", data_fim: "2026-12-02",
+    retorno_previsto: "2026-12-03", observacao_administrativa: "Ajuste cadastral conferido.",
+  };
+  const semPermissao = await mutacao("oficial", "administrativo", payload);
+  assert.equal(semPermissao.res.statusCode, 403);
+  assert.equal(semPermissao.rpcCalls.length, 0);
+  const concluido = await mutacao("p1", "administrativo", payload, { registroEstado: "CONCLUIDO" });
+  assert.equal(concluido.res.statusCode, 409);
+  assert.equal(concluido.rpcCalls.length, 0);
+  const campoClinico = await mutacao("p1", "administrativo", { ...payload, cid: "Z00.0" }, { categoria: "ATESTADO" });
+  assert.equal(campoClinico.res.statusCode, 400);
+  assert.equal(campoClinico.rpcCalls.length, 0);
+  const categoriaAlterada = await mutacao("p1", "administrativo", {
+    ...payload, data_fim: "2026-12-10", retorno_previsto: "2026-12-11",
+  }, { categoria: "ATESTADO" });
+  assert.equal(categoriaAlterada.res.statusCode, 400);
+  assert.equal(categoriaAlterada.rpcCalls.length, 0);
+});
+
+test("laudo da perícia usa RPC v4, bucket assinado e validação de conteúdo sem abrir escrita para Oficial ou terceiros", async () => {
+  const registroId = "00000000-0000-4000-8000-000000000001";
+  const periciaId = "00000000-0000-4000-8000-000000000002";
+  const payload = {
+    acao: "laudo_reservar", registro_id: registroId, pericia_id: periciaId,
+    nome_original: "laudo.pdf", mime_type: "application/pdf", tamanho_bytes: 12,
+  };
+  for (const [role, modo] of [["p1", "administrativo"], ["master", "administrativo"], ["policial", "policial"]]) {
+    const resultado = await mutacao(role, modo, payload);
+    assert.equal(resultado.res.statusCode, 201, `${role}/${modo}`);
+    assert.equal(resultado.rpcCalls[0].__rpc_name, "licencas_operar_v4");
+    assert.equal(resultado.rpcCalls[0].p_acao, "laudo_reservar");
+    assert.match(resultado.rpcCalls[0].p_dados.objeto_path, /\/pericias\/00000000-0000-4000-8000-000000000002\//);
+    assert.equal(resultado.rpcCalls[0].p_ator_id, "00000000-0000-4000-8000-000000000010");
+  }
+  const oficial = await mutacao("oficial", "administrativo", payload);
+  assert.equal(oficial.res.statusCode, 403);
+  assert.equal(oficial.rpcCalls.length, 0);
+  const terceiro = await mutacao("policial", "policial", payload, { titularId: "00000000-0000-4000-8000-000000000020" });
+  assert.equal(terceiro.res.statusCode, 403);
+  assert.equal(terceiro.rpcCalls.length, 0);
+});
+
+test("detalhe exibe comparação administrativa somente a P1/Master e omite observação na sessão Policial", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const eventos = [{
+    id: "00000000-0000-4000-8000-000000000101", tipo: "ESTADO_ALTERADO",
+    ator_id: "00000000-0000-4000-8000-000000000020", criado_em: "2026-12-15T10:00:00Z",
+    dados: { acao: "REGISTRO_EDITADO", campos_alterados: {
+      data_inicio: { antes: "2026-12-01", depois: "2026-12-02" },
+      observacao_administrativa: { antes: "Nota anterior", depois: "Nota atual" },
+    } },
+  }];
+  const administrativo = await chamada("p1", { acao: "detalhe", id }, "administrativo", "ator-1", eventos);
+  assert.equal(administrativo.res.statusCode, 200);
+  assert.equal(administrativo.res.body.eventos[0].dados.campos_alterados.observacao_administrativa.depois, "Nota atual");
+  const proprio = await chamada("policial", { acao: "detalhe", id }, "policial", "ator-1", eventos);
+  assert.equal(proprio.res.statusCode, 200);
+  assert.equal(proprio.res.body.eventos[0].dados.campos_alterados.observacao_administrativa, undefined);
+  assert.equal(proprio.res.body.eventos[0].dados.campos_alterados.data_inicio.depois, "2026-12-02");
 });

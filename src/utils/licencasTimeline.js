@@ -10,6 +10,39 @@ const TITULOS = Object.freeze({
   ESTADO_ALTERADO: "Acompanhamento alterado",
 });
 
+const ROTULOS_CAMPOS_EDITADOS = Object.freeze({
+  data_emissao: "Emissão",
+  data_inicio: "Início do período",
+  data_fim: "Fim do período",
+  retorno_previsto: "Retorno previsto",
+  data_comparecimento: "Data do comparecimento",
+  horario_chegada: "Chegada",
+  horario_saida: "Saída",
+  estabelecimento: "Estabelecimento",
+  profissional: "Profissional",
+  registro_profissional: "Registro profissional",
+  observacao_administrativa: "Observação administrativa",
+});
+
+function valorAlteracao(valor, campo) {
+  if (valor == null || valor === "") return "Não informado";
+  if (campo.startsWith("data_") || campo === "retorno_previsto") {
+    const [ano, mes, dia] = String(valor).slice(0, 10).split("-");
+    return ano && mes && dia ? `${dia}/${mes}/${ano}` : "Não informado";
+  }
+  return String(valor);
+}
+
+function camposEditados(dados = {}) {
+  if (dados.acao !== "REGISTRO_EDITADO" || !dados.campos_alterados || typeof dados.campos_alterados !== "object") return [];
+  return Object.entries(dados.campos_alterados).map(([campo, valores]) => ({
+    campo,
+    rotulo: ROTULOS_CAMPOS_EDITADOS[campo] || "Campo administrativo",
+    antes: valorAlteracao(valores?.antes, campo),
+    depois: valorAlteracao(valores?.depois, campo),
+  }));
+}
+
 function dadosPericiaSeguros(pericia) {
   if (!pericia) return null;
   return {
@@ -25,6 +58,7 @@ function dadosPericiaSeguros(pericia) {
 
 function descricaoEvento(evento, pericia, registro) {
   if (evento.tipo === "ESTADO_ALTERADO") {
+    if (evento.dados?.acao === "REGISTRO_EDITADO") return "Dados administrativos corrigidos; a comparação registrada está abaixo.";
     const anterior = evento.dados?.estado_anterior === "EM_ACOMPANHAMENTO" ? "Em acompanhamento"
       : evento.dados?.estado_anterior === "CONCLUIDO" ? "Concluído" : "estado anterior";
     const posterior = evento.dados?.estado_posterior === "EM_ACOMPANHAMENTO" ? "Em acompanhamento"
@@ -77,10 +111,13 @@ export function montarTimelineLicencas(registro = {}, eventos = [], pericias = [
       return {
         id: evento.id || `${evento.tipo}-${evento.criado_em || indice}`,
         tipo: evento.tipo,
-        titulo: evento.tipo === "ESTADO_ALTERADO" && evento.dados?.acao === "CONCLUSAO_ACOMPANHAMENTO" ? "Acompanhamento concluído"
-          : evento.tipo === "ESTADO_ALTERADO" && evento.dados?.acao === "REABERTURA_ACOMPANHAMENTO" ? "Acompanhamento reaberto"
+        titulo: evento.tipo === "ESTADO_ALTERADO" && evento.dados?.acao === "REGISTRO_EDITADO" ? "Registro corrigido"
+          : evento.tipo === "ESTADO_ALTERADO" && evento.dados?.acao === "CONCLUSAO_ACOMPANHAMENTO" ? "Acompanhamento concluído"
+            : evento.tipo === "ESTADO_ALTERADO" && evento.dados?.acao === "REABERTURA_ACOMPANHAMENTO" ? "Acompanhamento reaberto"
             : complementar && evento.tipo === "PERICIA_AGENDADA" ? "Perícia complementar" : TITULOS[evento.tipo],
         descricao: descricaoEvento(evento, pericia, registro),
+        acao: evento.dados?.acao || null,
+        alteracoes: camposEditados(evento.dados),
         criado_em: evento.criado_em || null,
         ator_id: evento.ator_id || null,
         ator: evento.ator || null,

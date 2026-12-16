@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Activity, AlertCircle, ArrowLeft, Ban, CalendarDays, Check, ChevronRight,
-  CircleCheck, Clock3, Download, Eye, FileCheck2, FileText, HeartPulse,
+  CircleCheck, Clock3, Download, Eye, FileCheck2, FileText, HeartPulse, Pencil,
   Paperclip, Plus, RefreshCw, RotateCcw, ShieldCheck, Stethoscope, Upload, UserRound, X,
 } from "lucide-react";
 import FilterPanel from "../components/ui/FilterPanel";
@@ -11,6 +11,7 @@ import {
   agendarPericiaLicenca, concluirAcompanhamentoLicenca, confirmarEntregaFisica, criarRegistroLicenca, excluirRegistroLicenca,
   listarAfastamentosParaEscala, listarRegistrosLicencas, obterIndicadoresLicencas,
   obterRegistroLicenca, obterUrlAnexoLicenca, registrarEventoPericia, reservarAnexoLicenca,
+  reservarLaudoPericiaLicenca, editarRegistroLicenca,
   reabrirAcompanhamentoLicenca,
 } from "../services/licencasService";
 import { getPoliciaisLicencas } from "../services/policiaisService";
@@ -162,6 +163,10 @@ export default function LicencasAtestados({ user }) {
   const [modalEstado, setModalEstado] = useState(null);
   const [dadosEstado, setDadosEstado] = useState({ observacao_administrativa: "", justificativa: "" });
   const [salvandoEstado, setSalvandoEstado] = useState(false);
+  const [modalEdicao, setModalEdicao] = useState(false);
+  const [dadosEdicao, setDadosEdicao] = useState(null);
+  const [salvandoEdicao, setSalvandoEdicao] = useState(false);
+  const [anexandoLaudo, setAnexandoLaudo] = useState("");
   const [arquivoAbrindo, setArquivoAbrindo] = useState("");
   const [visualizacaoAnexo, setVisualizacaoAnexo] = useState(null);
   const visualizacaoSequencia = useRef(0);
@@ -443,6 +448,71 @@ export default function LicencasAtestados({ user }) {
     } finally { setSalvando(false); }
   };
 
+  const abrirEdicaoRegistro = () => {
+    const registro = detalhe?.registro;
+    if (!registro || registro.estado !== "EM_ACOMPANHAMENTO" || !permissaoLicenca(user, "editar_registro", registro)) return;
+    const periodos = [...(detalhe.periodos || [])].sort((a, b) => new Date(a.criado_em) - new Date(b.criado_em));
+    const periodoEfetivo = periodos.at(-1);
+    setDadosEdicao(registro.tipo_documental === "DECLARACAO_COMPARECIMENTO" ? {
+      data_comparecimento: registro.data_comparecimento || "",
+      horario_chegada: registro.horario_chegada || "",
+      horario_saida: registro.horario_saida || "",
+      estabelecimento: detalhe.dados_restritos?.estabelecimento || "",
+      profissional: detalhe.dados_restritos?.profissional || "",
+      registro_profissional: detalhe.dados_restritos?.registro_profissional || "",
+      observacao_administrativa: detalhe.dados_restritos?.observacao_administrativa || "",
+    } : {
+      data_emissao: registro.data_emissao || "",
+      data_inicio: periodoEfetivo?.data_inicio || registro.data_inicio || "",
+      data_fim: periodoEfetivo?.data_fim || registro.data_fim_efetiva || registro.data_fim || "",
+      retorno_previsto: periodoEfetivo?.retorno_previsto || registro.retorno_previsto_efetivo || registro.retorno_previsto || "",
+      observacao_administrativa: detalhe.dados_restritos?.observacao_administrativa || "",
+    });
+    setErro("");
+    setModalEdicao(true);
+  };
+
+  const salvarEdicaoRegistro = async (evento) => {
+    evento.preventDefault();
+    const registro = detalhe?.registro;
+    if (!registro || !dadosEdicao || !permissaoLicenca(user, "editar_registro", registro) || salvandoEdicao) return;
+    let campos = { ...dadosEdicao };
+    try {
+      if (registro.tipo_documental === "LICENCA_ATESTADO") {
+        const inicio = new Date(`${campos.data_inicio}T00:00:00.000Z`);
+        const fim = new Date(`${campos.data_fim}T00:00:00.000Z`);
+        const dias = Math.round((fim - inicio) / 86400000) + 1;
+        const calculado = calcularAfastamento(campos.data_inicio, dias);
+        campos = { ...campos, data_fim: calculado.data_fim, retorno_previsto: calculado.retorno_previsto };
+      } else {
+        campos = validarComparecimento({
+          data: campos.data_comparecimento,
+          chegada: campos.horario_chegada,
+          saida: campos.horario_saida,
+          estabelecimento: campos.estabelecimento,
+          profissional: campos.profissional,
+          registroProfissional: campos.registro_profissional,
+          observacao: campos.observacao_administrativa,
+        });
+      }
+    } catch (erroValidacao) {
+      setErro(erroValidacao.message || "Confira os campos informados.");
+      return;
+    }
+    setSalvandoEdicao(true);
+    setErro("");
+    try {
+      await editarRegistroLicenca(registro.id, campos);
+      setDetalhe(await obterRegistroLicenca(registro.id));
+      setModalEdicao(false);
+      setAvisoOperacao("Correção administrativa registrada com responsável, horário e diferenças no histórico.");
+    } catch (errorEditar) {
+      setErro(errorEditar.message || "Não foi possível corrigir o registro.");
+    } finally {
+      setSalvandoEdicao(false);
+    }
+  };
+
   const abrirAgendamentoPericia = (anterior = null) => {
     setErro("");
     setDadosAgendamento({
@@ -498,7 +568,8 @@ export default function LicencasAtestados({ user }) {
   const anexarAoRegistro = async (lista) => {
     if (!detalhe?.registro || detalhe.registro.estado === "CONCLUIDO" || !permissaoLicenca(user, "anexar", detalhe.registro)) return;
     const novos = Array.from(lista || []);
-    if (novos.length + (detalhe.anexos || []).length > MAX_ANEXOS_LICENCA) return setErro("O limite de três documentos por registro foi atingido.");
+    const documentosExistentes = (detalhe.anexos || []).filter((anexo) => anexo.tipo_anexo !== "LAUDO_PERICIA").length;
+    if (novos.length + documentosExistentes > MAX_ANEXOS_LICENCA) return setErro("O limite de três documentos do registro foi atingido.");
     const permitidos = { "application/pdf": ["pdf"], "image/jpeg": ["jpg", "jpeg"], "image/png": ["png"] };
     if (novos.some((arquivo) => arquivo.size < 1 || arquivo.size > LIMITE_ARQUIVO_LICENCA
       || !permitidos[arquivo.type]?.includes(arquivo.name.split(".").pop()?.toLowerCase()))) {
@@ -511,6 +582,30 @@ export default function LicencasAtestados({ user }) {
       setDetalhe(await obterRegistroLicenca(detalhe.registro.id));
     } catch (errorAnexo) { setErro(errorAnexo.message || "Não foi possível anexar o documento."); }
     finally { setSalvando(false); }
+  };
+
+  const anexarLaudo = async (pericia, lista) => {
+    const registro = detalhe?.registro;
+    if (!registro || registro.estado === "CONCLUIDO" || registro.categoria !== "LTS"
+      || !permissaoLicenca(user, "anexar_laudo", registro)) return;
+    const novos = Array.from(lista || []);
+    const permitidos = { "application/pdf": ["pdf"], "image/jpeg": ["jpg", "jpeg"], "image/png": ["png"] };
+    if (novos.some((arquivo) => arquivo.size < 1 || arquivo.size > LIMITE_ARQUIVO_LICENCA
+      || !permitidos[arquivo.type]?.includes(arquivo.name.split(".").pop()?.toLowerCase()))) {
+      setErro("O laudo deve ser PDF, JPEG ou PNG, com até 5 MiB.");
+      return;
+    }
+    if (!novos.length) return;
+    setAnexandoLaudo(pericia.id);
+    setErro("");
+    try {
+      for (const arquivo of novos) await reservarLaudoPericiaLicenca(registro.id, pericia.id, arquivo);
+      setDetalhe(await obterRegistroLicenca(registro.id));
+    } catch (errorLaudo) {
+      setErro(errorLaudo.message || "Não foi possível anexar o laudo da perícia.");
+    } finally {
+      setAnexandoLaudo("");
+    }
   };
 
   const visualizarAnexo = async (anexo) => {
@@ -652,6 +747,8 @@ export default function LicencasAtestados({ user }) {
     const podeReceber = registro.estado !== "CONCLUIDO" && permissaoLicenca(user, "receber", registro);
     const podeAnexar = registro.estado !== "CONCLUIDO" && permissaoLicenca(user, "anexar", registro);
     const anexos = detalhe.anexos || [];
+    const documentosRegistro = anexos.filter((anexo) => anexo.tipo_anexo !== "LAUDO_PERICIA");
+    const laudosPericia = anexos.filter((anexo) => anexo.tipo_anexo === "LAUDO_PERICIA");
     const restritos = detalhe.dados_restritos;
     const timeline = montarTimelineLicencas(registro, detalhe.eventos, detalhe.pericias);
     const periciasOrdenadas = [...(detalhe.pericias || [])].sort((a, b) => new Date(a.criado_em) - new Date(b.criado_em));
@@ -674,11 +771,14 @@ export default function LicencasAtestados({ user }) {
         : 0}%`,
     };
     const podeGerirPericias = registro.estado !== "CONCLUIDO" && permissaoLicenca(user, "pericia", registro);
+    const podeEditarRegistro = registro.estado === "EM_ACOMPANHAMENTO" && permissaoLicenca(user, "editar_registro", registro);
+    const podeAnexarLaudo = registro.estado !== "CONCLUIDO" && registro.categoria === "LTS"
+      && permissaoLicenca(user, "anexar_laudo", registro);
     return (
       <section className={`${classePainel} mx-auto max-w-6xl`}>
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
           <div className="flex min-w-0 items-start gap-3"><button type="button" aria-label="Voltar ao painel" className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-slate-200 text-slate-700 hover:bg-slate-50" onClick={voltarPainel}><ArrowLeft className="h-5 w-5" /></button><div className="min-w-0"><p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Licenças e Atestados Médicos</p><h1 className="mt-0.5 break-words text-xl font-extrabold text-slate-900 sm:text-2xl">Registro · {registro.id.slice(0, 8).toUpperCase()}</h1><p className="mt-1 text-xs text-slate-600">Criado em {dataHoraPt(registro.criado_em)}</p></div></div>
-          <div className="flex flex-wrap items-center gap-2">{registro.tipo_documental === "DECLARACAO_COMPARECIMENTO" ? <span className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-bold text-indigo-900">Declaração de Comparecimento</span> : <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-900">{nomeCategoria(registro.categoria)}</span>}<SituacoesRegistro registro={registro} />{registro.estado === "EM_ACOMPANHAMENTO" && permissaoLicenca(user, "concluir_acompanhamento", registro) && <button type="button" className={`${classeBotaoPrimario} min-h-10`} onClick={() => abrirTransicaoAcompanhamento("concluir_acompanhamento")} disabled={salvandoEstado}><Check className="h-4 w-4" />Concluir acompanhamento</button>}{registro.estado === "CONCLUIDO" && permissaoLicenca(user, "reabrir_acompanhamento", registro) && <button type="button" className={`${classeBotaoSecundario} min-h-10`} onClick={() => abrirTransicaoAcompanhamento("reabrir_acompanhamento")} disabled={salvandoEstado}><RotateCcw className="h-4 w-4" />Reabrir acompanhamento</button>}{permissaoLicenca(user, "excluir", registro) && <button type="button" className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-rose-200 bg-white px-3 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50" onClick={() => void solicitarExclusao(registro)} disabled={salvando}><Ban className="h-4 w-4" />Excluir logicamente</button>}</div>
+          <div className="flex flex-wrap items-center gap-2">{registro.tipo_documental === "DECLARACAO_COMPARECIMENTO" ? <span className="rounded-full bg-indigo-100 px-3 py-1 text-xs font-bold text-indigo-900">Declaração de Comparecimento</span> : <span className="rounded-full bg-amber-100 px-3 py-1 text-xs font-bold text-amber-900">{nomeCategoria(registro.categoria)}</span>}<SituacoesRegistro registro={registro} />{podeEditarRegistro && <button type="button" className={`${classeBotaoSecundario} min-h-10`} onClick={abrirEdicaoRegistro}><Pencil className="h-4 w-4" />Editar registro</button>}{registro.estado === "EM_ACOMPANHAMENTO" && permissaoLicenca(user, "concluir_acompanhamento", registro) && <button type="button" className={`${classeBotaoPrimario} min-h-10`} onClick={() => abrirTransicaoAcompanhamento("concluir_acompanhamento")} disabled={salvandoEstado}><Check className="h-4 w-4" />Concluir acompanhamento</button>}{registro.estado === "CONCLUIDO" && permissaoLicenca(user, "reabrir_acompanhamento", registro) && <button type="button" className={`${classeBotaoSecundario} min-h-10`} onClick={() => abrirTransicaoAcompanhamento("reabrir_acompanhamento")} disabled={salvandoEstado}><RotateCcw className="h-4 w-4" />Reabrir acompanhamento</button>}{permissaoLicenca(user, "excluir", registro) && <button type="button" className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-rose-200 bg-white px-3 text-xs font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50" onClick={() => void solicitarExclusao(registro)} disabled={salvando}><Ban className="h-4 w-4" />Excluir logicamente</button>}</div>
         </div>
         {erro && <p className="mt-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800" role="alert">{erro}</p>}
         {avisoOperacao && <p className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800" role="status">{avisoOperacao}</p>}
@@ -697,6 +797,33 @@ export default function LicencasAtestados({ user }) {
             <div className="mt-5 flex justify-end gap-2 border-t border-slate-200 pt-4"><button type="button" className={classeBotaoSecundario} onClick={() => setModalEstado(null)} disabled={salvandoEstado}>Cancelar</button><button type="submit" className={classeBotaoPrimario} disabled={salvandoEstado || (modalEstado === "reabrir_acompanhamento" && dadosEstado.justificativa.trim().length < 10)}>{salvandoEstado ? <RefreshCw className="h-4 w-4 animate-spin" /> : modalEstado === "concluir_acompanhamento" ? <Check className="h-4 w-4" /> : <RotateCcw className="h-4 w-4" />}{salvandoEstado ? "Processando…" : modalEstado === "concluir_acompanhamento" ? "Confirmar conclusão" : "Confirmar reabertura"}</button></div>
           </form>
         </div>}
+        {modalEdicao && dadosEdicao && <div className="fixed inset-0 z-[105] flex items-end justify-center bg-slate-950/60 p-0 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-labelledby="licenca-edicao-titulo" onMouseDown={(evento) => { if (evento.target === evento.currentTarget && !salvandoEdicao) setModalEdicao(false); }}>
+          <form className="max-h-[94vh] w-full max-w-2xl overflow-y-auto rounded-t-2xl bg-white p-4 shadow-2xl sm:rounded-2xl sm:p-6" onSubmit={salvarEdicaoRegistro}>
+            <div className="flex items-start justify-between gap-3"><div><h2 id="licenca-edicao-titulo" className="text-lg font-extrabold text-slate-900">Editar registro</h2><p className="mt-1 text-sm text-slate-600">A alteração será registrada no histórico com responsável, data e diferenças.</p></div><button type="button" onClick={() => setModalEdicao(false)} disabled={salvandoEdicao} className="rounded-full p-2 text-slate-600 hover:bg-slate-100" aria-label="Fechar edição"><X className="h-5 w-5" /></button></div>
+            {registro.categoria === "LTS" && podeGerirPericias && periciasOrdenadas.length > 0 && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-100 bg-blue-50 p-3"><p className="text-xs text-blue-900">A correção da data da perícia usa o reagendamento, preservando cada agendamento no histórico.</p><button type="button" className={`${classeBotaoSecundario} min-h-9 px-3 py-1.5 text-xs`} disabled={salvandoEdicao} onClick={() => { setModalEdicao(false); abrirAgendamentoPericia(periciasOrdenadas.at(-1)); }}><CalendarDays className="h-4 w-4" />Corrigir data da perícia</button></div>}
+            {registro.tipo_documental === "LICENCA_ATESTADO" ? <div className="mt-5 grid gap-4 sm:grid-cols-2">
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Data de emissão<input className={CAMPO} type="date" required value={dadosEdicao.data_emissao} onChange={(evento) => setDadosEdicao((atual) => ({ ...atual, data_emissao: evento.target.value }))} /></label>
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Início do afastamento<input className={CAMPO} type="date" required value={dadosEdicao.data_inicio} onChange={(evento) => setDadosEdicao((atual) => {
+                try { const dias = Math.round((new Date(`${atual.data_fim}T00:00:00Z`) - new Date(`${evento.target.value}T00:00:00Z`)) / 86400000) + 1; const calculado = calcularAfastamento(evento.target.value, dias); return { ...atual, data_inicio: evento.target.value, retorno_previsto: calculado.retorno_previsto }; } catch { return { ...atual, data_inicio: evento.target.value }; }
+              })} /></label>
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Fim do afastamento<input className={CAMPO} type="date" required value={dadosEdicao.data_fim} onChange={(evento) => setDadosEdicao((atual) => {
+                try { const dias = Math.round((new Date(`${evento.target.value}T00:00:00Z`) - new Date(`${atual.data_inicio}T00:00:00Z`)) / 86400000) + 1; const calculado = calcularAfastamento(atual.data_inicio, dias); return { ...atual, data_fim: calculado.data_fim, retorno_previsto: calculado.retorno_previsto }; } catch { return { ...atual, data_fim: evento.target.value }; }
+              })} /></label>
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Retorno previsto · calculado<input className={`${CAMPO} bg-slate-50`} type="date" readOnly value={dadosEdicao.retorno_previsto} /><span className="text-xs font-normal text-slate-500">O retorno é o dia seguinte ao fim do afastamento.</span></label>
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700 sm:col-span-2">Observação administrativa<textarea className={`${CAMPO} min-h-24 resize-y`} maxLength={1000} value={dadosEdicao.observacao_administrativa} onChange={(evento) => setDadosEdicao((atual) => ({ ...atual, observacao_administrativa: evento.target.value }))} /><span className="text-xs font-normal text-slate-500">Não inclua CID ou diagnóstico. A categoria atual do registro será preservada.</span></label>
+            </div> : <div className="mt-5 grid gap-4 sm:grid-cols-2">
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Data do comparecimento<input className={CAMPO} type="date" required value={dadosEdicao.data_comparecimento} onChange={(evento) => setDadosEdicao((atual) => ({ ...atual, data_comparecimento: evento.target.value }))} /></label>
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Estabelecimento<input className={CAMPO} maxLength={180} value={dadosEdicao.estabelecimento} onChange={(evento) => setDadosEdicao((atual) => ({ ...atual, estabelecimento: evento.target.value }))} /></label>
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Horário de chegada<input className={CAMPO} type="time" value={dadosEdicao.horario_chegada} onChange={(evento) => setDadosEdicao((atual) => ({ ...atual, horario_chegada: evento.target.value }))} /></label>
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Horário de saída<input className={CAMPO} type="time" value={dadosEdicao.horario_saida} onChange={(evento) => setDadosEdicao((atual) => ({ ...atual, horario_saida: evento.target.value }))} /></label>
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Profissional<input className={CAMPO} maxLength={180} value={dadosEdicao.profissional} onChange={(evento) => setDadosEdicao((atual) => ({ ...atual, profissional: evento.target.value }))} /></label>
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Registro profissional<input className={CAMPO} maxLength={24} value={dadosEdicao.registro_profissional} onChange={(evento) => setDadosEdicao((atual) => ({ ...atual, registro_profissional: evento.target.value }))} /></label>
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700 sm:col-span-2">Observação administrativa<textarea className={`${CAMPO} min-h-24 resize-y`} maxLength={1000} value={dadosEdicao.observacao_administrativa} onChange={(evento) => setDadosEdicao((atual) => ({ ...atual, observacao_administrativa: evento.target.value }))} /><span className="text-xs font-normal text-slate-500">Não inclua CID ou diagnóstico.</span></label>
+            </div>}
+            {erro && <p className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800" role="alert">{erro}</p>}
+            <div className="mt-5 flex justify-end gap-2 border-t border-slate-200 pt-4"><button type="button" className={classeBotaoSecundario} onClick={() => setModalEdicao(false)} disabled={salvandoEdicao}>Cancelar</button><button type="submit" className={classeBotaoPrimario} disabled={salvandoEdicao}>{salvandoEdicao ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}{salvandoEdicao ? "Salvando…" : "Salvar correção"}</button></div>
+          </form>
+        </div>}
         <div className="mt-4 grid gap-3 lg:grid-cols-3">
           <article className="rounded-xl border border-blue-100 p-4 lg:col-span-1"><h2 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-slate-900"><UserRound className="h-4 w-4 text-blue-700" />Dados do Policial</h2><p className="font-bold text-slate-900">{identificar(policial, registro.policial_id === user?.id ? user : null)}</p><p className="mt-1 text-xs text-slate-600">Matrícula: {policial?.matricula || "—"}</p><p className="mt-1 text-xs text-slate-600">Nome completo: {policial?.nome_completo || "—"}</p><p className="mt-1 text-xs text-slate-600">Unidade: {policial?.unidade || "—"}</p></article>
           <article className="rounded-xl border border-blue-100 p-4 lg:col-span-2">{registro.tipo_documental === "DECLARACAO_COMPARECIMENTO" ? <><h2 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-slate-900"><CalendarDays className="h-4 w-4 text-blue-700" />Comparecimento · sem afastamento integral</h2><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Info label="Data" value={dataPt(registro.data_comparecimento)} /><Info label="Chegada" value={registro.horario_chegada || "Não informada"} /><Info label="Saída" value={registro.horario_saida || "Não informada"} /><Info label="Origem" value={registro.origem === "PRESENCIAL_P1" ? "Cadastro presencial" : "Envio digital · Policial"} /><Info label="Estabelecimento" value={restritos?.estabelecimento} /><Info label="Profissional" value={restritos?.profissional} /><Info label="Registro profissional" value={restritos?.registro_profissional} /><Info label="Observação administrativa" value={restritos?.observacao_administrativa} /></div><p className="mt-3 text-xs text-slate-600">Este comparecimento não gera afastamento, indisponibilidade diária ou lançamento no Banco de Horas.</p></> : <><h2 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-slate-900"><CalendarDays className="h-4 w-4 text-blue-700" />Período do Afastamento</h2><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"><Info label="Emissão" value={dataPt(registro.data_emissao)} /><Info label="Início" value={dataPt(registro.data_inicio)} /><Info label="Dias prescritos" value={`${registro.dias_prescritos} dias`} /><Info label="Fim do período original" value={dataPt(registro.data_fim)} /><Info label="Fim efetivo registrado" value={dataPt(registro.data_fim_efetiva || registro.data_fim)} /><Info label="Retorno previsto" value={dataPt(registro.retorno_previsto_efetivo || registro.retorno_previsto)} /><Info label="Origem" value={registro.origem === "PRESENCIAL_P1" ? "Cadastro presencial" : "Envio digital · Policial"} /></div></>}</article>
@@ -705,9 +832,25 @@ export default function LicencasAtestados({ user }) {
           <article className="rounded-xl border border-blue-100 p-4"><h2 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-slate-900"><Stethoscope className="h-4 w-4 text-blue-700" />{registro.tipo_documental === "DECLARACAO_COMPARECIMENTO" ? "Dados da declaração" : "Dados do Atestado / Licença"}</h2>{restritos ? <div className="grid gap-3 sm:grid-cols-2">{registro.tipo_documental === "DECLARACAO_COMPARECIMENTO" ? <><Info label="Estabelecimento" value={restritos.estabelecimento} /><Info label="Profissional" value={restritos.profissional} /><Info label="Registro profissional" value={restritos.registro_profissional} /><Info label="Observação administrativa" value={restritos.observacao_administrativa} /></> : <><Info label="CID" value={restritos.cid || "Não informado"} /><Info label="Médico emissor" value={restritos.medico_nome || "—"} /><Info label="CRM/UF" value={restritos.crm_uf || "—"} /></>}<Info label="Atualizado em" value={dataHoraPt(restritos.atualizado_em)} /></div> : <p className="text-sm text-slate-500">Dados do documento não disponíveis.</p>}</article>
           <article className="rounded-xl border border-blue-100 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><FileCheck2 className="h-4 w-4 text-blue-700" />Entrega Física</h2>{registro.entrega_fisica_status === "RECEBIDA" ? <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800"><CircleCheck className="h-3.5 w-3.5" />Recebimento confirmado</span> : <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-900">Pendente</span>}</div><p className="mt-3 text-xs text-slate-600">{registro.recebido_em ? `Recebido em ${dataHoraPt(registro.recebido_em)} · responsável ${recebedor ? identificar(recebedor, user) : "não identificado"}` : "A apresentação física do documento ainda está pendente."}</p>{podeReceber && registro.entrega_fisica_status === "PENDENTE" && <button type="button" className={`${classeBotaoPrimario} mt-4`} onClick={confirmarRecebimento} disabled={confirmandoEntrega}>{confirmandoEntrega ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}Confirmar recebimento físico</button>}</article>
         </div>
-        <section className="mt-3 rounded-xl border border-blue-100 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><div><h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><Paperclip className="h-4 w-4 text-blue-700" />Documentos anexados ({anexos.length})</h2><p className="mt-1 text-xs text-slate-500">Acesso a cada documento autorizado pelo servidor e por URL temporária.</p></div>{podeAnexar && anexos.length < MAX_ANEXOS_LICENCA && <label className={`${classeBotaoSecundario} cursor-pointer`}><Plus className="h-4 w-4" />Adicionar documento<input className="sr-only" type="file" accept="application/pdf,image/jpeg,image/png" multiple onChange={(evento) => { void anexarAoRegistro(evento.target.files); evento.target.value = ""; }} disabled={salvando} /></label>}</div>
-          {anexos.length === 0 ? <p className="mt-3 text-sm text-slate-500">Nenhum documento anexado.</p> : <ul className="mt-3 grid gap-2 sm:grid-cols-2">{anexos.map((anexo) => <li key={anexo.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3"><div className="flex min-w-0 flex-1 items-center gap-2"><FileText className="h-4 w-4 shrink-0 text-rose-600" /><div className="min-w-0"><p className="truncate text-xs font-semibold text-slate-800">{anexo.nome_original}</p><p className="text-[10px] text-slate-500">{anexo.estado === "VALIDADO" ? "Validado" : anexo.estado === "REJEITADO" ? "Rejeitado" : "Aguardando validação"} · {(anexo.tamanho_bytes / 1024 / 1024).toFixed(2)} MiB</p></div></div>{anexo.estado === "VALIDADO" && <div className="flex shrink-0 gap-1"><button type="button" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-50" onClick={() => void visualizarAnexo(anexo)} disabled={arquivoAbrindo === anexo.id} aria-label={`Visualizar ${anexo.nome_original}`}><Eye className="h-4 w-4" />Visualizar</button><button type="button" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-50" onClick={() => void baixarAnexo(anexo)} disabled={arquivoAbrindo === anexo.id} aria-label={`Baixar ${anexo.nome_original}`}><Download className="h-4 w-4" />Baixar</button></div>}</li>)}</ul>}
+        <section className="mt-3 rounded-xl border border-blue-100 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div><h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><Paperclip className="h-4 w-4 text-blue-700" />Documentos do registro ({documentosRegistro.length})</h2><p className="mt-1 text-xs text-slate-500">Os documentos originais permanecem separados dos laudos periciais.</p></div>
+            {podeAnexar && documentosRegistro.length < MAX_ANEXOS_LICENCA && <label className={`${classeBotaoSecundario} cursor-pointer`}><Plus className="h-4 w-4" />Adicionar documento<input className="sr-only" type="file" accept="application/pdf,image/jpeg,image/png" multiple onChange={(evento) => { void anexarAoRegistro(evento.target.files); evento.target.value = ""; }} disabled={salvando} /></label>}
+          </div>
+          {documentosRegistro.length === 0 ? <p className="mt-3 text-sm text-slate-500">Nenhum documento do registro anexado.</p> : <ul className="mt-3 grid gap-2 sm:grid-cols-2">{documentosRegistro.map((anexo) => <li key={anexo.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3"><div className="flex min-w-0 flex-1 items-center gap-2"><FileText className="h-4 w-4 shrink-0 text-rose-600" /><div className="min-w-0"><p className="truncate text-xs font-semibold text-slate-800">{anexo.nome_original}</p><p className="text-[10px] text-slate-500">{anexo.estado === "VALIDADO" ? "Validado" : anexo.estado === "REJEITADO" ? "Rejeitado" : "Aguardando validação"} · {(anexo.tamanho_bytes / 1024 / 1024).toFixed(2)} MiB</p></div></div>{anexo.estado === "VALIDADO" && <div className="flex shrink-0 gap-1"><button type="button" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-50" onClick={() => void visualizarAnexo(anexo)} disabled={arquivoAbrindo === anexo.id} aria-label={`Visualizar ${anexo.nome_original}`}><Eye className="h-4 w-4" />Visualizar</button><button type="button" className="inline-flex min-h-10 items-center gap-1.5 rounded-lg px-2 text-xs font-bold text-blue-700 hover:bg-blue-50 disabled:opacity-50" onClick={() => void baixarAnexo(anexo)} disabled={arquivoAbrindo === anexo.id} aria-label={`Baixar ${anexo.nome_original}`}><Download className="h-4 w-4" />Baixar</button></div>}</li>)}</ul>}
         </section>
+        {registro.categoria === "LTS" && <section className="mt-3 rounded-xl border border-blue-100 bg-blue-50/40 p-4" aria-label="Laudo da perícia">
+          <div><h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><FileCheck2 className="h-4 w-4 text-blue-700" />Laudo da perícia</h2><p className="mt-1 text-xs text-slate-600">Laudos ficam vinculados ao agendamento correspondente e separados do atestado original.</p></div>
+          {periciasOrdenadas.length === 0 ? <p className="mt-3 text-sm text-slate-600">Ainda não há perícia registrada para vincular um laudo.</p> : <div className="mt-3 space-y-3">{periciasOrdenadas.map((pericia, indice) => {
+            const anexosDaPericia = laudosPericia.filter((anexo) => anexo.pericia_id === pericia.id);
+            const responsavel = pericia.criador || porId.get(pericia.criado_por) || null;
+            return <article key={pericia.id} className="rounded-xl border border-blue-200 bg-white p-3 sm:p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="text-sm font-bold text-slate-900">Perícia {String(indice + 1).padStart(2, "0")}</h3><p className="mt-1 text-xs text-slate-700">{dataHoraPt(pericia.data_hora)} · {pericia.local || "Local não informado"}</p><p className="mt-1 text-xs text-slate-600">Agendada por {responsavel ? identificar(responsavel, user) : "responsável não identificado"} · {pericia.criado_em ? dataHoraPt(pericia.criado_em) : "data do envio não registrada"}</p></div><span className="rounded-full bg-slate-100 px-2.5 py-1 text-[10px] font-bold text-slate-700">{pericia.estado || "Situação não informada"}</span></div>
+              {anexosDaPericia.length === 0 ? <p className="mt-3 text-xs text-slate-500">Nenhum laudo anexado a esta perícia.</p> : <ul className="mt-3 space-y-2">{anexosDaPericia.map((anexo) => <li key={anexo.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3"><div className="min-w-0"><p className="truncate text-xs font-semibold text-slate-800">{anexo.nome_original}</p><p className="text-[10px] text-slate-600">Enviado por {anexo.criador ? identificar(anexo.criador, user) : "responsável não identificado"} · {anexo.criado_em ? dataHoraPt(anexo.criado_em) : "data do envio não registrada"} · {anexo.estado === "VALIDADO" ? "Validado" : anexo.estado === "REJEITADO" ? "Rejeitado" : "Aguardando validação"}</p></div>{anexo.estado === "VALIDADO" && <div className="flex gap-1"><button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-xs font-bold text-blue-700 hover:bg-blue-50" onClick={() => void visualizarAnexo(anexo)} disabled={arquivoAbrindo === anexo.id}><Eye className="h-4 w-4" />Visualizar</button><button type="button" className="inline-flex min-h-9 items-center gap-1 rounded-lg px-2 text-xs font-bold text-blue-700 hover:bg-blue-50" onClick={() => void baixarAnexo(anexo)} disabled={arquivoAbrindo === anexo.id}><Download className="h-4 w-4" />Baixar</button></div>}</li>)}</ul>}
+              {podeAnexarLaudo && <label className={`${classeBotaoSecundario} mt-3 inline-flex cursor-pointer`}><Upload className="h-4 w-4" />{anexandoLaudo === pericia.id ? "Enviando laudo…" : "Anexar laudo"}<input className="sr-only" type="file" accept="application/pdf,image/jpeg,image/png" multiple disabled={Boolean(anexandoLaudo)} onChange={(evento) => { void anexarLaudo(pericia, evento.target.files); evento.target.value = ""; }} /></label>}
+            </article>;
+          })}</div>}
+        </section>}
         <section className="mt-3 rounded-xl border border-blue-100 p-4" aria-label="Linha do tempo do registro">
           <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
             <div><h2 className="flex items-center gap-2 text-sm font-extrabold text-slate-900"><Activity className="h-4 w-4 text-blue-700" />Linha do tempo do registro</h2><p className="mt-1 text-xs text-slate-600">Eventos administrativos registrados, em ordem cronológica.</p></div>
@@ -740,6 +883,9 @@ export default function LicencasAtestados({ user }) {
                   {item.criado_em && <time className="licenca-timeline-date" dateTime={item.criado_em}>{dataHoraPt(item.criado_em)}</time>}
                   <span className={`licenca-timeline-state ${classeEstado}`}>{item.derivada ? `Estado atual · ${rotuloEtapa}` : rotuloEtapa}</span>
                   <p className="licenca-timeline-description">{item.descricao}</p>
+                  {item.alteracoes?.length > 0 && <dl className="mt-3 space-y-2 rounded-lg border border-blue-100 bg-blue-50/70 p-3 text-xs">
+                    {item.alteracoes.map((alteracao) => <div key={alteracao.campo} className="grid gap-1 sm:grid-cols-[minmax(8rem,0.7fr)_1fr_auto_1fr] sm:items-center"><dt className="font-bold text-slate-700">{alteracao.rotulo}</dt><dd className="break-words text-slate-600">{alteracao.antes}</dd><span className="font-bold text-blue-700" aria-label="mudou para">→</span><dd className="break-words font-semibold text-slate-800">{alteracao.depois}</dd></div>)}
+                  </dl>}
                   {anteriorNumero && <p className="licenca-timeline-link">Vinculada à perícia {String(anteriorNumero).padStart(2, "0")}.</p>}
                   {podeGerirPericias && ultimaLinhaDaPericia && <div className="mt-3 flex flex-wrap gap-2">
                     {pericia.estado === "AGENDADA" && <>

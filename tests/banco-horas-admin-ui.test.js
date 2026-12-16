@@ -17,14 +17,14 @@ test("histórico administrativo tem estados explícitos para dados ausentes e li
   assert.match(source, /Movimentações associadas/);
 });
 
-test("área administrativa oferece as quatro abas e consulta diretamente o Banco de Horas do solicitante", async () => {
+test("área administrativa oferece as três abas solicitadas e não expõe Auditoria na interface", async () => {
   const source = await readFile(paginaUrl, "utf8");
-  for (const label of ["Solicitações", "Saldos e movimentações", "Histórico de decisões", "Auditoria"]) {
+  for (const label of ["Solicitações", "Saldos e movimentações", "Histórico de decisões"]) {
     assert.ok(source.includes(label), `aba ausente: ${label}`);
   }
+  assert.doesNotMatch(source, /HistoricoAuditoria|podeConsultarAuditoria|abaAtual === "auditoria"/);
   assert.match(source, /useState\("solicitacoes"\)/);
   assert.match(source, /role="tablist"/);
-  assert.match(source, /abaAtual === "auditoria" && podeConsultarAuditoria/);
   assert.match(source, /Dispensas pendentes/);
   assert.match(source, /Inclusões de horas pendentes/);
   assert.match(source, /Concessões de folgas pendentes/);

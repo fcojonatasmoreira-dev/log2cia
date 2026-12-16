@@ -15,7 +15,6 @@ import {
 import { useNavigate } from "react-router-dom";
 import { getPoliciaisBancoHoras } from "../services/policiaisService";
 import { Skeleton, SkeletonCard } from "../components/ui/Skeleton";
-import HistoricoAuditoria from "../components/banco-horas/HistoricoAuditoria";
 import HistoricoAdministrativoSolicitacao from "../components/banco-horas/HistoricoAdministrativoSolicitacao.jsx";
 import AnexoSolicitacao from "../components/banco-horas/AnexoSolicitacao.jsx";
 
@@ -97,7 +96,6 @@ export default function BancoHoras() {
   const [pareceres, setPareceres] = useState({});
   const [podeExcluirMovimentacao, setPodeExcluirMovimentacao] = useState(false);
   const [podeEditarMovimentacao, setPodeEditarMovimentacao] = useState(false);
-  const [podeConsultarAuditoria, setPodeConsultarAuditoria] = useState(false);
   const [excluindoMovimentacao, setExcluindoMovimentacao] = useState("");
   const [editandoMovimentacao, setEditandoMovimentacao] = useState(null);
   const [salvandoEdicao, setSalvandoEdicao] = useState(false);
@@ -121,7 +119,6 @@ export default function BancoHoras() {
       setPoliciais(policiaisLista || []);
       setPodeEditarMovimentacao(Boolean(bh.permissoes?.editar_movimentacao));
       setPodeExcluirMovimentacao(Boolean(bh.permissoes?.excluir_movimentacao));
-      setPodeConsultarAuditoria(Boolean(bh.permissoes?.consultar_auditoria));
       setDadosCarregados(true);
     } catch (e) {
       setErro(e.message);
@@ -168,15 +165,12 @@ export default function BancoHoras() {
   const paginasExtrato = Math.max(1, Math.ceil(extratoFiltrado.length / 10));
   const movimentosPagina = extratoFiltrado.slice((paginaExtrato - 1) * 10, paginaExtrato * 10);
   const policialConsultado = policiaisPorId.get(policialConsultaId);
-  const abaAtual = abaAtiva === "auditoria" && !podeConsultarAuditoria
-    ? "solicitacoes"
-    : abaAtiva;
   const abas = [
     ["solicitacoes", "Solicitações", solicitacoes.filter((item) => item.status === "pendente").length],
     ["saldos", "Saldos e movimentações", null],
     ["historico", "Histórico de decisões", decisoes.length],
-    ...(podeConsultarAuditoria ? [["auditoria", "Auditoria", null]] : []),
   ];
+  const abaAtual = abaAtiva === "auditoria" ? "solicitacoes" : abaAtiva;
 
   const excluirMovimentacao = async (movimentacao) => {
     if (
@@ -420,11 +414,6 @@ export default function BancoHoras() {
           </button>
         ))}
       </div>
-      {abaAtual === "auditoria" && podeConsultarAuditoria && (
-        <div id="painel-banco-horas-auditoria" role="tabpanel" aria-labelledby="aba-banco-horas-auditoria">
-          <HistoricoAuditoria policiais={policiais} />
-        </div>
-      )}
       {abaAtual === "solicitacoes" && (
         <div id="painel-banco-horas-solicitacoes" role="tabpanel" aria-labelledby="aba-banco-horas-solicitacoes" className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-3">

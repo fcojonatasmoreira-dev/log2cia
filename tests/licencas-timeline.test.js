@@ -103,3 +103,18 @@ test("dados administrativos de eventos não repassam campos clínicos nem metada
   assert.equal(timeline[0].relacao, "COMPLEMENTAR");
   assert.doesNotMatch(JSON.stringify(timeline), /CID-SENSIVEL|diagnóstico/);
 });
+
+test("correção administrativa é humanizada e preserva a comparação registrada", () => {
+  const timeline = montarTimelineLicencas({ id: "lts-edit", categoria: "LTS" }, [{
+    id: "edit", tipo: "ESTADO_ALTERADO", criado_em: "2026-12-15T12:30:00Z", ator_id: "p1",
+    dados: { acao: "REGISTRO_EDITADO", campos_alterados: {
+      data_inicio: { antes: "2026-12-01", depois: "2026-12-02" },
+      observacao_administrativa: { antes: "Antiga", depois: "Nova" },
+    } },
+  }]);
+  assert.equal(timeline[0].titulo, "Registro corrigido");
+  assert.equal(timeline[0].alteracoes[0].rotulo, "Início do período");
+  assert.equal(timeline[0].alteracoes[0].antes, "01/12/2026");
+  assert.equal(timeline[0].alteracoes[0].depois, "02/12/2026");
+  assert.equal(timeline[0].alteracoes[1].rotulo, "Observação administrativa");
+});
