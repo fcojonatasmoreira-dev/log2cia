@@ -15,11 +15,13 @@ function post(body) {
   return request({ method: "POST", body: JSON.stringify(body) });
 }
 
-export function listarRegistrosLicencas({ estado, policial_id, categoria, periodo_inicio, periodo_fim, pendente, indicador } = {}) {
+export function listarRegistrosLicencas({ estado, policial_id, categoria, tipo_documental, situacao_temporal, periodo_inicio, periodo_fim, pendente, indicador } = {}) {
   const query = new URLSearchParams({ acao: "lista" });
   if (estado) query.set("estado", estado);
   if (policial_id) query.set("policial_id", policial_id);
   if (categoria) query.set("categoria", categoria);
+  if (tipo_documental) query.set("tipo_documental", tipo_documental);
+  if (situacao_temporal) query.set("situacao_temporal", situacao_temporal);
   if (periodo_inicio) query.set("periodo_inicio", periodo_inicio);
   if (periodo_fim) query.set("periodo_fim", periodo_fim);
   if (pendente) query.set("pendente", "sim");
@@ -51,6 +53,18 @@ export function criarRegistroLicenca(dados) {
 
 export function confirmarEntregaFisica(registro_id) {
   return post({ acao: "receber", registro_id });
+}
+
+export function excluirRegistroLicenca(registro_id, justificativa) {
+  return post({ acao: "excluir", registro_id, justificativa, confirmacao_explicita: true });
+}
+
+export function concluirAcompanhamentoLicenca(registro_id, observacao_administrativa = "") {
+  return post({ acao: "concluir_acompanhamento", registro_id, observacao_administrativa });
+}
+
+export function reabrirAcompanhamentoLicenca(registro_id, justificativa) {
+  return post({ acao: "reabrir_acompanhamento", registro_id, justificativa });
 }
 
 export function registrarPeriodoLicenca(registro_id, data_inicio, data_fim, origem = "PRORROGACAO") {

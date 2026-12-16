@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { normalizarRole, supabaseAdmin, usuarioAutenticado } from "../_server.js";
-import { LIMITE_ARQUIVO_LICENCA, contemMarcadorClinicoExplicito, permissaoLicenca, validarAnexoMedico } from "../../../src/utils/licencasAtestados.js";
+import { LIMITE_ARQUIVO_LICENCA, contemMarcadorClinicoExplicito, permissaoLicenca, validarAnexoMedico, validarComparecimento } from "../../../src/utils/licencasAtestados.js";
 import { FILTROS_INDICADORES_LICENCAS, registrosDoIndicadorLicencas } from "../../../src/utils/licencasIndicadores.js";
 
 const BUCKET = "licencas-medicas";
-const CAMPOS_REGISTRO = "id,policial_id,data_emissao,data_inicio,dias_prescritos,data_fim,retorno_previsto,categoria,origem,entrega_fisica_status,recebido_por,recebido_em,estado,criado_por,criado_em,atualizado_em";
+const CAMPOS_REGISTRO = "id,policial_id,tipo_documental,data_comparecimento,horario_chegada,horario_saida,data_emissao,data_inicio,dias_prescritos,data_fim,retorno_previsto,categoria,origem,entrega_fisica_status,recebido_por,recebido_em,estado,excluido_em,criado_por,criado_em,atualizado_em";
 const CAMPOS_PERICIA = "id,registro_id,data_hora,local,observacoes,estado,substitui_pericia_id,criado_por,criado_em";
 const CAMPOS_IDENTIFICACAO_POLICIAL = "id,nome_guerra,nome_completo,posto_graduacao,numeral,matricula,unidade";
 
@@ -25,6 +25,13 @@ function hojeLocal() {
   return `${porTipo.year}-${porTipo.month}-${porTipo.day}`;
 }
 
+function diaSeguinteISO(data) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(data || ""))) return null;
+  const seguinte = new Date(`${data}T00:00:00.000Z`);
+  seguinte.setUTCDate(seguinte.getUTCDate() + 1);
+  return seguinte.toISOString().slice(0, 10);
+}
+
 function respostaPrivada(res, status, body) {
   res.setHeader?.("Cache-Control", "private, no-store, max-age=0");
   res.setHeader?.("X-Content-Type-Options", "nosniff");
@@ -40,14 +47,69 @@ function podeAdministrarLista(usuario) {
 }
 
 function aplicarFiltrosLista(consulta, req, proprio, usuario) {
+  consulta = consulta.is("excluido_em", null);
   if (proprio) consulta = consulta.eq("policial_id", usuario.id);
   else if (req.query?.policial_id && validarUuid(req.query.policial_id)) consulta = consulta.eq("policial_id", req.query.policial_id);
   if (req.query?.estado) consulta = consulta.eq("estado", String(req.query.estado));
   if (["ATESTADO", "LTS"].includes(String(req.query?.categoria || ""))) consulta = consulta.eq("categoria", String(req.query.categoria));
-  if (/^\d{4}-\d{2}-\d{2}$/.test(String(req.query?.periodo_inicio || ""))) consulta = consulta.gte("data_fim", String(req.query.periodo_inicio));
-  if (/^\d{4}-\d{2}-\d{2}$/.test(String(req.query?.periodo_fim || ""))) consulta = consulta.lte("data_inicio", String(req.query.periodo_fim));
+  if (req.query?.tipo_documental === "DECLARACAO_COMPARECIMENTO") consulta = consulta.eq("tipo_documental", "DECLARACAO_COMPARECIMENTO");
+  else if (req.query?.tipo_documental === "LICENCA_ATESTADO") consulta = consulta.eq("tipo_documental", "LICENCA_ATESTADO");
   if (req.query?.pendente === "sim") consulta = consulta.eq("entrega_fisica_status", "PENDENTE");
   return consulta;
+}
+
+async function incluirFimEfetivo(db, registros) {
+  const fimPorRegistro = new Map();
+  const licencas = (registros || []).filter((item) => item.tipo_documental === "LICENCA_ATESTADO");
+  for (let inicio = 0; inicio < licencas.length; inicio += 200) {
+    const grupo = licencas.slice(inicio, inicio + 200);
+    const ids = grupo.map((item) => item.id).filter(validarUuid);
+    if (!ids.length) continue;
+    let offset = 0;
+    for (;;) {
+      const { data, error, count } = await db.from("licencas_periodos")
+        .select("id,registro_id,data_fim,criado_em", { count: "exact" }).in("registro_id", ids)
+        .order("criado_em", { ascending: false }).order("id", { ascending: false })
+        .range(offset, offset + 499);
+      if (error) throw error;
+      if (!Number.isInteger(count) || (!(data || []).length && offset < count)) {
+        throw new Error("Não foi possível confirmar o limite da consulta de períodos de Licenças.");
+      }
+      for (const periodo of data || []) if (!fimPorRegistro.has(periodo.registro_id)) {
+        fimPorRegistro.set(periodo.registro_id, periodo.data_fim);
+      }
+      offset += (data || []).length;
+      if (offset >= count) break;
+    }
+  }
+  return (registros || []).map((item) => ({
+    ...item,
+    data_fim_efetiva: item.tipo_documental === "DECLARACAO_COMPARECIMENTO"
+      ? null : fimPorRegistro.get(item.id) || item.data_fim || null,
+  }));
+}
+
+function filtrarPeriodoEfetivo(registros, req) {
+  const situacao = String(req.query?.situacao_temporal || "");
+  const dataInicio = String(req.query?.periodo_inicio || "");
+  const dataFim = String(req.query?.periodo_fim || "");
+  const inicioValido = /^\d{4}-\d{2}-\d{2}$/.test(dataInicio);
+  const fimValido = /^\d{4}-\d{2}-\d{2}$/.test(dataFim);
+  const hoje = hojeLocal();
+  return (registros || []).filter((item) => {
+    const comparecimento = item.tipo_documental === "DECLARACAO_COMPARECIMENTO";
+    const inicio = comparecimento ? item.data_comparecimento : item.data_inicio;
+    const fim = comparecimento ? item.data_comparecimento : (item.data_fim_efetiva || item.data_fim);
+    if (situacao) {
+      if (comparecimento) return false;
+      if (situacao === "AINDA_NAO_INICIADO" && !(inicio > hoje)) return false;
+      if (situacao === "EM_ANDAMENTO" && !(inicio <= hoje && fim >= hoje)) return false;
+      if (situacao === "PERIODO_ENCERRADO" && !(fim < hoje)) return false;
+    }
+    if (inicioValido && !(fim >= dataInicio)) return false;
+    if (fimValido && !(inicio <= dataFim)) return false;
+    return true;
+  });
 }
 
 async function listarPorIndicador(req, res, db, usuario, proprio, indicador) {
@@ -65,7 +127,8 @@ async function listarPorIndicador(req, res, db, usuario, proprio, indicador) {
     if (!data || data.length < 1000) break;
   }
 
-  const lts = registros.filter((item) => item.categoria === "LTS");
+  const registrosComFimEfetivo = filtrarPeriodoEfetivo(await incluirFimEfetivo(db, registros), req);
+  const lts = registrosComFimEfetivo.filter((item) => item.categoria === "LTS");
   const pericias = [];
   if ([FILTROS_INDICADORES_LICENCAS.aguardandoPericia, FILTROS_INDICADORES_LICENCAS.periciasAgendadas, FILTROS_INDICADORES_LICENCAS.faltasPendentes].includes(indicador)) {
     for (let inicio = 0; inicio < lts.length; inicio += 200) {
@@ -77,7 +140,7 @@ async function listarPorIndicador(req, res, db, usuario, proprio, indicador) {
       pericias.push(...(data || []));
     }
   }
-  const selecionados = registrosDoIndicadorLicencas(registros, pericias, indicador, hojeLocal());
+  const selecionados = registrosDoIndicadorLicencas(registrosComFimEfetivo, pericias, indicador, hojeLocal());
   if (!selecionados) return respostaPrivada(res, 400, { error: "Indicador de Licenças inválido." });
   return respostaPrivada(res, 200, {
     registros: await identificarTitulares(db, selecionados.slice(0, 100)), total: selecionados.length, limite: 100,
@@ -139,10 +202,21 @@ async function listar(req, res, db, usuario) {
     if (!permissaoLicenca(usuario, "resumo_escala")) return respostaPrivada(res, 403, { error: "Sem permissão para consultar afastamentos da escala." });
     const hoje = hojeLocal();
     const { data, error } = await db.from("licencas_registros")
-      .select("policial_id,data_inicio,data_fim,retorno_previsto,categoria,estado")
-      .in("estado", ["EM_ACOMPANHAMENTO", "CONCLUIDO"]).lte("data_inicio", hoje).gte("retorno_previsto", hoje);
+      .select("id,policial_id,tipo_documental,data_inicio,data_fim,retorno_previsto,categoria,estado")
+      .eq("tipo_documental", "LICENCA_ATESTADO").is("excluido_em", null)
+      .in("estado", ["EM_ACOMPANHAMENTO", "CONCLUIDO"]).lte("data_inicio", hoje);
     if (error) throw error;
-    return respostaPrivada(res, 200, { afastamentos: data || [] });
+    const registros = await incluirFimEfetivo(db, data || []);
+    return respostaPrivada(res, 200, {
+      afastamentos: registros.filter((item) => item.data_inicio <= hoje && (item.data_fim_efetiva || item.data_fim) >= hoje)
+        .map((item) => {
+          const dataFim = item.data_fim_efetiva || item.data_fim;
+          return {
+            policial_id: item.policial_id, data_inicio: item.data_inicio, data_fim: dataFim,
+            retorno_previsto: diaSeguinteISO(dataFim), categoria: item.categoria, estado: item.estado,
+          };
+        }),
+    });
   }
   if (acao === "indicadores") {
     const proprio = usuario.modo_acesso === "policial";
@@ -152,26 +226,25 @@ async function listar(req, res, db, usuario) {
     }
     const contar = async (tabela, configurar = (consulta) => consulta) => {
       let consulta = db.from(tabela).select("id", { count: "exact", head: true });
+      if (tabela === "licencas_registros") consulta = consulta.is("excluido_em", null);
       if (proprio && tabela === "licencas_registros") consulta = consulta.eq("policial_id", usuario.id);
       const resultado = await configurar(consulta);
       if (resultado.error) throw resultado.error;
       return resultado.count || 0;
     };
-    let idsRegistrosProprios = [];
-    if (proprio) {
-      for (let inicio = 0; ; inicio += 1000) {
-        const { data, error } = await db.from("licencas_registros").select("id")
-          .eq("policial_id", usuario.id).range(inicio, inicio + 999);
-        if (error) throw error;
-        idsRegistrosProprios = idsRegistrosProprios.concat(data || []);
-        if (!data || data.length < 1000) break;
-      }
+    const idsRegistrosVisiveis = [];
+    for (let inicio = 0; ; inicio += 1000) {
+      let consulta = db.from("licencas_registros").select("id").is("excluido_em", null).eq("tipo_documental", "LICENCA_ATESTADO");
+      if (proprio) consulta = consulta.eq("policial_id", usuario.id);
+      const { data, error } = await consulta.range(inicio, inicio + 999);
+      if (error) throw error;
+      idsRegistrosVisiveis.push(...(data || []));
+      if (!data || data.length < 1000) break;
     }
     const contarPericiasAgendadas = async () => {
-      if (!proprio) return contar("licencas_pericias", (query) => query.eq("estado", "AGENDADA"));
       let quantidade = 0;
-      for (let inicio = 0; inicio < idsRegistrosProprios.length; inicio += 200) {
-        const ids = idsRegistrosProprios.slice(inicio, inicio + 200).map(({ id }) => id);
+      for (let inicio = 0; inicio < idsRegistrosVisiveis.length; inicio += 200) {
+        const ids = idsRegistrosVisiveis.slice(inicio, inicio + 200).map(({ id }) => id);
         if (!ids.length) continue;
         const { count, error } = await db.from("licencas_pericias").select("id", { count: "exact", head: true })
           .in("registro_id", ids).eq("estado", "AGENDADA");
@@ -180,16 +253,18 @@ async function listar(req, res, db, usuario) {
       }
       return quantidade;
     };
-    const [total, atestados, lts, aguardandoEntrega, periciasAgendadas] = await Promise.all([
+    const [total, atestados, lts, comparecimentos, aguardandoEntrega, periciasAgendadas] = await Promise.all([
       contar("licencas_registros"),
       contar("licencas_registros", (query) => query.eq("categoria", "ATESTADO")),
       contar("licencas_registros", (query) => query.eq("categoria", "LTS")),
+      contar("licencas_registros", (query) => query.eq("tipo_documental", "DECLARACAO_COMPARECIMENTO")),
       contar("licencas_registros", (query) => query.eq("entrega_fisica_status", "PENDENTE")),
       contarPericiasAgendadas(),
     ]);
     let ltsEmAcompanhamento = [];
     for (let inicio = 0; ; inicio += 1000) {
       let consulta = db.from("licencas_registros").select("id")
+        .eq("tipo_documental", "LICENCA_ATESTADO").is("excluido_em", null)
         .eq("categoria", "LTS").eq("estado", "EM_ACOMPANHAMENTO").range(inicio, inicio + 999);
       if (proprio) consulta = consulta.eq("policial_id", usuario.id);
       const { data, error } = await consulta;
@@ -208,7 +283,7 @@ async function listar(req, res, db, usuario) {
     }
     return respostaPrivada(res, 200, {
       indicadores: {
-        total, atestados, lts, aguardando_entrega: aguardandoEntrega,
+        total, atestados, lts, declaracoes_comparecimento: comparecimentos, aguardando_entrega: aguardandoEntrega,
         aguardando_pericia: ltsEmAcompanhamento.filter(({ id }) => !comPericiaAtivaOuRealizada.has(id)).length,
         pericias_agendadas: periciasAgendadas,
       },
@@ -218,11 +293,31 @@ async function listar(req, res, db, usuario) {
   const escopoProprio = proprio ? { policial_id: usuario.id } : undefined;
   if (proprio ? !permissaoLicenca(usuario, "listar_proprios", escopoProprio) : !podeAdministrarLista(usuario)) return respostaPrivada(res, 403, { error: "Sem permissão para consultar registros médicos." });
   if (req.query?.indicador) return listarPorIndicador(req, res, db, usuario, proprio, String(req.query.indicador));
+  const filtrosPrecisao = Boolean(req.query?.situacao_temporal
+    || /^\d{4}-\d{2}-\d{2}$/.test(String(req.query?.periodo_inicio || ""))
+    || /^\d{4}-\d{2}-\d{2}$/.test(String(req.query?.periodo_fim || "")));
+  if (filtrosPrecisao) {
+    const candidatos = [];
+    for (let inicio = 0; ; inicio += 1000) {
+      let query = db.from("licencas_registros").select(CAMPOS_REGISTRO).order("data_inicio", { ascending: false });
+      query = aplicarFiltrosLista(query, req, proprio, usuario);
+      const { data, error } = await query.range(inicio, inicio + 999);
+      if (error) throw error;
+      candidatos.push(...(data || []));
+      if (!data || data.length < 1000) break;
+    }
+    const registros = filtrarPeriodoEfetivo(await incluirFimEfetivo(db, candidatos), req);
+    return respostaPrivada(res, 200, {
+      registros: await identificarTitulares(db, registros.slice(0, 100)),
+      total: registros.length, limite: 100, dados_clinicos_incluidos: false,
+    });
+  }
   let query = db.from("licencas_registros").select(CAMPOS_REGISTRO, { count: "exact" }).order("data_inicio", { ascending: false });
   query = aplicarFiltrosLista(query, req, proprio, usuario);
   const { data, error, count } = await query.limit(100);
   if (error) throw error;
-  return respostaPrivada(res, 200, { registros: await identificarTitulares(db, data || []), total: count ?? (data || []).length, limite: 100, dados_clinicos_incluidos: false });
+  const registros = await incluirFimEfetivo(db, data || []);
+  return respostaPrivada(res, 200, { registros: await identificarTitulares(db, registros), total: count ?? registros.length, limite: 100, dados_clinicos_incluidos: false });
 }
 
 async function downloadAnexo(req, res, db, usuario) {
@@ -239,9 +334,9 @@ async function downloadAnexo(req, res, db, usuario) {
   if (error) throw error;
   if (!anexo) return respostaPrivada(res, 404, { error: "Anexo não encontrado." });
   const { data: registro, error: erroRegistro } = await db.from("licencas_registros")
-    .select("id,policial_id").eq("id", anexo.registro_id).maybeSingle();
+    .select("id,policial_id,excluido_em").eq("id", anexo.registro_id).is("excluido_em", null).maybeSingle();
   if (erroRegistro) throw erroRegistro;
-  if (!permissaoLicenca(usuario, "anexo_download", registro)) return respostaPrivada(res, 403, { error: "Sem permissão para acessar este anexo." });
+  if (!registro || !permissaoLicenca(usuario, "anexo_download", registro)) return respostaPrivada(res, 403, { error: "Sem permissão para acessar este anexo." });
   const visualizar = req.query?.visualizar === "1";
   if (visualizar && !["application/pdf", "image/jpeg", "image/png"].includes(anexo.mime_type)) {
     return respostaPrivada(res, 415, { error: "Este formato não pode ser visualizado no navegador." });
@@ -250,7 +345,7 @@ async function downloadAnexo(req, res, db, usuario) {
     anexo.objeto_path, 60, { download: visualizar ? false : anexo.nome_original },
   );
   if (erroUrl) throw erroUrl;
-  const { error: erroAuditoria } = await db.rpc("licencas_operar_v1", {
+  const { error: erroAuditoria } = await db.rpc("licencas_operar_v2", {
     p_acao: "anexo_url_emitida", p_ator_id: usuario.id,
     p_dados: { registro_id: registro.id, anexo_id: anexo.id, modo_acesso: usuario.modo_acesso },
   });
@@ -266,14 +361,14 @@ async function detalhe(req, res, db, usuario) {
   if (!permissaoInicial) return respostaPrivada(res, 403, { error: "Sem permissão para consultar este registro." });
   const id = String(req.query?.id || "");
   if (!validarUuid(id)) return respostaPrivada(res, 400, { error: "Identificador do registro inválido." });
-  const { data: registro, error } = await db.from("licencas_registros").select(CAMPOS_REGISTRO).eq("id", id).maybeSingle();
+  const { data: registro, error } = await db.from("licencas_registros").select(CAMPOS_REGISTRO).eq("id", id).is("excluido_em", null).maybeSingle();
   if (error) throw error;
   if (!registro) return respostaPrivada(res, 404, { error: "Registro não encontrado." });
   const proprio = registro.policial_id === usuario.id;
   const op = proprio && usuario.modo_acesso === "policial" ? "ler_proprio" : "ler_admin";
   if (!permissaoLicenca(usuario, op, registro)) return respostaPrivada(res, 403, { error: "Sem permissão para consultar este registro." });
   const [periodos, pericias, eventos, policiaisTitulares] = await Promise.all([
-    db.from("licencas_periodos").select("id,registro_id,data_inicio,data_fim,retorno_previsto,origem,criado_por,criado_em").eq("registro_id", id).order("criado_em"),
+    db.from("licencas_periodos").select("id,registro_id,data_inicio,data_fim,retorno_previsto,origem,criado_por,criado_em").eq("registro_id", id).order("criado_em").order("id"),
     db.from("licencas_pericias").select(CAMPOS_PERICIA).eq("registro_id", id).order("data_hora"),
     db.from("licencas_eventos").select("id,registro_id,ator_id,tipo,pericia_id,anexo_id,dados,criado_em").eq("registro_id", id).order("criado_em"),
     db.from("policiais").select(CAMPOS_IDENTIFICACAO_POLICIAL).eq("id", registro.policial_id).maybeSingle(),
@@ -281,6 +376,8 @@ async function detalhe(req, res, db, usuario) {
   for (const resultado of [periodos, pericias, eventos]) if (resultado.error) throw resultado.error;
   if (policiaisTitulares.error) throw policiaisTitulares.error;
   const eventosRegistros = eventos.data || [];
+  const periodosRegistros = periodos.data || [];
+  const ultimoPeriodo = periodosRegistros.at(-1) || null;
   const atoresIds = [...new Set(eventosRegistros.map((item) => item.ator_id).filter(validarUuid))];
   let atoresPorId = new Map();
   if (atoresIds.length) {
@@ -290,13 +387,27 @@ async function detalhe(req, res, db, usuario) {
     if (erroAtores) throw erroAtores;
     atoresPorId = new Map((atores || []).map((ator) => [ator.id, ator]));
   }
+  const roleDetalhe = normalizarRole(usuario);
+  const podeConsultarObservacoesAdministrativas = usuario.modo_acesso === "administrativo"
+    && (roleDetalhe === "p1" || roleDetalhe === "master" || usuario.is_master === true
+      || String(usuario.perfil_base || "").trim().toLowerCase() === "master");
   const body = {
-    registro: { ...registro, policial: policiaisTitulares.data || null }, periodos: periodos.data || [], pericias: pericias.data || [],
-    eventos: eventosRegistros.map((item) => ({ ...item, ator: atoresPorId.get(item.ator_id) || null })),
+    registro: {
+      ...registro,
+      data_fim_efetiva: ultimoPeriodo?.data_fim || registro.data_fim || null,
+      retorno_previsto_efetivo: ultimoPeriodo?.retorno_previsto || registro.retorno_previsto || null,
+      policial: policiaisTitulares.data || null,
+    }, periodos: periodosRegistros, pericias: pericias.data || [],
+    eventos: eventosRegistros.map((item) => {
+      const dados = item.tipo === "ESTADO_ALTERADO" && !podeConsultarObservacoesAdministrativas
+        ? Object.fromEntries(Object.entries(item.dados || {}).filter(([chave]) => !["observacao_administrativa", "justificativa"].includes(chave)))
+        : item.dados;
+      return { ...item, dados, ator: atoresPorId.get(item.ator_id) || null };
+    }),
     dados_restritos: null, anexos: [],
   };
   const [{ data: restritos, error: erroRestritos }, { data: anexos, error: erroAnexos }] = await Promise.all([
-    db.from("licencas_dados_restritos").select("registro_id,cid,medico_nome,crm_uf,atualizado_em").eq("registro_id", id).maybeSingle(),
+    db.from("licencas_dados_restritos").select("registro_id,cid,medico_nome,crm_uf,estabelecimento,profissional,registro_profissional,observacao_administrativa,atualizado_em").eq("registro_id", id).maybeSingle(),
     db.from("licencas_anexos").select("id,registro_id,nome_original,mime_type,tamanho_bytes,estado,criado_em,validado_em").eq("registro_id", id).order("criado_em"),
   ]);
   if (erroRestritos) throw erroRestritos;
@@ -313,18 +424,21 @@ async function executarMutacao(req, res, db, usuario) {
   const operacao = {
     criar: dados.origem === "PRESENCIAL_P1" ? "criar_presencial" : "criar_digital",
     receber: "receber", periodo: "periodo", pericia_agendar: "pericia",
-    pericia_evento: "pericia", anexo_reservar: "anexar",
+    pericia_evento: "pericia", anexo_reservar: "anexar", excluir: "excluir",
+    concluir_acompanhamento: "concluir_acompanhamento",
+    reabrir_acompanhamento: "reabrir_acompanhamento",
   }[acao];
   if (!operacao) return respostaPrivada(res, 400, { error: "Operação inválida." });
   const permissaoInicial = usuario.modo_acesso === "policial"
     ? permissaoLicenca(usuario, operacao, { policial_id: usuario.id })
     : permissaoLicenca(usuario, operacao);
   if (!permissaoInicial) return respostaPrivada(res, 403, { error: "Sem permissão para esta operação." });
+  if (acao === "excluir" && dados.confirmacao_explicita !== true) return respostaPrivada(res, 400, { error: "Confirme explicitamente a exclusão lógica do registro." });
   const id = dados.registro_id;
   let registro = null;
   if (acao !== "criar") {
     if (!validarUuid(id)) return respostaPrivada(res, 400, { error: "Identificador do registro inválido." });
-    const { data, error } = await db.from("licencas_registros").select("id,policial_id,categoria").eq("id", id).maybeSingle();
+    const { data, error } = await db.from("licencas_registros").select("id,policial_id,categoria,tipo_documental,excluido_em").eq("id", id).is("excluido_em", null).maybeSingle();
     if (error) throw error;
     if (!data) return respostaPrivada(res, 404, { error: "Registro não encontrado." });
     registro = data;
@@ -334,8 +448,25 @@ async function executarMutacao(req, res, db, usuario) {
     : registro;
   if (!permissaoLicenca(usuario, operacao, escopoPermissao)) return respostaPrivada(res, 403, { error: "Sem permissão para esta operação." });
 
-  if (acao.startsWith("pericia_") && registro.categoria !== "LTS") {
+  if (acao.startsWith("pericia_") && (registro.tipo_documental !== "LICENCA_ATESTADO" || registro.categoria !== "LTS")) {
     return respostaPrivada(res, 403, { error: "Perícias são permitidas somente para registros LTS." });
+  }
+
+  if (acao === "excluir") {
+    const justificativa = String(dados.justificativa || "").trim();
+    if (justificativa.length < 10 || justificativa.length > 500) return respostaPrivada(res, 400, { error: "Informe uma justificativa administrativa de 10 a 500 caracteres." });
+    if (contemMarcadorClinicoExplicito(justificativa)) return respostaPrivada(res, 400, { error: "A justificativa deve ser administrativa e não pode incluir CID ou diagnóstico." });
+    dados.justificativa = justificativa;
+  }
+  if (acao === "concluir_acompanhamento") {
+    dados.observacao_administrativa = String(dados.observacao_administrativa || "").trim();
+    if (dados.observacao_administrativa.length > 1000) return respostaPrivada(res, 400, { error: "A observação administrativa deve ter até 1.000 caracteres." });
+    if (contemMarcadorClinicoExplicito(dados.observacao_administrativa)) return respostaPrivada(res, 400, { error: "A observação deve ser administrativa e não pode incluir CID ou diagnóstico." });
+  }
+  if (acao === "reabrir_acompanhamento") {
+    dados.justificativa = String(dados.justificativa || "").trim();
+    if (dados.justificativa.length < 10 || dados.justificativa.length > 500) return respostaPrivada(res, 400, { error: "Informe uma justificativa administrativa de 10 a 500 caracteres." });
+    if (contemMarcadorClinicoExplicito(dados.justificativa)) return respostaPrivada(res, 400, { error: "A justificativa deve ser administrativa e não pode incluir CID ou diagnóstico." });
   }
 
   dados.modo_acesso = usuario.modo_acesso;
@@ -386,11 +517,28 @@ async function executarMutacao(req, res, db, usuario) {
       if (erroTitular) throw erroTitular;
       if (!titular || (!master && titular.unidade !== usuario.unidade)) return respostaPrivada(res, 403, { error: "O cadastro presencial deve pertencer à unidade autorizada." });
     }
-    const medico = String(dados.medico_nome || "").trim();
-    const crm = String(dados.crm_uf || "").trim();
-    if (!medico || medico.length > 180 || !/^[0-9]{1,12}\s*\/\s*[A-Za-z]{2}$/.test(crm)) return respostaPrivada(res, 400, { error: "Dados do profissional de saúde inválidos." });
-    if (dados.cid != null && (typeof dados.cid !== "string" || dados.cid.trim().length > 32)) return respostaPrivada(res, 400, { error: "CID inválido." });
-    dados.cid = typeof dados.cid === "string" ? dados.cid.trim() || null : null;
+    if (dados.tipo_documental === "DECLARACAO_COMPARECIMENTO") {
+      try {
+        Object.assign(dados, validarComparecimento({
+          data: dados.data_comparecimento,
+          chegada: String(dados.horario_chegada || ""),
+          saida: String(dados.horario_saida || ""),
+          estabelecimento: dados.estabelecimento,
+          profissional: dados.profissional,
+          registroProfissional: dados.registro_profissional,
+          observacao: dados.observacao_administrativa,
+        }));
+      } catch (erroValidacao) { return respostaPrivada(res, 400, { error: erroValidacao.message }); }
+      dados.tipo_documental = "DECLARACAO_COMPARECIMENTO";
+      dados.cid = null;
+    } else {
+      dados.tipo_documental = "LICENCA_ATESTADO";
+      const medico = String(dados.medico_nome || "").trim();
+      const crm = String(dados.crm_uf || "").trim();
+      if (!medico || medico.length > 180 || !/^[0-9]{1,12}\s*\/\s*[A-Za-z]{2}$/.test(crm)) return respostaPrivada(res, 400, { error: "Dados do profissional de saúde inválidos." });
+      if (dados.cid != null && (typeof dados.cid !== "string" || dados.cid.trim().length > 32)) return respostaPrivada(res, 400, { error: "CID inválido." });
+      dados.cid = typeof dados.cid === "string" ? dados.cid.trim() || null : null;
+    }
   }
 
   if (acao === "anexo_reservar") {
@@ -415,8 +563,9 @@ async function executarMutacao(req, res, db, usuario) {
     : acao === "pericia_evento" && (dados.motivo_informado || dados.observacoes_administrativas)
       ? "pericia_evento_v2"
       : acao;
-  const { data: resultado, error } = await db.rpc("licencas_operar_v1", { p_acao: acaoRpc, p_ator_id: usuario.id, p_dados: dados });
+  const { data: resultado, error } = await db.rpc("licencas_operar_v3", { p_acao: acaoRpc, p_ator_id: usuario.id, p_dados: dados });
   if (error) {
+    if (error.code === "42883") return respostaPrivada(res, 503, { error: "A atualização manual das operações de Licenças ainda não foi aplicada. Nenhuma alteração foi registrada." });
     if (["pericia_agendar_v2", "pericia_evento_v2"].includes(acaoRpc) && error.code === "22023" && /Operação inválida/i.test(error.message || "")) {
       return respostaPrivada(res, 503, { error: "O controle completo de perícias depende da atualização manual da RPC. Nenhuma alteração foi registrada." });
     }
@@ -424,12 +573,13 @@ async function executarMutacao(req, res, db, usuario) {
     if (["22023", "22P02", "23514"].includes(error.code)) return respostaPrivada(res, 400, { error: "Dados inválidos para esta operação." });
     if (error.code === "P0002") return respostaPrivada(res, 404, { error: "Registro não encontrado." });
     if (error.code === "40001") return respostaPrivada(res, 409, { error: "O estado do registro mudou. Atualize e tente novamente." });
+    if (error.code === "55000") return respostaPrivada(res, 409, { error: error.message || "Há pendências administrativas que impedem esta transição." });
     throw error;
   }
   if (acao === "anexo_reservar") {
     const { data: signed, error: signedError } = await db.storage.from(BUCKET).createSignedUploadUrl(dados.objeto_path);
     if (signedError || !signed?.token) {
-      await db.rpc("licencas_operar_v1", {
+      await db.rpc("licencas_operar_v3", {
         p_acao: "anexo_rejeitar", p_ator_id: usuario.id,
         p_dados: { registro_id: registro.id, anexo_id: resultado?.anexo_id, modo_acesso: usuario.modo_acesso },
       });
@@ -444,9 +594,10 @@ async function validarAnexo(req, res, db, usuario) {
   const dados = req.body || {};
   if (!validarUuid(dados.registro_id) || !validarUuid(dados.anexo_id)) return respostaPrivada(res, 400, { error: "Identificadores inválidos." });
   if (!permissaoLicenca(usuario, "validar_anexo_proprio", { policial_id: usuario.id })) return respostaPrivada(res, 403, { error: "Sem permissão para validar este anexo." });
-  const { data: registro, error: erroRegistro } = await db.from("licencas_registros").select("id,policial_id").eq("id", dados.registro_id).maybeSingle();
+  const { data: registro, error: erroRegistro } = await db.from("licencas_registros").select("id,policial_id,estado").eq("id", dados.registro_id).is("excluido_em", null).maybeSingle();
   if (erroRegistro) throw erroRegistro;
   if (!registro) return respostaPrivada(res, 404, { error: "Registro não encontrado." });
+  if (registro.estado === "CONCLUIDO") return respostaPrivada(res, 409, { error: "Reabra o acompanhamento antes de validar anexos." });
   const podeValidar = permissaoLicenca(usuario, "validar_anexo_proprio", registro);
   if (!podeValidar) return respostaPrivada(res, 403, { error: "Sem permissão para validar este anexo." });
   const { data: anexo, error: erroAnexo } = await db.from("licencas_anexos").select("id,objeto_path,nome_original,mime_type,tamanho_bytes,estado").eq("id", dados.anexo_id).eq("registro_id", dados.registro_id).maybeSingle();
@@ -454,7 +605,7 @@ async function validarAnexo(req, res, db, usuario) {
   if (!anexo || anexo.estado !== "PENDENTE_VALIDACAO") return respostaPrivada(res, 404, { error: "Anexo pendente não encontrado." });
   const { data: arquivo, error: erroDownload } = await db.storage.from(BUCKET).download(anexo.objeto_path);
   if (erroDownload || !arquivo) {
-    await db.rpc("licencas_operar_v1", { p_acao: "anexo_rejeitar", p_ator_id: usuario.id, p_dados: { registro_id: dados.registro_id, anexo_id: anexo.id, modo_acesso: usuario.modo_acesso } });
+    await db.rpc("licencas_operar_v3", { p_acao: "anexo_rejeitar", p_ator_id: usuario.id, p_dados: { registro_id: dados.registro_id, anexo_id: anexo.id, modo_acesso: usuario.modo_acesso } });
     return respostaPrivada(res, 422, { error: "Arquivo não recebido ou inválido." });
   }
   const buffer = Buffer.from(await arquivo.arrayBuffer());
@@ -462,11 +613,11 @@ async function validarAnexo(req, res, db, usuario) {
     validarAnexoMedico({ nome: anexo.nome_original, mime: anexo.mime_type, tamanho: buffer.length, assinatura: buffer.subarray(0, 16) });
     if (buffer.length !== anexo.tamanho_bytes) throw new TypeError("O tamanho recebido difere do reservado.");
   } catch {
-    await db.rpc("licencas_operar_v1", { p_acao: "anexo_rejeitar", p_ator_id: usuario.id, p_dados: { registro_id: dados.registro_id, anexo_id: anexo.id, modo_acesso: usuario.modo_acesso } });
+    await db.rpc("licencas_operar_v3", { p_acao: "anexo_rejeitar", p_ator_id: usuario.id, p_dados: { registro_id: dados.registro_id, anexo_id: anexo.id, modo_acesso: usuario.modo_acesso } });
     return respostaPrivada(res, 422, { error: "Assinatura ou tamanho do arquivo não confere." });
   }
   const sha256 = createHash("sha256").update(buffer).digest("hex");
-  const { data: resultado, error } = await db.rpc("licencas_operar_v1", { p_acao: "anexo_validar", p_ator_id: usuario.id, p_dados: { registro_id: dados.registro_id, anexo_id: anexo.id, sha256, modo_acesso: usuario.modo_acesso } });
+  const { data: resultado, error } = await db.rpc("licencas_operar_v3", { p_acao: "anexo_validar", p_ator_id: usuario.id, p_dados: { registro_id: dados.registro_id, anexo_id: anexo.id, sha256, modo_acesso: usuario.modo_acesso } });
   if (error) throw error;
   return respostaPrivada(res, 200, { anexo: resultado });
 }

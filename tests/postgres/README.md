@@ -138,3 +138,42 @@ bash tests/postgres/run-licencas-notificacoes.sh log2cia-lic-notif-pg-test
 O runner verifica tag, versão, isolamento de rede e ausência de portas antes
 de criar o banco de fixtures. Ao terminar, interrompa o container para que
 `--rm` descarte todo o ambiente fictício.
+
+## Validação local de conclusão e reabertura de Licenças
+
+`run-licencas-conclusao.sh` aplica a fixture sintética e as sete migrations
+listadas em `docs/licencas-conclusao-reabertura-homologacao.md` em um banco com
+nome único dentro de um PostgreSQL 17.6 já iniciado. Usa somente `podman exec`
+e o socket Unix do container, cria roles sintéticas `anon`, `authenticated` e
+`service_role`, e remove banco, roles e arquivos temporários ao terminar. Os
+arquivos de migration são copiados para uma pasta temporária do container.
+Antes de criar o banco, verifica a tag e versão exatas, `NetworkMode=none`,
+ausência de portas, `AutoRemove=true`, além de recusar bancos ou roles
+adicionais. A limpeza global dessas roles só é permitida depois dessas
+verificações e após confirmar que os nomes não existiam no cluster.
+
+Inicie um container novo com `--network=none`, sem portas publicadas e imagem
+`postgres:17.6`. Depois execute:
+
+```bash
+bash tests/postgres/run-licencas-conclusao.sh
+```
+
+A sequência aplica base 30/11, correções 02/12 e duas RPC v1 de 03/12, integração
+de notificações 04/12, insere uma linha legada sintética e aplica v2/v3 de 08/12.
+A suíte verifica cadastro e recebimento explícito por P1/Master, idempotência,
+auditoria, notificações, autorização, conclusão/reabertura, bloqueios de período,
+anexo e perícia LTS, declarações pontuais, prorrogação, exclusão lógica, ACLs,
+rollback atômico, chamada por `service_role` e corridas PostgreSQL concorrentes.
+Não reutilize o container após uma execução interrompida.
+
+A fixture de Storage simula as tabelas, colunas, RLS e policy que as migrations
+inspecionam; não reproduz o serviço Supabase Storage, upload, signed URLs,
+PostgREST nem os limites de paginação. A migration de 08/12 que altera colunas
+geradas não define `lock_timeout` ou `statement_timeout`; o teste local não
+avalia duração ou locks em volume de produção.
+
+Os objetos de Permutas e Banco de Horas na fixture são stubs estruturais exigidos
+pela integração da central de notificações; nenhuma migration ou dado operacional
+desses módulos é aplicado. A migration Master é testada depois da correção de
+perícias e antes da v2, posição necessária porque a v2 delega `receber` à v1.

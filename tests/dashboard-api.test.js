@@ -16,7 +16,7 @@ function resposta() {
   return { statusCode: 200, status(code) { this.statusCode = code; return this; }, setHeader() {}, json(body) { this.body = body; return this; } };
 }
 
-async function executar({ role = "master", modo = "administrativo", actorId = USER_ID, registrosLicencas = [], periciasLicencas = [] } = {}) {
+async function executar({ role = "master", modo = "administrativo", actorId = USER_ID, registrosLicencas = [], periciasLicencas = [], periodosLicencas = [] } = {}) {
   const anterior = { fetch: globalThis.fetch, secret: process.env.SESSION_SECRET, url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY };
   const chamadas = [];
   process.env.SESSION_SECRET = "segredo-de-teste-com-comprimento-superior-a-32-caracteres";
@@ -45,6 +45,17 @@ async function executar({ role = "master", modo = "administrativo", actorId = US
     if (url.pathname === "/rest/v1/licencas_pericias") {
       const ids = url.searchParams.get("registro_id")?.match(/in\.\((.*)\)/)?.[1]?.split(",") || [];
       return Response.json(periciasLicencas.filter((item) => ids.includes(item.registro_id)));
+    }
+    if (url.pathname === "/rest/v1/licencas_periodos") {
+      const ids = url.searchParams.get("registro_id")?.match(/in\.\((.*)\)/)?.[1]?.split(",") || [];
+      const resultados = periodosLicencas.filter((item) => ids.includes(item.registro_id))
+        .sort((a, b) => String(b.criado_em || "").localeCompare(String(a.criado_em || "")) || String(b.id).localeCompare(String(a.id)));
+      const range = new Headers(init.headers || {}).get("range")?.match(/^(\d+)-(\d+)$/);
+      const inicio = range ? Number(range[1]) : Number(url.searchParams.get("offset") || 0);
+      const fim = range ? Number(range[2]) + 1 : inicio + Number(url.searchParams.get("limit") || resultados.length);
+      const pagina = resultados.slice(inicio, Math.min(fim, inicio + 100));
+      const contentRange = pagina.length ? `${inicio}-${inicio + pagina.length - 1}/${resultados.length}` : `*/${resultados.length}`;
+      return Response.json(pagina, { headers: { "content-range": contentRange } });
     }
     if (["/rest/v1/cautelas", "/rest/v1/equipamentos"].includes(url.pathname)) return Response.json([]);
     return Response.json({ message: `Requisição inesperada: ${method} ${url.pathname}` }, { status: 404 });
@@ -84,7 +95,7 @@ test("modo Policial retorna apenas contagens pessoais e filtra com a identidade 
   assert.deepEqual(resultado.body.metrics, {
     modo: "policial", solicitacoesBancoHorasPessoais: 2, permutasPessoaisPendentes: 3,
     licencas: {
-      total: 0, atestadosAtivos: 0, ltsAtivas: 0, aguardandoEntrega: 0, afastamentosAtivos: 0,
+      total: 0, declaracoesComparecimento: 0, atestadosAtivos: 0, ltsAtivas: 0, aguardandoEntrega: 0, afastamentosAtivos: 0,
       aguardandoPericia: 0, periciasAgendadas: 0, faltasPendentesReagendamento: 0, retornosProximos: 0,
       proximosRetornos: [], proximaPericia: null,
     },
@@ -129,7 +140,7 @@ test("P1 e Oficial administrativos recebem indicadores médicos administrativos 
     assert.equal(resultado.body.metrics.licencas.total, 0);
     const consulta = resultado.chamadas.find(({ url }) => url.pathname.endsWith("/licencas_registros"));
     assert.ok(consulta);
-    assert.equal(consulta.url.searchParams.get("select"), "id,categoria,estado,entrega_fisica_status,data_inicio,retorno_previsto");
+    assert.equal(consulta.url.searchParams.get("select"), "id,categoria,estado,entrega_fisica_status,data_inicio,data_fim,retorno_previsto,tipo_documental,excluido_em");
     assert.doesNotMatch(consulta.url.searchParams.get("select"), /cid|medico|crm|anexo|dados_restritos/i);
   }
 });
@@ -145,8 +156,8 @@ test("indicadores próprios contam somente os registros da identidade autenticad
   const ownId = "70000000-0000-4000-8000-000000000001";
   const otherId = "70000000-0000-4000-8000-000000000002";
   const resultado = await executar({ role: "policial", modo: "policial", registrosLicencas: [
-    { id: ownId, policial_id: USER_ID, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "PENDENTE", data_inicio: "2026-12-01", retorno_previsto: "2026-12-08" },
-    { id: otherId, policial_id: "10000000-0000-4000-8000-000000000009", categoria: "ATESTADO", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: "2026-12-01", retorno_previsto: "2026-12-02" },
+    { id: ownId, policial_id: USER_ID, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "PENDENTE", data_inicio: "2026-12-01", data_fim: "2026-12-20", retorno_previsto: "2026-12-21" },
+    { id: otherId, policial_id: "10000000-0000-4000-8000-000000000009", categoria: "ATESTADO", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: "2026-12-01", data_fim: "2026-12-01", retorno_previsto: "2026-12-02" },
   ] });
   assert.equal(resultado.status, 200);
   assert.equal(resultado.body.metrics.licencas.total, 1);
@@ -157,13 +168,54 @@ test("indicadores próprios contam somente os registros da identidade autenticad
   assert.equal(JSON.stringify(resultado.body).includes(otherId), false);
 });
 
+test("indicadores do Dashboard usam a prorrogação mais recente no período ativo e no retorno", async () => {
+  const registroId = "50000000-0000-4000-8000-000000000001";
+  const fimEfetivo = dataRelativa(2);
+  const resultado = await executar({
+    role: "p1",
+    registrosLicencas: [{
+      id: registroId, policial_id: USER_ID, tipo_documental: "LICENCA_ATESTADO", categoria: "ATESTADO",
+      estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-2),
+      data_fim: dataRelativa(-1), retorno_previsto: dataRelativa(0), excluido_em: null,
+    }],
+    periodosLicencas: [{ id: "60000000-0000-4000-8000-000000000001", registro_id: registroId, data_fim: fimEfetivo, retorno_previsto: dataRelativa(3), criado_em: "2026-12-08T10:00:00Z" }],
+  });
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.metrics.licencas.afastamentosAtivos, 1);
+  assert.equal(resultado.body.metrics.licencas.retornosProximos, 1);
+  assert.equal(resultado.body.metrics.licencas.proximosRetornos[0].retorno_previsto, dataRelativa(3));
+});
+
+test("Dashboard pagina histórico de períodos acima do limite do PostgREST", async () => {
+  const primeiroId = "50000000-0000-4000-8000-000000000011";
+  const segundoId = "50000000-0000-4000-8000-000000000012";
+  const registrosLicencas = [primeiroId, segundoId].map((id) => ({
+    id, policial_id: USER_ID, tipo_documental: "LICENCA_ATESTADO", categoria: "ATESTADO",
+    estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-2),
+    data_fim: dataRelativa(-1), retorno_previsto: dataRelativa(0), excluido_em: null,
+  }));
+  const periodosLicencas = Array.from({ length: 1001 }, (_, indice) => ({
+    id: `70000000-0000-4000-8000-${String(indice + 1).padStart(12, "0")}`, registro_id: primeiroId,
+    data_fim: dataRelativa(2), retorno_previsto: dataRelativa(3),
+    criado_em: new Date(Date.UTC(2025, 0, 1, 0, 0, indice)).toISOString(),
+  }));
+  periodosLicencas.push({
+    id: "70000000-0000-4000-8000-000000009999", registro_id: segundoId,
+    data_fim: dataRelativa(2), retorno_previsto: dataRelativa(3), criado_em: "2024-12-31T23:59:59.000Z",
+  });
+  const resultado = await executar({ role: "p1", registrosLicencas, periodosLicencas });
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.metrics.licencas.afastamentosAtivos, 2);
+  assert.equal(resultado.body.metrics.licencas.retornosProximos, 2);
+});
+
 test("contagens administrativas dos quatro recortes usam critérios compartilhados com a listagem", async () => {
   const registros = [
     { id: "espera", policial_id: USER_ID, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-1), retorno_previsto: dataRelativa(20) },
     { id: "agenda", policial_id: USER_ID, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-1), retorno_previsto: dataRelativa(20) },
     { id: "falta", policial_id: USER_ID, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-1), retorno_previsto: dataRelativa(20) },
     { id: "reagendada", policial_id: USER_ID, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-1), retorno_previsto: dataRelativa(20) },
-    { id: "retorno", policial_id: USER_ID, categoria: "ATESTADO", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-1), retorno_previsto: dataRelativa(7) },
+    { id: "retorno", policial_id: USER_ID, categoria: "ATESTADO", estado: "EM_ACOMPANHAMENTO", entrega_fisica_status: "RECEBIDA", data_inicio: dataRelativa(-1), data_fim: dataRelativa(6), retorno_previsto: dataRelativa(7) },
   ];
   const pericias = [
     { id: "agenda-1", registro_id: "agenda", estado: "AGENDADA", data_hora: new Date(Date.now() + 3_600_000).toISOString() },

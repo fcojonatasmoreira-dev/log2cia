@@ -19,6 +19,15 @@ test("atestado simples mostra criação e situação física sem etapas de perí
   assert.equal(timeline[1].criado_em, null);
 });
 
+test("declaração de comparecimento mostra criação sem linguagem de afastamento", () => {
+  const registro = { id: "comparecimento-1", tipo_documental: "DECLARACAO_COMPARECIMENTO", categoria: null, criado_em: "2026-12-08T12:00:00Z", entrega_fisica_status: "PENDENTE" };
+  const timeline = montarTimelineLicencas(registro, [
+    { id: "criado", tipo: "REGISTRO_CRIADO", criado_em: registro.criado_em, ator_id: "p1" },
+  ]);
+  assert.equal(timeline[0].descricao, "Declaração de comparecimento registrada no sistema; não representa afastamento integral.");
+  assert.deepEqual(timeline.map((item) => item.tipo), ["REGISTRO_CRIADO", "ENTREGA_FISICA_PENDENTE"]);
+});
+
 test("entrega recebida usa o evento real, responsável e data sem duplicar etapa", () => {
   const registro = { id: "atestado-2", categoria: "ATESTADO", entrega_fisica_status: "RECEBIDA" };
   const timeline = montarTimelineLicencas(registro, [

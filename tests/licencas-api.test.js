@@ -15,7 +15,16 @@ function dataRelativa(dias) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza" }).format(data);
 }
 
-async function chamada(role, query, modo = "administrativo", titularId = "ator-1", eventosTeste = [], { registrosTeste = [], periciasTeste = [], mimeAnexo = "application/pdf" } = {}) {
+async function comRelogioFixo(operacao) {
+  test.mock.timers.enable({ apis: ["Date"], now: new Date("2026-12-16T12:00:00.000Z") });
+  try {
+    return await operacao();
+  } finally {
+    test.mock.timers.reset();
+  }
+}
+
+async function chamada(role, query, modo = "administrativo", titularId = "ator-1", eventosTeste = [], { registrosTeste = [], periciasTeste = [], periodosTeste = [], mimeAnexo = "application/pdf" } = {}) {
   const anteriores = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -60,9 +69,21 @@ async function chamada(role, query, modo = "administrativo", titularId = "ator-1
       const ids = url.searchParams.get("registro_id")?.match(/^in\.\((.*)\)$/)?.[1]?.split(",") || [];
       return Response.json(periciasTeste.filter((item) => ids.includes(item.registro_id)));
     }
-    if (["licencas_periodos", "licencas_anexos"].some((name) => url.pathname === `/rest/v1/${name}`)) return Response.json([]);
+    if (url.pathname === "/rest/v1/licencas_periodos") {
+      const filtroRegistro = url.searchParams.get("registro_id") || "";
+      const ids = filtroRegistro.startsWith("eq.") ? [filtroRegistro.slice(3)] : filtroRegistro.match(/^in\.\((.*)\)$/)?.[1]?.split(",") || [];
+      const resultados = periodosTeste.filter((item) => ids.includes(item.registro_id))
+        .sort((a, b) => String(b.criado_em || "").localeCompare(String(a.criado_em || "")) || String(b.id).localeCompare(String(a.id)));
+      const range = new Headers(opcoes.headers || {}).get("range")?.match(/^(\d+)-(\d+)$/);
+      const inicio = range ? Number(range[1]) : Number(url.searchParams.get("offset") || 0);
+      const fim = range ? Number(range[2]) + 1 : inicio + Number(url.searchParams.get("limit") || resultados.length);
+      const pagina = resultados.slice(inicio, Math.min(fim, inicio + 100));
+      const contentRange = pagina.length ? `${inicio}-${inicio + pagina.length - 1}/${resultados.length}` : `*/${resultados.length}`;
+      return Response.json(pagina, { headers: { "content-range": contentRange } });
+    }
+    if (url.pathname === "/rest/v1/licencas_anexos") return Response.json([]);
     if (url.pathname === "/rest/v1/licencas_dados_restritos") return Response.json({ registro_id: "00000000-0000-4000-8000-000000000001", cid: "Z00.0", medico_nome: "Dra. Exemplo", crm_uf: "12345/CE" });
-    if (url.pathname === "/rest/v1/rpc/licencas_operar_v1") {
+    if (url.pathname === "/rest/v1/rpc/licencas_operar_v2") {
       rpcCalls.push(JSON.parse(opcoes.body));
       return Response.json({ auditado: true });
     }
@@ -131,12 +152,12 @@ async function mutacao(role, modo, body, { rpcError, localDiagnostic = false, ve
       return Response.json({ id: actorId, auth_version: 0, role, unidade: "2CIA", is_master: role === "master", credencial_provisionada: true, primeiro_acesso: false });
     }
     if (url.pathname === "/rest/v1/licencas_registros") {
-      return Response.json({ id: body.registro_id, policial_id: titularId || actorId, categoria });
+      return Response.json({ id: body.registro_id, policial_id: titularId || actorId, categoria, tipo_documental: "LICENCA_ATESTADO", excluido_em: null });
     }
     if (url.pathname === "/rest/v1/licencas_anexos") {
       return Response.json({ id: body.anexo_id || anexoId, registro_id: body.registro_id, objeto_path: `${actorId}/${body.registro_id}/teste.pdf`, nome_original: "teste.pdf", mime_type: "application/pdf", tamanho_bytes: assinaturaPdf.length, estado: "PENDENTE_VALIDACAO" });
     }
-    if (url.pathname === "/rest/v1/rpc/licencas_operar_v1") {
+    if (["/rest/v1/rpc/licencas_operar_v2", "/rest/v1/rpc/licencas_operar_v3"].includes(url.pathname)) {
       const chamadaRpc = JSON.parse(opcoes.body);
       rpcCalls.push(chamadaRpc);
       if (rpcError) return Response.json(rpcError, { status: 403 });
@@ -181,7 +202,64 @@ test("backend autoriza listagem administrativa de P1, Oficial e Master", async (
   }
 });
 
-test("listagem preserva filtros de período e categoria e mantém estado vazio", async () => {
+test("conclusão e reabertura administrativas enviam ator da sessão somente para a RPC v3", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  for (const role of ["p1", "master"]) {
+    const concluir = await mutacao(role, "administrativo", {
+      acao: "concluir_acompanhamento", registro_id: id, observacao_administrativa: "Conferência administrativa concluída.",
+    });
+    assert.equal(concluir.res.statusCode, 200, `${role} conclui`);
+    assert.equal(concluir.rpcCalls.length, 1);
+    assert.equal(concluir.rpcCalls[0].p_acao, "concluir_acompanhamento");
+    assert.equal(concluir.rpcCalls[0].p_ator_id, "00000000-0000-4000-8000-000000000010");
+    assert.equal(concluir.rpcCalls[0].p_dados.modo_acesso, "administrativo");
+
+    const reabrir = await mutacao(role, "administrativo", {
+      acao: "reabrir_acompanhamento", registro_id: id, justificativa: "Revisão documental solicitada pela unidade.",
+    });
+    assert.equal(reabrir.res.statusCode, 200, `${role} reabre`);
+    assert.equal(reabrir.rpcCalls[0].p_acao, "reabrir_acompanhamento");
+    assert.equal(reabrir.rpcCalls[0].p_ator_id, "00000000-0000-4000-8000-000000000010");
+  }
+});
+
+test("conclusão e reabertura negam perfis sem autorização antes da RPC", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  for (const [role, modo] of [["oficial", "administrativo"], ["p1", "policial"], ["policial", "policial"]]) {
+    for (const acao of ["concluir_acompanhamento", "reabrir_acompanhamento"]) {
+      const resultado = await mutacao(role, modo, {
+        acao, registro_id: id, justificativa: "Revisão documental solicitada pela unidade.",
+      });
+      assert.equal(resultado.res.statusCode, 403, `${role}/${modo}/${acao}`);
+      assert.equal(resultado.rpcCalls.length, 0, `${role}/${modo}/${acao}`);
+    }
+  }
+});
+
+test("reabertura exige justificativa administrativa e recusa texto clínico antes da RPC", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  for (const justificativa of ["", "curta", "Revisão CID-10 solicitada pela unidade."]) {
+    const resultado = await mutacao("p1", "administrativo", { acao: "reabrir_acompanhamento", registro_id: id, justificativa });
+    assert.equal(resultado.res.statusCode, 400);
+    assert.equal(resultado.rpcCalls.length, 0);
+  }
+});
+
+test("API apresenta bloqueios de pré-condição e conflito de estado como conflito recuperável", async () => {
+  const id = "00000000-0000-4000-8000-000000000001";
+  const pendencia = await mutacao("p1", "administrativo", {
+    acao: "concluir_acompanhamento", registro_id: id,
+  }, { rpcError: { code: "55000", message: "O período de afastamento ainda não terminou." } });
+  assert.equal(pendencia.res.statusCode, 409);
+  assert.match(pendencia.res.body.error, /período.*não terminou/i);
+  const corrida = await mutacao("master", "administrativo", {
+    acao: "reabrir_acompanhamento", registro_id: id, justificativa: "Revisão administrativa solicitada.",
+  }, { rpcError: { code: "40001", message: "estado mudou" } });
+  assert.equal(corrida.res.statusCode, 409);
+  assert.match(corrida.res.body.error, /estado do registro mudou/i);
+});
+
+test("listagem filtra intervalos após obter o fim efetivo e preserva categoria", async () => {
   const { res, consultas } = await chamada("p1", {
     categoria: "LTS", periodo_inicio: "2026-11-01", periodo_fim: "2026-11-30",
   });
@@ -189,8 +267,59 @@ test("listagem preserva filtros de período e categoria e mantém estado vazio",
   assert.deepEqual(res.body.registros, []);
   const consulta = consultas.find((url) => url.pathname === "/rest/v1/licencas_registros");
   assert.equal(consulta.searchParams.get("categoria"), "eq.LTS");
-  assert.equal(consulta.searchParams.get("data_fim"), "gte.2026-11-01");
-  assert.equal(consulta.searchParams.get("data_inicio"), "lte.2026-11-30");
+  assert.equal(consulta.searchParams.has("or"), false);
+  assert.equal(consulta.searchParams.get("limit"), "1000", "os candidatos são paginados antes do limite de 100 registros retornados");
+});
+
+test("filtro de comparecimento preserva o recorte sem exigir dados de afastamento", async () => {
+  const { res, consultas } = await chamada("p1", {
+    tipo_documental: "DECLARACAO_COMPARECIMENTO", periodo_inicio: "2026-11-01", periodo_fim: "2026-11-30",
+  });
+  assert.equal(res.statusCode, 200);
+  const consulta = consultas.find((url) => url.pathname === "/rest/v1/licencas_registros");
+  assert.equal(consulta.searchParams.has("data_comparecimento"), false);
+  assert.equal(res.body.total, 0);
+});
+
+test("situação temporal e filtro usam o último período registrado", async () => {
+  const registroId = "00000000-0000-4000-8000-000000000041";
+  const registrosTeste = [{
+    id: registroId, policial_id: "ator-1", tipo_documental: "LICENCA_ATESTADO", categoria: "ATESTADO",
+    data_inicio: dataRelativa(-4), data_fim: dataRelativa(-1), estado: "EM_ACOMPANHAMENTO",
+    entrega_fisica_status: "RECEBIDA", excluido_em: null,
+  }];
+  const periodosTeste = [{
+    id: "00000000-0000-4000-8000-000000000042", registro_id: registroId,
+    data_fim: dataRelativa(1), criado_em: "2026-12-08T12:00:00.000Z",
+  }];
+  const { res } = await chamada("p1", { situacao_temporal: "EM_ANDAMENTO" }, "administrativo", "ator-1", [], { registrosTeste, periodosTeste });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.total, 1);
+  assert.equal(res.body.registros[0].data_fim_efetiva, dataRelativa(1));
+});
+
+test("consulta paginada encontra o período recente após histórico acima do limite do PostgREST", async () => {
+  const primeiroId = "00000000-0000-4000-8000-000000000051";
+  const segundoId = "00000000-0000-4000-8000-000000000052";
+  const registrosTeste = [primeiroId, segundoId].map((id) => ({
+    id, policial_id: "ator-1", tipo_documental: "LICENCA_ATESTADO", categoria: "ATESTADO",
+    data_inicio: dataRelativa(-4), data_fim: dataRelativa(-1), estado: "EM_ACOMPANHAMENTO",
+    entrega_fisica_status: "RECEBIDA", excluido_em: null,
+  }));
+  const periodosTeste = Array.from({ length: 1001 }, (_, indice) => ({
+    id: `60000000-0000-4000-8000-${String(indice + 1).padStart(12, "0")}`,
+    registro_id: primeiroId,
+    data_fim: indice === 1000 ? dataRelativa(2) : "2026-12-07",
+    criado_em: new Date(Date.UTC(2025, 0, 1, 0, 0, indice)).toISOString(),
+  }));
+  periodosTeste.push({
+    id: "60000000-0000-4000-8000-000000009999", registro_id: segundoId,
+    data_fim: dataRelativa(2), criado_em: "2024-12-31T23:59:59.000Z",
+  });
+  const { res } = await chamada("p1", { situacao_temporal: "EM_ANDAMENTO" }, "administrativo", "ator-1", [], { registrosTeste, periodosTeste });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.total, 2);
+  assert.deepEqual(res.body.registros.map(({ data_fim_efetiva }) => data_fim_efetiva), [dataRelativa(2), dataRelativa(2)]);
 });
 
 test("listagem enriquece cada registro somente com a identidade ligada ao policial_id", async () => {
@@ -203,16 +332,16 @@ test("listagem enriquece cada registro somente com a identidade ligada ao polici
   assert.ok(consultas.some((url) => url.pathname === "/rest/v1/policiais" && url.searchParams.get("id") === `in.(${titularId})`));
 });
 
-test("indicadores e listagens administrativas usam o mesmo recorte sem campos clínicos", async () => {
+test("indicadores e listagens administrativas usam o mesmo recorte sem campos clínicos", async () => comRelogioFixo(async () => {
   const titular = "ator-1";
   const outro = "policial-2";
   const registrosTeste = [
-    { id: "espera", policial_id: titular, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: "2026-12-01", retorno_previsto: "2026-12-20", entrega_fisica_status: "RECEBIDA" },
-    { id: "agenda", policial_id: titular, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: "2026-12-01", retorno_previsto: "2026-12-20", entrega_fisica_status: "RECEBIDA" },
-    { id: "falta", policial_id: titular, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: "2026-12-01", retorno_previsto: "2026-12-20", entrega_fisica_status: "RECEBIDA" },
-    { id: "reagendada", policial_id: titular, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: "2026-12-01", retorno_previsto: "2026-12-20", entrega_fisica_status: "RECEBIDA" },
-    { id: "retorno", policial_id: titular, categoria: "ATESTADO", estado: "EM_ACOMPANHAMENTO", data_inicio: dataRelativa(-1), retorno_previsto: dataRelativa(3), entrega_fisica_status: "RECEBIDA" },
-    { id: "terceiro", policial_id: outro, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: "2026-12-01", retorno_previsto: "2026-12-20", entrega_fisica_status: "RECEBIDA" },
+    { id: "espera", policial_id: titular, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: dataRelativa(-14), data_fim: dataRelativa(13), retorno_previsto: dataRelativa(14), entrega_fisica_status: "RECEBIDA" },
+    { id: "agenda", policial_id: titular, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: dataRelativa(-14), data_fim: dataRelativa(13), retorno_previsto: dataRelativa(14), entrega_fisica_status: "RECEBIDA" },
+    { id: "falta", policial_id: titular, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: dataRelativa(-14), data_fim: dataRelativa(13), retorno_previsto: dataRelativa(14), entrega_fisica_status: "RECEBIDA" },
+    { id: "reagendada", policial_id: titular, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: dataRelativa(-14), data_fim: dataRelativa(13), retorno_previsto: dataRelativa(14), entrega_fisica_status: "RECEBIDA" },
+    { id: "retorno", policial_id: titular, categoria: "ATESTADO", estado: "EM_ACOMPANHAMENTO", data_inicio: dataRelativa(-1), data_fim: dataRelativa(2), retorno_previsto: dataRelativa(3), entrega_fisica_status: "RECEBIDA" },
+    { id: "terceiro", policial_id: outro, categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: dataRelativa(-14), data_fim: dataRelativa(13), retorno_previsto: dataRelativa(14), entrega_fisica_status: "RECEBIDA" },
   ];
   const periciasTeste = [
     { id: "agenda-evento", registro_id: "agenda", estado: "AGENDADA", data_hora: "2026-12-03T10:00:00Z" },
@@ -242,12 +371,24 @@ test("indicadores e listagens administrativas usam o mesmo recorte sem campos cl
       }
     }
   }
-});
+}));
+
+test("retornos próximos incluem hoje + 7 dias e excluem hoje + 8 dias", async () => comRelogioFixo(async () => {
+  const hojeMais = (dias) => ({
+    id: `retorno-${dias}-dias`, policial_id: "ator-1", categoria: "LTS", estado: "EM_ACOMPANHAMENTO",
+    data_inicio: dataRelativa(-1), data_fim: dataRelativa(dias - 1), retorno_previsto: dataRelativa(dias),
+  });
+  const { res } = await chamada("master", { acao: "lista", indicador: "retornos_proximos_7_dias" }, "administrativo", "ator-1", [], {
+    registrosTeste: [hojeMais(7), hojeMais(8)],
+  });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body.registros.map((item) => item.id), ["retorno-7-dias"]);
+}));
 
 test("recorte de indicador no modo Policial usa somente os registros e perícias próprios", async () => {
   const registrosTeste = [
-    { id: "proprio", policial_id: "ator-1", categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: "2026-12-01", retorno_previsto: "2026-12-20", entrega_fisica_status: "RECEBIDA" },
-    { id: "alheio", policial_id: "policial-2", categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: "2026-12-01", retorno_previsto: "2026-12-20", entrega_fisica_status: "RECEBIDA" },
+    { id: "proprio", policial_id: "ator-1", categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: "2026-12-01", data_fim: "2026-12-19", retorno_previsto: "2026-12-20", entrega_fisica_status: "RECEBIDA" },
+    { id: "alheio", policial_id: "policial-2", categoria: "LTS", estado: "EM_ACOMPANHAMENTO", data_inicio: "2026-12-01", data_fim: "2026-12-19", retorno_previsto: "2026-12-20", entrega_fisica_status: "RECEBIDA" },
   ];
   const periciasTeste = [
     { id: "falta-propria", registro_id: "proprio", estado: "FALTA" },
@@ -266,7 +407,7 @@ test("indicadores administrativos preservam acesso de P1, Oficial e Master e neg
   for (const role of ["p1", "oficial", "master"]) {
     const { res } = await chamada(role, { acao: "indicadores" });
     assert.equal(res.statusCode, 200, role);
-    assert.deepEqual(Object.keys(res.body.indicadores).sort(), ["atestados", "aguardando_entrega", "aguardando_pericia", "lts", "pericias_agendadas", "total"].sort());
+    assert.deepEqual(Object.keys(res.body.indicadores).sort(), ["atestados", "aguardando_entrega", "aguardando_pericia", "declaracoes_comparecimento", "lts", "pericias_agendadas", "total"].sort());
   }
   for (const role of ["p1_escalante_servico_ordinario", "p4"]) {
     const respostaBloqueada = await chamada(role, { acao: "indicadores" });
@@ -281,7 +422,7 @@ test("policial, P1 e Master em modo Policial consultam indicadores somente dos p
     const { res, consultas } = await chamada(role, { acao: "indicadores", policial_id: idsTerceiro }, "policial");
     assert.equal(res.statusCode, 200, role);
     assert.deepEqual(res.body.indicadores, {
-      total: 0, atestados: 0, lts: 0, aguardando_entrega: 0, aguardando_pericia: 0, pericias_agendadas: 0,
+      total: 0, atestados: 0, lts: 0, declaracoes_comparecimento: 0, aguardando_entrega: 0, aguardando_pericia: 0, pericias_agendadas: 0,
     }, role);
     const consultasRegistros = consultas.filter((url) => url.pathname === "/rest/v1/licencas_registros");
     assert.ok(consultasRegistros.length > 0, role);
@@ -338,6 +479,27 @@ test("detalhe inclui identificação pública do responsável por evento autoriz
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.body.eventos[0].ator, { id: atorId, posto_graduacao: "CB", numeral: "30729", nome_guerra: "C NETO", nome_completo: "Cabo Exemplo Neto", matricula: "30729", unidade: "2CIA" });
   assert.ok(consultas.some((url) => url.pathname === "/rest/v1/policiais" && url.searchParams.has("id")));
+});
+
+test("observação de conclusão no histórico fica restrita ao modo Administrativo P1/Master", async () => {
+  const evento = {
+    id: 2, registro_id: "00000000-0000-4000-8000-000000000001", ator_id: "00000000-0000-0000-0000-000000000000",
+    tipo: "ESTADO_ALTERADO", dados: {
+      acao: "CONCLUSAO_ACOMPANHAMENTO", estado_anterior: "EM_ACOMPANHAMENTO", estado_posterior: "CONCLUIDO",
+      observacao_administrativa: "Revisão administrativa.",
+    }, criado_em: "2026-12-08T12:00:00.000Z",
+  };
+  for (const role of ["p1", "master"]) {
+    const { res } = await chamada(role, { acao: "detalhe", id: evento.registro_id }, "administrativo", "ator-1", [evento]);
+    assert.equal(res.statusCode, 200, role);
+    assert.equal(res.body.eventos[0].dados.observacao_administrativa, evento.dados.observacao_administrativa, role);
+  }
+  for (const role of ["policial", "oficial"]) {
+    const { res } = await chamada(role, { acao: "detalhe", id: evento.registro_id }, role === "policial" ? "policial" : "administrativo", "ator-1", [evento]);
+    assert.equal(res.statusCode, 200, role);
+    assert.equal(res.body.eventos[0].dados.acao, evento.dados.acao, role);
+    assert.equal(Object.hasOwn(res.body.eventos[0].dados, "observacao_administrativa"), false, role);
+  }
 });
 
 test("detalhe carrega identidade e matrícula do titular pelo ID exato do registro", async () => {
@@ -406,7 +568,7 @@ test("não permite marcar anexo validado sem a inspeção da assinatura pelo ser
   globalThis.fetch = async (destino, opcoes = {}) => {
     const url = new URL(destino);
     if (url.pathname === "/rest/v1/policiais") return Response.json({ id: "ator-1", auth_version: 0, role: "p1", credencial_provisionada: true, primeiro_acesso: false });
-    if (url.pathname === "/rest/v1/rpc/licencas_operar_v1") chamadasRpc.push(opcoes.body);
+    if (url.pathname === "/rest/v1/rpc/licencas_operar_v2") chamadasRpc.push(opcoes.body);
     return Response.json({});
   };
   try {
@@ -711,6 +873,56 @@ test("negação 42501 da RPC é distinguida da negação prévia da API", async 
   assert.equal(masterRpcNegada.res.statusCode, 403);
   assert.equal(masterRpcNegada.res.body.error, "Operação não autorizada.");
   assert.equal(masterRpcNegada.rpcCalls.length, 1);
+});
+
+test("API aceita declaração com ambos ou um horário e encaminha tipo sem campos de afastamento", async () => {
+  const base = {
+    acao: "criar", origem: "PRESENCIAL_P1", policial_id: "00000000-0000-4000-8000-000000000020",
+    tipo_documental: "DECLARACAO_COMPARECIMENTO", data_comparecimento: "2026-12-08",
+    estabelecimento: "Unidade de Saúde", profissional: "Profissional", registro_profissional: "12345/CE",
+  };
+  for (const horarios of [{ horario_chegada: "08:10", horario_saida: "09:20" }, { horario_chegada: "08:10" }, { horario_saida: "09:20" }]) {
+    const resposta = await mutacao("p1", "administrativo", { ...base, ...horarios });
+    assert.equal(resposta.res.statusCode, 200);
+    assert.equal(resposta.rpcCalls[0].p_acao, "criar");
+    assert.equal(resposta.rpcCalls[0].p_dados.tipo_documental, "DECLARACAO_COMPARECIMENTO");
+    assert.equal(resposta.rpcCalls[0].p_dados.data_comparecimento, "2026-12-08");
+    assert.equal("data_inicio" in resposta.rpcCalls[0].p_dados, false);
+    assert.equal("dias_prescritos" in resposta.rpcCalls[0].p_dados, false);
+  }
+});
+
+test("API rejeita declaração sem horário, com cronologia inválida ou dado clínico no campo administrativo", async () => {
+  const base = {
+    acao: "criar", origem: "PRESENCIAL_P1", policial_id: "00000000-0000-4000-8000-000000000020",
+    tipo_documental: "DECLARACAO_COMPARECIMENTO", data_comparecimento: "2026-12-08",
+  };
+  for (const dados of [{}, { horario_chegada: "10:00", horario_saida: "09:59" }, { horario_chegada: "08:00", observacao_administrativa: "CID-10 Z00" }]) {
+    const resposta = await mutacao("p1", "administrativo", { ...base, ...dados });
+    assert.equal(resposta.res.statusCode, 400);
+    assert.equal(resposta.rpcCalls.length, 0);
+  }
+});
+
+test("exclusão lógica exige confirmação e justificativa e só Master administrativo chega à RPC", async () => {
+  const registro = "00000000-0000-4000-8000-000000000001";
+  const payload = { acao: "excluir", registro_id: registro, justificativa: "Registro duplicado confirmado." };
+  const semConfirmar = await mutacao("master", "administrativo", payload);
+  assert.equal(semConfirmar.res.statusCode, 400);
+  assert.equal(semConfirmar.rpcCalls.length, 0);
+  const masterModoPolicial = await mutacao("master", "policial", { ...payload, confirmacao_explicita: true });
+  assert.equal(masterModoPolicial.res.statusCode, 403);
+  assert.equal(masterModoPolicial.rpcCalls.length, 0);
+  for (const role of ["p1", "oficial", "policial"]) {
+    const negada = await mutacao(role, role === "policial" ? "policial" : "administrativo", { ...payload, confirmacao_explicita: true });
+    assert.equal(negada.res.statusCode, 403, role);
+    assert.equal(negada.rpcCalls.length, 0, role);
+  }
+  const permitida = await mutacao("master", "administrativo", { ...payload, confirmacao_explicita: true });
+  assert.equal(permitida.res.statusCode, 200);
+  assert.equal(permitida.rpcCalls[0].p_acao, "excluir");
+  assert.equal(permitida.rpcCalls[0].p_ator_id, "00000000-0000-4000-8000-000000000010");
+  assert.equal(permitida.rpcCalls[0].p_dados.modo_acesso, "administrativo");
 });
 
 test("diagnóstico local identifica perfil, modo e gates sem chamar RPC nem gravar", async () => {

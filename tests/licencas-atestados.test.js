@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calcularAfastamento, contemMarcadorClinicoExplicito, podeAcessarModuloLicencas, permissaoLicenca, validarAnexoMedico, validarDocumentoMedico } from "../src/utils/licencasAtestados.js";
+import { calcularAfastamento, contemMarcadorClinicoExplicito, podeAcessarModuloLicencas, permissaoLicenca, validarAnexoMedico, validarComparecimento, validarDocumentoMedico } from "../src/utils/licencasAtestados.js";
 
 test("detecta marcadores clínicos explícitos sem presumir análise semântica", () => {
   assert.equal(contemMarcadorClinicoExplicito("CID-10: M54.5"), true);
@@ -27,6 +27,20 @@ test("valida dados mínimos do documento e permite CID somente como campo opcion
   assert.equal(dados.cid, null);
   assert.equal(dados.crm_uf, "12345/CE");
   assert.throws(() => validarDocumentoMedico({ emissao: "2026-11-30", inicio: "2026-12-01", dias: 7, medicoNome: "Dra.", crmUf: "inválido" }), /CRM\/UF/);
+});
+
+test("valida declaração com chegada e saída sem gerar período de afastamento", () => {
+  assert.deepEqual(validarComparecimento({ data: "2026-12-08", chegada: "08:15", saida: "09:20" }), {
+    data_comparecimento: "2026-12-08", horario_chegada: "08:15", horario_saida: "09:20",
+    estabelecimento: null, profissional: null, registro_profissional: null, observacao_administrativa: null,
+  });
+  assert.equal(validarComparecimento({ data: "2026-12-08", chegada: "08:15" }).horario_saida, null);
+  assert.equal(validarComparecimento({ data: "2026-12-08", saida: "09:20" }).horario_chegada, null);
+  assert.throws(() => validarComparecimento({ data: "2026-12-08" }), /horário de chegada/);
+  assert.throws(() => validarComparecimento({ data: "2026-02-30", chegada: "08:15" }), /data.*válida/);
+  assert.throws(() => validarComparecimento({ data: "2026-12-08", chegada: "10:00", saida: "09:59" }), /posterior/);
+  assert.throws(() => validarComparecimento({ data: "2026-12-08", chegada: "10:00", saida: "10:00" }), /posterior/);
+  assert.throws(() => validarComparecimento({ data: "2026-12-08", chegada: "10:00", observacao: "CID-10 Z00" }), /CID/);
 });
 
 test("limita anexos por tamanho e exige extensão, MIME e assinatura coerentes", () => {
@@ -58,6 +72,7 @@ test("permissões respeitam modo, titular e separação entre P1, Oficial e esca
   assert.equal(permissaoLicenca(oficial, "ler_admin"), true);
   assert.equal(permissaoLicenca(oficial, "anexo_download", registro), true);
   assert.equal(permissaoLicenca(master, "ler_admin"), true);
+  assert.equal(permissaoLicenca(master, "excluir", registro), true);
   assert.equal(permissaoLicenca(master, "anexo_download", registro), true);
   for (const operacao of ["criar_presencial", "receber", "periodo", "pericia", "anexar", "validar_anexo_proprio"]) {
     assert.equal(permissaoLicenca(master, operacao, registro), true, `Master administrativo: ${operacao}`);
@@ -71,6 +86,9 @@ test("permissões respeitam modo, titular e separação entre P1, Oficial e esca
   assert.equal(permissaoLicenca(masterModoPolicial, "validar_anexo_proprio", { policial_id: "master-1" }), true);
   assert.equal(permissaoLicenca(masterModoPolicial, "anexar", registro), false);
   assert.equal(permissaoLicenca(masterModoPolicial, "receber", { policial_id: "master-1" }), false);
+  assert.equal(permissaoLicenca(masterModoPolicial, "excluir", registro), false);
+  assert.equal(permissaoLicenca(adminP1, "excluir", registro), false);
+  assert.equal(permissaoLicenca(oficial, "excluir", registro), false);
   assert.equal(permissaoLicenca(masterModoPolicial, "pericia", { policial_id: "master-1" }), false);
   assert.equal(permissaoLicenca(masterModoPolicial, "criar_presencial"), false);
   assert.equal(permissaoLicenca(escalante, "resumo_escala"), true);
