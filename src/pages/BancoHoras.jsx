@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
   Clock3,
   Eye,
   History,
@@ -81,6 +82,7 @@ export default function BancoHoras() {
   const [filtro, setFiltro] = useState("pendente");
   const [filtroTipo, setFiltroTipo] = useState("todos");
   const [filtroHistorico, setFiltroHistorico] = useState("todas");
+  const [solicitacoesExpandidas, setSolicitacoesExpandidas] = useState({});
   const [policialConsultaId, setPolicialConsultaId] = useState("");
   const [buscaPolicialConsulta, setBuscaPolicialConsulta] = useState("");
   const [listaPoliciaisConsultaAberta, setListaPoliciaisConsultaAberta] = useState(false);
@@ -500,74 +502,54 @@ export default function BancoHoras() {
             Nenhuma solicitação encontrada.
           </p>
         ) : (
-          <div className="divide-y divide-slate-100">
+          <div className="space-y-2">
             {lista.map((s) => {
               const p = policiaisPorId.get(s.policial_id);
               const pendente = s.status === "pendente";
+              const expandida = Boolean(solicitacoesExpandidas[s.id]);
               return (
-                <article key={s.id} className="p-4 space-y-3">
-                  <div className="flex flex-col gap-3 border-b border-slate-100 pb-3 md:flex-row md:items-start md:justify-between">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-base font-bold text-slate-900">
-                          {p?.posto_graduacao ? `${p.posto_graduacao} ` : ""}
-                          {p?.nome_guerra ||
-                            p?.nome_completo ||
-                            "Policial não localizado"}
-                        </h3>
-                        {p?.matricula && <span className="text-xs text-slate-500">Matrícula {p.matricula}</span>}
-                        <span
-                          className={`px-2 py-1 rounded-lg text-xs font-bold ${s.status === "pendente" ? "bg-amber-100 text-amber-700" : s.status === "deferida" ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"}`}
-                        >
-                          {s.status === "pendente"
-                            ? "Pendente"
-                            : s.status === "deferida"
-                              ? "Deferida"
-                              : "Indeferida"}
+                <article key={s.id} className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+                  <button
+                    type="button"
+                    aria-expanded={expandida}
+                    aria-controls={expandida ? `detalhes-solicitacao-${s.id}` : undefined}
+                    aria-label={`${expandida ? "Recolher" : "Expandir"} solicitação de ${p?.nome_guerra || p?.nome_completo || "policial sem identificação"}`}
+                    onClick={() => setSolicitacoesExpandidas((atual) => ({ ...atual, [s.id]: !atual[s.id] }))}
+                    className="flex w-full min-w-0 flex-col gap-2 rounded-xl px-2 py-2 text-left transition hover:bg-blue-50/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 sm:flex-row sm:items-center sm:gap-3"
+                  >
+                    <span className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
+                      <ChevronDown aria-hidden="true" className={`mt-0.5 h-5 w-5 shrink-0 text-blue-700 transition-transform sm:mt-0 ${expandida ? "rotate-180" : ""}`} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-base font-bold text-slate-900">
+                          {p?.posto_graduacao ? `${p.posto_graduacao} ` : ""}{p?.nome_guerra || p?.nome_completo || "Policial não localizado"}
                         </span>
-                        <span className={`rounded-lg px-2 py-1 text-xs font-semibold ${s.tipo === "dispensa" ? "bg-violet-100 text-violet-800" : s.tipo === "inclusao_horas" ? "bg-sky-100 text-sky-800" : "bg-teal-100 text-teal-800"}`}>
-                          {s.tipo === "dispensa" ? "Dispensa" : s.tipo === "inclusao_horas" ? "Inclusão de horas" : s.tipo === "folga" ? "Crédito de folga" : "Outro tipo"}
+                        <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <span className={`rounded-lg px-2 py-1 text-xs font-semibold ${s.tipo === "dispensa" ? "bg-violet-100 text-violet-800" : s.tipo === "inclusao_horas" ? "bg-sky-100 text-sky-800" : "bg-teal-100 text-teal-800"}`}>
+                            {s.tipo === "dispensa" ? "Dispensa" : s.tipo === "inclusao_horas" ? "Inclusão de horas" : s.tipo === "folga" ? "Crédito de folga" : "Outro tipo"}
+                          </span>
+                          <span className={`rounded-lg px-2 py-1 text-xs font-bold ${s.status === "pendente" ? "bg-amber-100 text-amber-700" : s.status === "deferida" ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"}`}>
+                            {s.status === "pendente" ? "Pendente" : s.status === "deferida" ? "Deferida" : "Indeferida"}
+                          </span>
                         </span>
-                      </div>
-                      <p className="text-sm text-slate-600 mt-1">
-                        {s.tipo === "dispensa" ? "Serviço dispensado" : s.tipo === "folga" ? "Direito a folga de serviço" : "Horas solicitadas"}{" "}•{" "}
-                        {s.tipo === "folga"
-                          ? `${s.quantidade_folgas || 1} folga(s)`
-                          : horasBR(s.horas_solicitadas)}
-                        {s.tipo === "folga" ? (
-                          <> • Fato gerador: {dataBR(s.data_fato_beneficio)}</>
-                        ) : (
-                          <>
-                            {" "}
-                            • Data: {dataBR(s.data_servico)} • Turno{" "}
-                            {s.turno === "OUTRO"
-                              ? s.turno_descricao || "Outros"
-                              : s.turno || "—"}
-                            {s.tipo === "dispensa" && s.origem_dispensa ? (
-                              <>
-                                {" "}
-                                • Compensação:{" "}
-                                {s.origem_dispensa === "folga"
-                                  ? "Folga disponível"
-                                  : "Banco de Horas"}
-                              </>
-                            ) : null}
-                          </>
-                        )}
-                      </p>
-                      {s.numero_ocorrencia && (
-                        <p className="text-xs text-slate-500 mt-1">
-                          Referência da ocorrência: {s.numero_ocorrencia}
-                        </p>
-                      )}
-                    </div>
-                    <span className="shrink-0 text-xs text-slate-500">
-                      Solicitada em{" "}
-                      {s.created_at
-                        ? new Date(s.created_at).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" })
-                        : "Sem registro"}
+                      </span>
                     </span>
-                  </div>
+                    <span className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 pl-8 text-sm sm:justify-end sm:pl-0">
+                      <span className="font-bold text-slate-800">{s.tipo === "folga" ? `${s.quantidade_folgas || 1} folga(s)` : horasBR(s.horas_solicitadas)}</span>
+                      <span className="text-xs text-slate-500">Solicitada em {s.created_at ? new Date(s.created_at).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" }) : "Sem registro"}</span>
+                    </span>
+                  </button>
+                  {expandida && (
+                  <div id={`detalhes-solicitacao-${s.id}`} className="mt-3 space-y-3 border-t border-slate-100 px-2 pt-3">
+                    <div className="flex flex-col gap-2 border-b border-slate-100 pb-3 text-sm text-slate-600 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-4">
+                      {p?.matricula && <span>Matrícula {p.matricula}</span>}
+                      {s.tipo === "folga" ? (
+                        <span>Fato gerador: {dataBR(s.data_fato_beneficio)}</span>
+                      ) : (
+                        <span>Data do serviço: {dataBR(s.data_servico)} · Turno {s.turno === "OUTRO" ? s.turno_descricao || "Outros" : s.turno || "—"}</span>
+                      )}
+                      {s.tipo === "dispensa" && s.origem_dispensa && <span>Compensação: {s.origem_dispensa === "folga" ? "Folga disponível" : "Banco de Horas"}</span>}
+                      {s.numero_ocorrencia && <span>Referência da ocorrência: {s.numero_ocorrencia}</span>}
+                    </div>
                   <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-3">
                     <p className="text-xs font-bold uppercase text-slate-500 mb-1">
                       Justificativa
@@ -628,6 +610,8 @@ export default function BancoHoras() {
                         </button>
                       </div>
                     </div>
+                  )}
+                  </div>
                   )}
                 </article>
               );

@@ -66,6 +66,21 @@ test("área administrativa oferece as três abas solicitadas e não expõe Audit
   assert.doesNotMatch(source, /dark:/);
 });
 
+test("solicitações iniciam recolhidas individualmente e preservam o parecer ao recolher", async () => {
+  const source = await readFile(paginaUrl, "utf8");
+  assert.match(source, /const \[solicitacoesExpandidas, setSolicitacoesExpandidas\] = useState\(\{\}\)/);
+  assert.match(source, /const expandida = Boolean\(solicitacoesExpandidas\[s\.id\]\)/);
+  assert.match(source, /aria-expanded=\{expandida\}/);
+  assert.match(source, /\[s\.id\]: !atual\[s\.id\]/);
+  assert.match(source, /\{expandida && \(/);
+  assert.match(source, /value=\{pareceres\[s\.id\] \|\| ""\}/);
+  assert.match(source, /setPareceres\(\(prev\) => \(/);
+  assert.match(source, /\.\.\.prev,/);
+  for (const marker of ["posto_graduacao", "nome_guerra", "quantidade_folgas", "horas_solicitadas", "Solicitada em", "Justificativa", "Comprovante", "Ver Banco de Horas", "Histórico administrativo", "Indeferir", "Deferir"]) {
+    assert.ok(source.includes(marker), `informação ou ação ausente: ${marker}`);
+  }
+});
+
 test("auditoria mantém filtros funcionais e apresentação humanizada das operações", async () => {
   const source = await readFile(auditoriaUrl, "utf8");
   for (const label of ["Inclusão", "Alteração", "Exclusão", "Filtrar", "Limpar", "Diferenças registradas"]) {
