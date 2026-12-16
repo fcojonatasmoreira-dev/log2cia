@@ -971,7 +971,7 @@ export default function Permutas({ user }) {
           type="button"
           aria-expanded={cartaoExpandido}
           aria-controls={cartaoExpandido ? `detalhes-permuta-${item.id}` : undefined}
-          aria-label={`${cartaoExpandido ? "Recolher" : "Expandir"} permuta entre ${item.solicitante?.nome_guerra || "solicitante sem nome de guerra registrado"} e ${item.destinatario?.nome_guerra || "outro policial sem nome de guerra registrado"}`}
+          aria-label={`${cartaoExpandido ? "Recolher" : "Expandir"} permuta entre ${item.solicitante?.nome_guerra || "solicitante sem nome de guerra registrado"} e ${item.destinatario?.nome_guerra || "substituto sem nome de guerra registrado"}`}
           onClick={() => alternarCartaoPermuta(item.id)}
           className="flex w-full min-w-0 items-start gap-3 rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:bg-blue-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 sm:items-center sm:p-3.5"
         >
@@ -979,7 +979,7 @@ export default function Permutas({ user }) {
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-bold text-slate-900">
               <span>Solicitante: {item.solicitante?.nome_guerra || "Nome de guerra não registrado"}</span>
-              <span>Outro policial: {item.destinatario?.nome_guerra || "Nome de guerra não registrado"}</span>
+              <span>Substituto: {item.destinatario?.nome_guerra || "Nome de guerra não registrado"}</span>
             </div>
             <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">
               {servicosResumo.length ? servicosResumo.map((manifestacao) => <span key={manifestacao.id} className="font-medium">
