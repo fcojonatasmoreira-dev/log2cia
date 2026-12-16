@@ -136,6 +136,22 @@ test("linhas operacionais começam fechadas e expandem/recolhem por solicitaçã
   assert.equal(recolhida["permuta-2"], true);
 });
 
+test("cards de Permutas iniciam recolhidos por ID e resumem participantes, serviços e situação", () => {
+  assert.match(fontePermutas, /const \[cartoesPermutaAbertos, setCartoesPermutaAbertos\] = useState\(\{\}\)/);
+  assert.match(fontePermutas, /const cartaoExpandido = Boolean\(cartoesPermutaAbertos\[item\.id\]/);
+  assert.match(fontePermutas, /aria-expanded=\{cartaoExpandido\}/);
+  assert.match(fontePermutas, /onClick=\{\(\) => alternarCartaoPermuta\(item\.id\)\}/);
+  assert.match(fontePermutas, /item\.solicitante\?\.nome_guerra/);
+  assert.match(fontePermutas, /item\.destinatario\?\.nome_guerra/);
+  assert.match(fontePermutas, /\{dataBrasileira\(manifestacao\.data_servico\)\} · Turno/);
+  assert.match(fontePermutas, /\{estado\.label\}/);
+  assert.match(fontePermutas, /\{cartaoExpandido && <div id=\{`detalhes-permuta-\$\{item\.id\}`\}/);
+  assert.match(fontePermutas, /value=\{edicao\.motivo\}/);
+  for (const marker of ["LinhaTempoPermuta", "motivo", "Confirmar minha participação", "abrirDecisao(item", "abrirCancelamento(item"]) {
+    assert.ok(fontePermutas.includes(marker), `detalhe ou ação existente ausente: ${marker}`);
+  }
+});
+
 test("somente Oficial e Master podem decidir, e apenas enquanto aguardando análise", () => {
   for (const usuario of [{ role: "oficial" }, { role: "master" }, { role: "policial", is_master: true }]) {
     assert.equal(podeDecidirPermuta(usuario, "AGUARDANDO_ANALISE"), true);

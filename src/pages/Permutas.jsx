@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
-import { AlertCircle, ArrowRightLeft, CalendarDays, Check, ChevronLeft, ChevronRight, Clock3, History, MessageSquareText, Plus, RefreshCw, Search, Send, UserRound, X, XCircle } from "lucide-react";
+import { AlertCircle, ArrowRightLeft, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, History, MessageSquareText, Plus, RefreshCw, Search, Send, UserRound, X, XCircle } from "lucide-react";
 import { atualizarServicoEscala, cancelarPermuta, confirmarPermuta, criarPermuta, decidirPermuta, editarPermuta, listarCalendariosMini, listarControleEscala, listarPermutas } from "../services/permutasService";
 import { listarDispensasDeferidasCalendario } from "../services/bancoHorasService";
 import { getPoliciaisPermutas, getPoliciaisPermutasCalendario } from "../services/policiaisService";
@@ -328,7 +328,7 @@ export default function Permutas({ user }) {
   const [filtroTipoLista, setFiltroTipoLista] = useState("");
   const [filtroDataInicioLista, setFiltroDataInicioLista] = useState("");
   const [filtroDataFimLista, setFiltroDataFimLista] = useState("");
-  const [linhasOperacionaisAbertas, setLinhasOperacionaisAbertas] = useState({});
+  const [cartoesPermutaAbertos, setCartoesPermutaAbertos] = useState({});
   const [acaoAdministrativa, setAcaoAdministrativa] = useState(null);
   const [justificativaAdministrativa, setJustificativaAdministrativa] = useState("");
   const [mensagensDecisao, setMensagensDecisao] = useState({ mensagem_escalante: "", mensagem_policial_1: "", mensagem_policial_2: "" });
@@ -670,8 +670,8 @@ export default function Permutas({ user }) {
     setMiniCalendariosAbertos((abertos) => ({ ...abertos, [chave]: !abertos[chave] }));
   }
 
-  function alternarLinhaOperacional(permutaId) {
-    setLinhasOperacionaisAbertas((abertas) => alternarEstadoLinhaPermuta(abertas, permutaId));
+  function alternarCartaoPermuta(permutaId) {
+    setCartoesPermutaAbertos((abertos) => alternarEstadoLinhaPermuta(abertos, permutaId));
   }
 
   async function enviarNovaPermuta(evento) {
@@ -941,7 +941,7 @@ export default function Permutas({ user }) {
       ...participantes.map((participante) => [participante.id, identificacaoPolicial(participante.policial) || "Identificação indisponível"]),
       ...policiais.map((policial) => [policial.id, identificacaoPolicial(policial) || "Identificação indisponível"]),
     ]);
-    const linhaOperacionalAberta = Boolean(linhasOperacionaisAbertas[item.id] || permutaDestinoId === item.id);
+    const cartaoExpandido = Boolean(cartoesPermutaAbertos[item.id] || permutaDestinoId === item.id);
     const servicosResumo = [...(item.manifestacoes || [])].sort((a, b) => String(a.data_servico).localeCompare(String(b.data_servico))
       || String(a.horario_inicio).localeCompare(String(b.horario_inicio)));
     const comentarios = [
@@ -967,25 +967,29 @@ export default function Permutas({ user }) {
 
     return (
       <article key={`${direcao}-${item.id}`} className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        {listagemOperacionalP1 && <button
+        <button
           type="button"
-          aria-expanded={linhaOperacionalAberta}
-          aria-label={`${linhaOperacionalAberta ? "Recolher" : "Expandir"} detalhes da permuta`}
-          onClick={() => alternarLinhaOperacional(item.id)}
-          className="grid w-full gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left hover:bg-slate-100 sm:p-3.5 md:grid-cols-[minmax(0,1.7fr)_minmax(0,1fr)_auto_auto] md:items-center"
+          aria-expanded={cartaoExpandido}
+          aria-controls={cartaoExpandido ? `detalhes-permuta-${item.id}` : undefined}
+          aria-label={`${cartaoExpandido ? "Recolher" : "Expandir"} permuta entre ${item.solicitante?.nome_guerra || "solicitante sem nome de guerra registrado"} e ${item.destinatario?.nome_guerra || "outro policial sem nome de guerra registrado"}`}
+          onClick={() => alternarCartaoPermuta(item.id)}
+          className="flex w-full min-w-0 items-start gap-3 rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:bg-blue-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 sm:items-center sm:p-3.5"
         >
-          <div className="min-w-0 space-y-1">
-            {servicosResumo.length ? servicosResumo.map((manifestacao) => <div key={manifestacao.id} className="flex flex-wrap items-baseline gap-x-2 text-xs text-slate-700">
-              <strong>{dataBrasileira(manifestacao.data_servico)} · Turno {manifestacao.turno}</strong>
-              <span>{horarioBrasileiro(manifestacao.horario_inicio)}–{horarioBrasileiro(manifestacao.horario_fim)}{manifestacao.horario_fim <= manifestacao.horario_inicio ? " (+1 dia)" : ""}</span>
-              <span>Titular: {nomesPorId.get(manifestacao.policial_id) || "não localizado"} → Substituto: {nomesPorId.get(manifestacao.substituto_id) || "não localizado"}</span>
-            </div>) : <span className="text-xs text-slate-500">Serviço não disponível</span>}
+          <ChevronDown aria-hidden="true" className={`mt-0.5 h-5 w-5 shrink-0 text-blue-700 transition-transform sm:mt-0 ${cartaoExpandido ? "rotate-180" : ""}`} />
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm font-bold text-slate-900">
+              <span>Solicitante: {item.solicitante?.nome_guerra || "Nome de guerra não registrado"}</span>
+              <span>Outro policial: {item.destinatario?.nome_guerra || "Nome de guerra não registrado"}</span>
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">
+              {servicosResumo.length ? servicosResumo.map((manifestacao) => <span key={manifestacao.id} className="font-medium">
+                {dataBrasileira(manifestacao.data_servico)} · Turno {manifestacao.turno || "—"}
+              </span>) : <span>Datas e turnos não informados</span>}
+            </div>
           </div>
-          <span className="text-xs font-semibold text-slate-700">{item.tipo === "TROCA_RECIPROCA" ? "Troca recíproca" : "Substituição simples"}</span>
-          <span className={`inline-flex w-fit rounded-full border px-2.5 py-1 text-[11px] font-bold ${estado.style}`}>{estado.label}</span>
-          <span className="text-xs font-semibold text-blue-700">{linhaOperacionalAberta ? "Recolher detalhes" : "Expandir detalhes"}</span>
-        </button>}
-        {(!listagemOperacionalP1 || linhaOperacionalAberta) && <>
+          <span className={`inline-flex shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-bold ${estado.style}`}>{estado.label}</span>
+        </button>
+        {cartaoExpandido && <div id={`detalhes-permuta-${item.id}`} className="space-y-4 pt-1">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1124,7 +1128,7 @@ export default function Permutas({ user }) {
             <button type="button" onClick={() => abrirCancelamento(item)} className="inline-flex items-center justify-center gap-2 rounded-lg border border-rose-300 px-3.5 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50"><X className="h-4 w-4" /> Cancelar permuta deferida</button>
           </div>
         )}
-        </>}
+        </div>}
       </article>
     );
   }
