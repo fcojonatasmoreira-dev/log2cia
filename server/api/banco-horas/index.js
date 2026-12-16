@@ -27,6 +27,41 @@ function dataValida(valor) {
   return data.getUTCFullYear() === ano && data.getUTCMonth() === mes - 1 && data.getUTCDate() === dia;
 }
 
+function rpcLinha(data) {
+  return Array.isArray(data) ? data[0] || null : data || null;
+}
+
+async function listarAuditoriaMovimentacoes(db, req, res, usuario) {
+  if (normalizarRole(usuario) !== "master") {
+    return respostaErro(res, 403, "Somente Master pode consultar a auditoria do Banco de Horas.");
+  }
+  const pagina = Number(req.query?.pagina || 1);
+  const limite = Number(req.query?.limite || 50);
+  const policialId = texto(req.query?.policial_id);
+  const operacao = texto(req.query?.operacao).toUpperCase();
+  const inicio = texto(req.query?.de);
+  const fim = texto(req.query?.ate);
+  if (!Number.isInteger(pagina) || pagina < 1 || !Number.isInteger(limite) || limite < 1 || limite > 100
+    || (policialId && !UUID_VALIDO.test(policialId))
+    || (operacao && !["INSERT", "UPDATE", "DELETE"].includes(operacao))
+    || (inicio && !dataValida(inicio)) || (fim && !dataValida(fim))
+    || (inicio && fim && inicio > fim)) {
+    return respostaErro(res, 400, "Filtros de auditoria inválidos.");
+  }
+  const offset = (pagina - 1) * limite;
+  let consulta = db.from("banco_horas_movimentacoes_auditoria")
+    .select("id,movimentacao_id,policial_id,operacao,ocorrido_em,ator_id,ator_tipo,ator_perfil,origem,justificativa,valores_anteriores,valores_posteriores", { count: "exact" })
+    .order("ocorrido_em", { ascending: false }).order("id", { ascending: false })
+    .range(offset, offset + limite - 1);
+  if (policialId) consulta = consulta.eq("policial_id", policialId);
+  if (operacao) consulta = consulta.eq("operacao", operacao);
+  if (inicio) consulta = consulta.gte("ocorrido_em", `${inicio}T00:00:00-03:00`);
+  if (fim) consulta = consulta.lt("ocorrido_em", new Date(Date.parse(`${fim}T00:00:00-03:00`) + 86400000).toISOString());
+  const { data, error, count } = await consulta;
+  if (error) throw error;
+  return res.status(200).json({ eventos: data || [], total: count || 0, pagina, limite });
+}
+
 async function listarDispensasCalendario(db, usuario, res, query) {
   const permissoes = permissoesPermuta(usuario);
   if (!permissoes.consultar_proprias) {
@@ -80,6 +115,9 @@ export default async function handler(req, res) {
     const gestor = PERFIS_GESTAO.includes(normalizarRole(usuario));
 
     if (req.method === "GET") {
+      if (texto(req.query?.acao) === "auditoria_movimentacoes") {
+        return await listarAuditoriaMovimentacoes(db, req, res, usuario);
+      }
       if (texto(req.query?.uso) === "permutas-calendario") {
         return await listarDispensasCalendario(db, usuario, res, req.query || {});
       }
@@ -154,6 +192,7 @@ export default async function handler(req, res) {
           excluir_movimentacao: ["master", "p1", "oficial"].includes(
             normalizarRole(usuario),
           ),
+          consultar_auditoria: normalizarRole(usuario) === "master",
         },
       });
     }
@@ -177,12 +216,14 @@ export default async function handler(req, res) {
         return respostaErro(res, 400, "Informe a movimentação a ser excluída.");
       }
 
-      const { data, error } = await db
-        .from("banco_horas_movimentacoes")
-        .delete()
-        .eq("id", movimentacaoId)
-        .select("id")
-        .maybeSingle();
+      const justificativa = texto(body?.justificativa);
+      if (justificativa.length > 2000) return respostaErro(res, 400, "A justificativa deve ter até 2.000 caracteres.");
+      const { data, error } = await db.rpc("excluir_movimentacao_banco_horas_audit_v1", {
+        p_actor_id: usuario.id,
+        p_actor_role: normalizarRole(usuario),
+        p_movimentacao_id: movimentacaoId,
+        p_justificativa: justificativa || null,
+      });
 
       if (error) throw error;
 
@@ -192,7 +233,7 @@ export default async function handler(req, res) {
 
       return res.status(200).json({
         sucesso: true,
-        movimentacao_id: data.id,
+        movimentacao_id: typeof data === "string" ? data : data.id,
       });
     }
 
@@ -239,25 +280,19 @@ export default async function handler(req, res) {
           );
         }
 
-        const { data, error } = await db
-          .from("banco_horas_movimentacoes")
-          .insert({
-            policial_id: policialId,
-            tipo,
-            horas,
-            quantidade_folgas: 0,
-            descricao,
-            data_referencia: texto(body.data_referencia) || null,
-            turno,
-            turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
-            registrado_por: usuario.id,
-          })
-          .select("*")
-          .single();
+        const { data, error } = await db.rpc("registrar_movimentacao_banco_horas_audit_v1", {
+          p_actor_id: usuario.id,
+          p_actor_role: normalizarRole(usuario),
+          p_payload: {
+            policial_id: policialId, tipo, horas, quantidade_folgas: 0,
+            descricao, data_referencia: texto(body.data_referencia) || null,
+            turno, turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
+          },
+        });
 
         if (error) throw error;
 
-        return res.status(201).json({ movimentacao: data });
+        return res.status(201).json({ movimentacao: rpcLinha(data) });
       }
 
       if (body.acao === "conceder_folga") {
@@ -287,24 +322,16 @@ export default async function handler(req, res) {
           );
         }
 
-        const { data, error } = await db
-          .from("banco_horas_movimentacoes")
-          .insert({
-            policial_id: policialId,
-            tipo: "concessao_folga",
-            horas: 0,
-            quantidade_folgas: quantidade,
-            descricao,
-            data_referencia: texto(body.data_referencia) || null,
-            turno: null,
-            registrado_por: usuario.id,
-          })
-          .select("*")
-          .single();
+        const { data, error } = await db.rpc("conceder_folga_banco_horas_audit_v1", {
+          p_actor_id: usuario.id,
+          p_actor_role: normalizarRole(usuario),
+          p_payload: { policial_id: policialId, quantidade_folgas: quantidade,
+            descricao, data_referencia: texto(body.data_referencia) || null },
+        });
 
         if (error) throw error;
 
-        return res.status(201).json({ movimentacao: data });
+        return res.status(201).json({ movimentacao: rpcLinha(data) });
       }
 
       if (body.acao === "utilizar_folga") {
@@ -347,18 +374,13 @@ export default async function handler(req, res) {
           );
         }
 
-        const { data, error } = await db.rpc(
-          "registrar_utilizacao_folga_banco_horas_v2",
-          {
-            p_policial_id: policialId,
-            p_data_referencia: dataReferencia,
-            p_horas_servico: horasServico,
-            p_turno: turno,
-            p_turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
-            p_descricao: descricao,
-            p_registrado_por: usuario.id,
-          },
-        );
+        const { data, error } = await db.rpc("utilizar_folga_banco_horas_audit_v1", {
+          p_actor_id: usuario.id, p_actor_role: normalizarRole(usuario),
+          p_policial_id: policialId, p_data_referencia: dataReferencia,
+          p_horas_servico: horasServico, p_turno: turno,
+          p_turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
+          p_descricao: descricao,
+        });
 
         if (error) {
           if (error.message?.includes("FOLGA_INDISPONIVEL")) {
@@ -376,7 +398,7 @@ export default async function handler(req, res) {
           throw error;
         }
 
-        return res.status(201).json({ movimentacao: data });
+        return res.status(201).json({ movimentacao: rpcLinha(data) });
       }
 
       if (usuario.modo_acesso !== "policial") {
@@ -554,34 +576,30 @@ export default async function handler(req, res) {
           );
         }
 
-        const { data, error } = await db
-          .from("banco_horas_movimentacoes")
-          .update({
-            tipo,
-            horas,
-            quantidade_folgas: eConcessaoFolga ? quantidadeFolgas : 0,
-            descricao,
-            data_referencia: dataReferencia,
+        const justificativa = texto(body.justificativa);
+        if (justificativa.length > 2000) return respostaErro(res, 400, "A justificativa deve ter até 2.000 caracteres.");
+        const { data, error } = await db.rpc("editar_movimentacao_banco_horas_audit_v1", {
+          p_actor_id: usuario.id, p_actor_role: normalizarRole(usuario),
+          p_movimentacao_id: movimentacaoId,
+          p_payload: {
+            tipo, horas, quantidade_folgas: eConcessaoFolga ? quantidadeFolgas : 0,
+            descricao, data_referencia: dataReferencia,
             turno: eConcessaoFolga ? null : turno,
-            turno_descricao: eConcessaoFolga
-              ? null
-              : turno === "OUTRO"
-                ? turnoDescricao
-                : null,
-          })
-          .eq("id", movimentacaoId)
-          .select("*")
-          .maybeSingle();
+            turno_descricao: eConcessaoFolga ? null : turno === "OUTRO" ? turnoDescricao : null,
+          },
+          p_justificativa: justificativa || null,
+        });
 
         if (error) throw error;
 
-        if (!data) {
+        const movimentacaoAtualizada = rpcLinha(data);
+        if (!movimentacaoAtualizada) {
           return respostaErro(res, 404, "Movimentação não encontrada.");
         }
 
         return res.status(200).json({
           sucesso: true,
-          movimentacao: data,
+          movimentacao: movimentacaoAtualizada,
         });
       }
 

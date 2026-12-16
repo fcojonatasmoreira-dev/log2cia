@@ -13,6 +13,7 @@ import {
 import { useNavigate } from "react-router-dom";
 import { getPoliciaisBancoHoras } from "../services/policiaisService";
 import { Skeleton, SkeletonCard, SkeletonTable } from "../components/ui/Skeleton";
+import HistoricoAuditoria from "../components/banco-horas/HistoricoAuditoria";
 
 const dataBR = (valor) => {
   if (!valor) return "—";
@@ -54,6 +55,7 @@ export default function BancoHoras() {
   const [policialSelecionado, setPolicialSelecionado] = useState("");
   const [podeExcluirMovimentacao, setPodeExcluirMovimentacao] = useState(false);
   const [podeEditarMovimentacao, setPodeEditarMovimentacao] = useState(false);
+  const [podeConsultarAuditoria, setPodeConsultarAuditoria] = useState(false);
   const [excluindoMovimentacao, setExcluindoMovimentacao] = useState("");
   const [editandoMovimentacao, setEditandoMovimentacao] = useState(null);
   const [salvandoEdicao, setSalvandoEdicao] = useState(false);
@@ -76,6 +78,7 @@ export default function BancoHoras() {
       setPoliciais(policiaisLista || []);
       setPodeEditarMovimentacao(Boolean(bh.permissoes?.editar_movimentacao));
       setPodeExcluirMovimentacao(Boolean(bh.permissoes?.excluir_movimentacao));
+      setPodeConsultarAuditoria(Boolean(bh.permissoes?.consultar_auditoria));
       setDadosCarregados(true);
     } catch (e) {
       setErro(e.message);
@@ -153,6 +156,8 @@ export default function BancoHoras() {
     )
       return;
 
+    const justificativa = window.prompt("Justificativa opcional para a exclusão:") || "";
+
     setExcluindoMovimentacao(movimentacao.id);
     setErro("");
     setSucesso("");
@@ -161,7 +166,7 @@ export default function BancoHoras() {
         method: "DELETE",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ movimentacao_id: movimentacao.id }),
+        body: JSON.stringify({ movimentacao_id: movimentacao.id, justificativa }),
       });
       const json = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -194,6 +199,7 @@ export default function BancoHoras() {
       data_referencia: movimentacao.data_referencia || "",
       turno: movimentacao.turno || "",
       turno_descricao: movimentacao.turno_descricao || "",
+      justificativa_auditoria: "",
     });
   };
 
@@ -221,6 +227,7 @@ export default function BancoHoras() {
           data_referencia: editandoMovimentacao.data_referencia || null,
           turno: editandoMovimentacao.turno || null,
           turno_descricao: editandoMovimentacao.turno_descricao || "",
+          justificativa: editandoMovimentacao.justificativa_auditoria || null,
         }),
       });
 
@@ -327,6 +334,7 @@ export default function BancoHoras() {
           {sucesso}
         </div>
       )}
+      {podeConsultarAuditoria && <HistoricoAuditoria policiais={policiais} />}
       <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -825,6 +833,22 @@ export default function BancoHoras() {
                       descricao: e.target.value,
                     }))
                   }
+                  className="w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold text-slate-600">
+                  Justificativa da edição (opcional)
+                </span>
+                <textarea
+                  rows={2}
+                  maxLength={2000}
+                  value={editandoMovimentacao.justificativa_auditoria || ""}
+                  onChange={(e) => setEditandoMovimentacao((atual) => ({
+                    ...atual,
+                    justificativa_auditoria: e.target.value,
+                  }))}
                   className="w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
                 />
               </label>
