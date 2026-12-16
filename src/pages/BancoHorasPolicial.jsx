@@ -10,6 +10,7 @@ import {
   valorHorasFormularioBancoHoras,
 } from "../utils/bancoHorasSolicitacao";
 import { solicitarRevalidacaoSessao } from "../services/sessionService";
+import AnexoSolicitacao from "../components/banco-horas/AnexoSolicitacao.jsx";
 
 const dataBR = (valor) => {
   if (!valor) return "—";
@@ -506,6 +507,14 @@ export default function BancoHorasPolicial({ user }) {
                       {s.parecer}
                     </p>
                   </div>
+                )}
+                {s.tipo === "inclusao_horas" && (
+                  <AnexoSolicitacao
+                    anexo={s.anexo_comprobatorio}
+                    solicitacaoId={s.id}
+                    permitirEnvio={s.status === "pendente"}
+                    aoAtualizar={carregar}
+                  />
                 )}
               </article>
             ))}

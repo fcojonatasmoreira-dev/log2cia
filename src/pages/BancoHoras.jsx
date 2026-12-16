@@ -3,6 +3,8 @@ import {
   AlertCircle,
   CheckCircle2,
   Clock3,
+  Eye,
+  History,
   Pencil,
   PlusCircle,
   RefreshCw,
@@ -13,6 +15,9 @@ import {
 import { useNavigate } from "react-router-dom";
 import { getPoliciaisBancoHoras } from "../services/policiaisService";
 import { Skeleton, SkeletonCard, SkeletonTable } from "../components/ui/Skeleton";
+import HistoricoAuditoria from "../components/banco-horas/HistoricoAuditoria";
+import BancoHorasSolicitanteModal from "../components/banco-horas/BancoHorasSolicitanteModal.jsx";
+import HistoricoAdministrativoSolicitacao from "../components/banco-horas/HistoricoAdministrativoSolicitacao.jsx";
 
 const dataBR = (valor) => {
   if (!valor) return "—";
@@ -44,6 +49,7 @@ export default function BancoHoras() {
   const [policiais, setPoliciais] = useState([]);
   const [movimentacoes, setMovimentacoes] = useState([]);
   const [filtro, setFiltro] = useState("pendente");
+  const [filtroTipo, setFiltroTipo] = useState("todos");
   const [carregando, setCarregando] = useState(true);
   const [dadosCarregados, setDadosCarregados] = useState(false);
   const [analisando, setAnalisando] = useState("");
@@ -54,9 +60,12 @@ export default function BancoHoras() {
   const [policialSelecionado, setPolicialSelecionado] = useState("");
   const [podeExcluirMovimentacao, setPodeExcluirMovimentacao] = useState(false);
   const [podeEditarMovimentacao, setPodeEditarMovimentacao] = useState(false);
+  const [podeConsultarAuditoria, setPodeConsultarAuditoria] = useState(false);
   const [excluindoMovimentacao, setExcluindoMovimentacao] = useState("");
   const [editandoMovimentacao, setEditandoMovimentacao] = useState(null);
   const [salvandoEdicao, setSalvandoEdicao] = useState(false);
+  const [solicitacaoSaldo, setSolicitacaoSaldo] = useState(null);
+  const [historicoAdministrativoAberto, setHistoricoAdministrativoAberto] = useState("");
 
   const carregar = useCallback(async () => {
     setCarregando(true);
@@ -76,6 +85,7 @@ export default function BancoHoras() {
       setPoliciais(policiaisLista || []);
       setPodeEditarMovimentacao(Boolean(bh.permissoes?.editar_movimentacao));
       setPodeExcluirMovimentacao(Boolean(bh.permissoes?.excluir_movimentacao));
+      setPodeConsultarAuditoria(Boolean(bh.permissoes?.consultar_auditoria));
       setDadosCarregados(true);
     } catch (e) {
       setErro(e.message);
@@ -92,8 +102,9 @@ export default function BancoHoras() {
     [policiais],
   );
   const lista = useMemo(
-    () => solicitacoes.filter((s) => filtro === "todas" || s.status === filtro),
-    [solicitacoes, filtro],
+    () => solicitacoes.filter((s) => (filtro === "todas" || s.status === filtro)
+      && (filtroTipo === "todos" || s.tipo === filtroTipo)),
+    [solicitacoes, filtro, filtroTipo],
   );
   const consultaPoliciais = useMemo(() => {
     const termo = buscaPolicial.trim().toLocaleLowerCase("pt-BR");
@@ -153,6 +164,8 @@ export default function BancoHoras() {
     )
       return;
 
+    const justificativa = window.prompt("Justificativa opcional para a exclusão:") || "";
+
     setExcluindoMovimentacao(movimentacao.id);
     setErro("");
     setSucesso("");
@@ -161,7 +174,7 @@ export default function BancoHoras() {
         method: "DELETE",
         credentials: "include",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ movimentacao_id: movimentacao.id }),
+        body: JSON.stringify({ movimentacao_id: movimentacao.id, justificativa }),
       });
       const json = await response.json().catch(() => ({}));
       if (!response.ok) {
@@ -194,6 +207,7 @@ export default function BancoHoras() {
       data_referencia: movimentacao.data_referencia || "",
       turno: movimentacao.turno || "",
       turno_descricao: movimentacao.turno_descricao || "",
+      justificativa_auditoria: "",
     });
   };
 
@@ -221,6 +235,7 @@ export default function BancoHoras() {
           data_referencia: editandoMovimentacao.data_referencia || null,
           turno: editandoMovimentacao.turno || null,
           turno_descricao: editandoMovimentacao.turno_descricao || "",
+          justificativa: editandoMovimentacao.justificativa_auditoria || null,
         }),
       });
 
@@ -327,6 +342,7 @@ export default function BancoHoras() {
           {sucesso}
         </div>
       )}
+      {podeConsultarAuditoria && <HistoricoAuditoria policiais={policiais} />}
       <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center gap-2">
@@ -336,16 +352,32 @@ export default function BancoHoras() {
               {carregando && !dadosCarregados ? <Skeleton className="h-3 w-5" /> : erro && !dadosCarregados ? "—" : lista.length}
             </span>
           </div>
-          <select
-            value={filtro}
-            onChange={(e) => setFiltro(e.target.value)}
-            className="rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white"
-          >
-            <option value="pendente">Pendentes</option>
-            <option value="deferida">Deferidas</option>
-            <option value="indeferida">Indeferidas</option>
-            <option value="todas">Todas</option>
-          </select>
+          <div className="flex flex-wrap gap-2">
+            <label className="sr-only" htmlFor="filtro-situacao-solicitacao">Situação</label>
+            <select
+              id="filtro-situacao-solicitacao"
+              value={filtro}
+              onChange={(e) => setFiltro(e.target.value)}
+              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="pendente">Pendentes</option>
+              <option value="deferida">Deferidas</option>
+              <option value="indeferida">Indeferidas</option>
+              <option value="todas">Todas as situações</option>
+            </select>
+            <label className="sr-only" htmlFor="filtro-tipo-solicitacao">Tipo de solicitação</label>
+            <select
+              id="filtro-tipo-solicitacao"
+              value={filtroTipo}
+              onChange={(e) => setFiltroTipo(e.target.value)}
+              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+            >
+              <option value="todos">Todos os tipos</option>
+              <option value="dispensa">Dispensa de serviço</option>
+              <option value="inclusao_horas">Inclusão de horas</option>
+              <option value="folga">Crédito de folga</option>
+            </select>
+          </div>
         </div>
         {carregando && !dadosCarregados ? (
           <div className="space-y-3 p-4" aria-busy="true" aria-label="Carregando solicitações do Banco de Horas">
@@ -385,14 +417,12 @@ export default function BancoHoras() {
                               ? "Deferida"
                               : "Indeferida"}
                         </span>
+                        <span className={`rounded-lg px-2 py-1 text-xs font-semibold ${s.tipo === "dispensa" ? "bg-violet-100 text-violet-800" : s.tipo === "inclusao_horas" ? "bg-sky-100 text-sky-800" : "bg-teal-100 text-teal-800"}`}>
+                          {s.tipo === "dispensa" ? "Dispensa" : s.tipo === "inclusao_horas" ? "Inclusão de horas" : s.tipo === "folga" ? "Crédito de folga" : "Outro tipo"}
+                        </span>
                       </div>
                       <p className="text-sm text-slate-600 mt-1">
-                        {s.tipo === "dispensa"
-                          ? "Dispensa de serviço"
-                          : s.tipo === "folga"
-                            ? "Crédito de folga"
-                            : "Inclusão de horas"}{" "}
-                        •{" "}
+                        {s.tipo === "dispensa" ? "Serviço dispensado" : s.tipo === "folga" ? "Direito a folga de serviço" : "Horas solicitadas"}{" "}•{" "}
                         {s.tipo === "folga"
                           ? `${s.quantidade_folgas || 1} folga(s)`
                           : horasBR(s.horas_solicitadas)}
@@ -426,8 +456,8 @@ export default function BancoHoras() {
                     <span className="text-xs text-slate-400">
                       Solicitada em{" "}
                       {s.created_at
-                        ? new Date(s.created_at).toLocaleString("pt-BR")
-                        : "—"}
+                        ? new Date(s.created_at).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" })
+                        : "Sem registro"}
                     </span>
                   </div>
                   <div className="rounded-xl bg-slate-50 p-3">
@@ -438,28 +468,15 @@ export default function BancoHoras() {
                       {s.justificativa || "—"}
                     </p>
                   </div>
-                  {!pendente && (s.parecer || s.analisada_por) && (
-                    <div className="rounded-xl bg-slate-50 p-3 space-y-1">
-                      <p className="text-xs font-bold uppercase text-slate-500 mb-1">
-                        Parecer
-                      </p>
-                      {s.parecer && (
-                        <p className="text-sm text-slate-700 whitespace-pre-wrap">
-                          {s.parecer}
-                        </p>
-                      )}
-                      {s.analisada_por && (
-                        <p className="text-xs text-slate-500">
-                          Analisada por:{" "}
-                          {policiaisPorId.get(s.analisada_por)?.nome_guerra ||
-                            s.analisada_por}
-                          {s.analisada_em
-                            ? ` • ${new Date(s.analisada_em).toLocaleString("pt-BR")}`
-                            : ""}
-                        </p>
-                      )}
-                    </div>
-                  )}
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={() => setSolicitacaoSaldo(s)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200 dark:hover:bg-blue-950">
+                      <Eye aria-hidden="true" className="h-4 w-4" /> Ver Banco de Horas
+                    </button>
+                    <button type="button" aria-expanded={historicoAdministrativoAberto === s.id} onClick={() => setHistoricoAdministrativoAberto((atual) => atual === s.id ? "" : s.id)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800">
+                      <History aria-hidden="true" className="h-4 w-4" /> {historicoAdministrativoAberto === s.id ? "Fechar histórico" : "Histórico administrativo"}
+                    </button>
+                  </div>
+                  {historicoAdministrativoAberto === s.id && <HistoricoAdministrativoSolicitacao solicitacao={s} solicitante={p} analisador={policiaisPorId.get(s.analisada_por)} movimentacoes={movimentacoes} aoAtualizar={carregar} />}
                   {pendente && (
                     <div className="space-y-2">
                       <label className="block text-xs font-bold uppercase text-slate-500">
@@ -706,6 +723,13 @@ export default function BancoHoras() {
           </div>
         )}
       </section>
+      {solicitacaoSaldo && (
+        <BancoHorasSolicitanteModal
+          solicitacao={solicitacaoSaldo}
+          policial={policiaisPorId.get(solicitacaoSaldo.policial_id)}
+          onClose={() => setSolicitacaoSaldo(null)}
+        />
+      )}
       {editandoMovimentacao && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-xl">
@@ -825,6 +849,22 @@ export default function BancoHoras() {
                       descricao: e.target.value,
                     }))
                   }
+                  className="w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold text-slate-600">
+                  Justificativa da edição (opcional)
+                </span>
+                <textarea
+                  rows={2}
+                  maxLength={2000}
+                  value={editandoMovimentacao.justificativa_auditoria || ""}
+                  onChange={(e) => setEditandoMovimentacao((atual) => ({
+                    ...atual,
+                    justificativa_auditoria: e.target.value,
+                  }))}
                   className="w-full resize-y rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-slate-400"
                 />
               </label>

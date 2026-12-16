@@ -38,7 +38,7 @@ function resposta() {
   };
 }
 
-async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1", movimentacoesTeste = [] }) {
+async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1", movimentacoesTeste = [], auditoriaTeste = [] }) {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -73,6 +73,10 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
       return Response.json({ id: "resultado-1" });
     }
 
+    if (url.pathname === "/rest/v1/banco_horas_movimentacoes_auditoria") {
+      return Response.json(auditoriaTeste);
+    }
+
     if (url.pathname === "/rest/v1/banco_horas_movimentacoes") {
       if (metodo === "GET") return Response.json(movimentacoesTeste);
       return Response.json({ id: "movimentacao-1" });
@@ -80,6 +84,10 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
 
     if (url.pathname === "/rest/v1/banco_horas_solicitacoes") {
       return Response.json([{ id: "dispensa-1", tipo: "dispensa", status: "deferida" }]);
+    }
+
+    if (url.pathname === "/rest/v1/banco_horas_solicitacao_anexos") {
+      return Response.json([]);
     }
 
     return Response.json({ message: "Requisição inesperada no teste." }, { status: 404 });
@@ -176,37 +184,37 @@ const acoesGestao = [
     nome: "crédito de horas",
     method: "POST",
     body: { acao: "movimentar", policial_id: "policial-2", tipo: "credito", horas: 4, descricao: "Registro de teste", turno: "A" },
-    escrita: "/rest/v1/banco_horas_movimentacoes",
+    escrita: "/rest/v1/rpc/registrar_movimentacao_banco_horas_audit_v1",
   },
   {
     nome: "utilização de horas por débito",
     method: "POST",
     body: { acao: "movimentar", policial_id: "policial-2", tipo: "debito", horas: 4, descricao: "Registro de teste", turno: "A" },
-    escrita: "/rest/v1/banco_horas_movimentacoes",
+    escrita: "/rest/v1/rpc/registrar_movimentacao_banco_horas_audit_v1",
   },
   {
     nome: "concessão de folga",
     method: "POST",
     body: { acao: "conceder_folga", policial_id: "policial-2", quantidade_folgas: 1, descricao: "Registro de teste" },
-    escrita: "/rest/v1/banco_horas_movimentacoes",
+    escrita: "/rest/v1/rpc/conceder_folga_banco_horas_audit_v1",
   },
   {
     nome: "utilização de folga",
     method: "POST",
     body: { acao: "utilizar_folga", policial_id: "policial-2", data_referencia: "2026-11-15", turno: "A", descricao: "Registro de teste" },
-    escrita: "/rest/v1/rpc/registrar_utilizacao_folga_banco_horas_v2",
+    escrita: "/rest/v1/rpc/utilizar_folga_banco_horas_audit_v1",
   },
   {
     nome: "edição de movimentação",
     method: "PATCH",
     body: { acao: "editar_movimentacao", movimentacao_id: "movimentacao-1", tipo: "credito", horas: 4, descricao: "Editado", turno: "A" },
-    escrita: "/rest/v1/banco_horas_movimentacoes",
+    escrita: "/rest/v1/rpc/editar_movimentacao_banco_horas_audit_v1",
   },
   {
     nome: "exclusão de movimentação",
     method: "DELETE",
     body: { movimentacao_id: "movimentacao-1" },
-    escrita: "/rest/v1/banco_horas_movimentacoes",
+    escrita: "/rest/v1/rpc/excluir_movimentacao_banco_horas_audit_v1",
   },
   {
     nome: "análise de solicitação",
@@ -244,6 +252,34 @@ test("P4 não recebe permissões de gestão de Banco de Horas", async () => {
     assert.equal(resultado.status, 403, acao.nome);
     assert.equal(resultado.chamadas.some(({ path }) => path === acao.escrita), false, acao.nome);
   }
+});
+
+test("histórico de movimentações é acessível somente ao Master", async () => {
+  const master = await executar({ role: "master", method: "GET", query: { acao: "auditoria_movimentacoes" } });
+  assert.equal(master.status, 200);
+  assert.ok(master.chamadas.some(({ path }) => path === "/rest/v1/banco_horas_movimentacoes_auditoria"));
+  for (const role of ["p1", "oficial", "policial", "p4"]) {
+    const resultado = await executar({ role, method: "GET", query: { acao: "auditoria_movimentacoes" } });
+    assert.equal(resultado.status, 403, role);
+    assert.equal(resultado.chamadas.some(({ path }) => path === "/rest/v1/banco_horas_movimentacoes_auditoria"), false, role);
+  }
+});
+
+test("RPCs de escrita recebem ator da sessão e leitura geral preserva saldo", async () => {
+  const resultado = await executar({
+    role: "p1", actorId: "ator-autenticado", method: "POST",
+    body: { acao: "movimentar", policial_id: "policial-2", tipo: "credito", horas: 4, descricao: "Registro de teste", turno: "A" },
+  });
+  const chamada = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/registrar_movimentacao_banco_horas_audit_v1");
+  assert.equal(chamada.body.p_actor_id, "ator-autenticado");
+  assert.equal(chamada.body.p_actor_role, "p1");
+
+  const leitura = await executar({ role: "master", method: "GET", movimentacoesTeste: [
+    { tipo: "credito", horas: 8 }, { tipo: "debito", horas: 2 }, { tipo: "ajuste_zeragem", horas: 0 },
+    { tipo: "concessao_folga", quantidade_folgas: 2 }, { tipo: "utilizacao_folga", quantidade_folgas: 1 },
+  ] });
+  assert.equal(leitura.body.saldo, 6);
+  assert.equal(leitura.body.folgas_disponiveis, 1);
 });
 
 test("validação inválida continua distinta de autorização negada", async () => {

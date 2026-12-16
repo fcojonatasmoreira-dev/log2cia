@@ -30,12 +30,37 @@ function dataLocal() {
 async function indicadoresLicencas(db, usuario, proprio) {
   const registros = [];
   for (let inicio = 0; ; inicio += 1000) {
-    let consulta = db.from("licencas_registros").select("id,categoria,estado,entrega_fisica_status,data_inicio,retorno_previsto").range(inicio, inicio + 999);
+    let consulta = db.from("licencas_registros").select("id,categoria,estado,entrega_fisica_status,data_inicio,data_fim,retorno_previsto,tipo_documental,excluido_em")
+      .is("excluido_em", null).range(inicio, inicio + 999);
     if (proprio) consulta = consulta.eq("policial_id", usuario.id);
     const { data, error } = await consulta;
     if (error) throw error;
     registros.push(...(data || []));
     if (!data || data.length < 1000) break;
+  }
+  const periodosPorRegistro = new Map();
+  const idsLicencas = registros.filter((item) => item.tipo_documental === "LICENCA_ATESTADO").map((item) => item.id);
+  for (let inicio = 0; inicio < idsLicencas.length; inicio += 200) {
+    const ids = idsLicencas.slice(inicio, inicio + 200);
+    if (!ids.length) continue;
+    let offset = 0;
+    for (;;) {
+      const { data, error, count } = await db.from("licencas_periodos").select("id,registro_id,data_fim,retorno_previsto,criado_em", { count: "exact" })
+        .in("registro_id", ids).order("criado_em", { ascending: false }).order("id", { ascending: false })
+        .range(offset, offset + 499);
+      if (error) throw error;
+      if (!Number.isInteger(count) || (!(data || []).length && offset < count)) {
+        throw new Error("Não foi possível confirmar o limite da consulta de períodos de Licenças.");
+      }
+      for (const periodo of data || []) if (!periodosPorRegistro.has(periodo.registro_id)) periodosPorRegistro.set(periodo.registro_id, periodo);
+      offset += (data || []).length;
+      if (offset >= count) break;
+    }
+  }
+  for (const registro of registros) {
+    const periodo = periodosPorRegistro.get(registro.id);
+    registro.data_fim_efetiva = periodo?.data_fim || registro.data_fim;
+    registro.retorno_previsto_efetivo = periodo?.retorno_previsto || registro.retorno_previsto;
   }
   const pericias = [];
   const idsLts = registros.filter((item) => item.categoria === "LTS").map((item) => item.id);

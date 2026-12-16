@@ -7,6 +7,7 @@ const TITULOS = Object.freeze({
   PERICIA_REALIZADA: "Comparecimento registrado",
   PERICIA_FALTA: "Falta à perícia",
   PERICIA_CANCELADA: "Perícia cancelada",
+  ESTADO_ALTERADO: "Acompanhamento alterado",
 });
 
 function dadosPericiaSeguros(pericia) {
@@ -22,8 +23,18 @@ function dadosPericiaSeguros(pericia) {
   };
 }
 
-function descricaoEvento(evento, pericia) {
-  if (evento.tipo === "REGISTRO_CRIADO") return "Cadastro do afastamento registrado no sistema.";
+function descricaoEvento(evento, pericia, registro) {
+  if (evento.tipo === "ESTADO_ALTERADO") {
+    const anterior = evento.dados?.estado_anterior === "EM_ACOMPANHAMENTO" ? "Em acompanhamento"
+      : evento.dados?.estado_anterior === "CONCLUIDO" ? "Concluído" : "estado anterior";
+    const posterior = evento.dados?.estado_posterior === "EM_ACOMPANHAMENTO" ? "Em acompanhamento"
+      : evento.dados?.estado_posterior === "CONCLUIDO" ? "Concluído" : "estado posterior";
+    const detalhe = evento.dados?.justificativa || evento.dados?.observacao_administrativa;
+    return `Estado administrativo alterado de ${anterior} para ${posterior}.${detalhe ? ` ${evento.dados?.justificativa ? "Justificativa" : "Observação administrativa"}: ${detalhe}` : ""}`;
+  }
+  if (evento.tipo === "REGISTRO_CRIADO") return registro.tipo_documental === "DECLARACAO_COMPARECIMENTO"
+    ? "Declaração de comparecimento registrada no sistema; não representa afastamento integral."
+    : "Cadastro do afastamento registrado no sistema.";
   if (evento.tipo === "ENTREGA_FISICA_RECEBIDA") return "A entrega física do documento foi registrada.";
   if (evento.tipo === "PERIODO_ADICIONADO") return "Um período de afastamento foi registrado.";
   if (evento.tipo === "PERICIA_AGENDADA" || evento.tipo === "PERICIA_REAGENDADA") {
@@ -66,8 +77,10 @@ export function montarTimelineLicencas(registro = {}, eventos = [], pericias = [
       return {
         id: evento.id || `${evento.tipo}-${evento.criado_em || indice}`,
         tipo: evento.tipo,
-        titulo: complementar && evento.tipo === "PERICIA_AGENDADA" ? "Perícia complementar" : TITULOS[evento.tipo],
-        descricao: descricaoEvento(evento, pericia),
+        titulo: evento.tipo === "ESTADO_ALTERADO" && evento.dados?.acao === "CONCLUSAO_ACOMPANHAMENTO" ? "Acompanhamento concluído"
+          : evento.tipo === "ESTADO_ALTERADO" && evento.dados?.acao === "REABERTURA_ACOMPANHAMENTO" ? "Acompanhamento reaberto"
+            : complementar && evento.tipo === "PERICIA_AGENDADA" ? "Perícia complementar" : TITULOS[evento.tipo],
+        descricao: descricaoEvento(evento, pericia, registro),
         criado_em: evento.criado_em || null,
         ator_id: evento.ator_id || null,
         ator: evento.ator || null,

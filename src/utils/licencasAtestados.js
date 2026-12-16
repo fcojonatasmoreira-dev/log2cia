@@ -2,6 +2,37 @@ const DATA_ISO = /^\d{4}-\d{2}-\d{2}$/;
 export const LIMITE_ARQUIVO_LICENCA = 5 * 1024 * 1024;
 export const MAX_ANEXOS_LICENCA = 3;
 
+export const SITUACOES_TEMPORAIS_AFASTAMENTO = Object.freeze({
+  aindaNaoIniciado: "AINDA_NAO_INICIADO",
+  emAndamento: "EM_ANDAMENTO",
+  periodoEncerrado: "PERIODO_ENCERRADO",
+  semAfastamento: "SEM_AFASTAMENTO_INTEGRAL",
+  indefinida: "INDEFINIDA",
+});
+
+export function dataAtualAmericaFortaleza(agora = new Date()) {
+  const instante = agora instanceof Date ? agora : new Date(agora);
+  if (Number.isNaN(instante.getTime())) throw new TypeError("Data atual inválida.");
+  const partes = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Fortaleza", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(instante);
+  const porTipo = Object.fromEntries(partes.map(({ type, value }) => [type, value]));
+  return `${porTipo.year}-${porTipo.month}-${porTipo.day}`;
+}
+
+export function situacaoTemporalAfastamento(registro, hoje = dataAtualAmericaFortaleza()) {
+  if (registro?.tipo_documental === "DECLARACAO_COMPARECIMENTO") {
+    return SITUACOES_TEMPORAIS_AFASTAMENTO.semAfastamento;
+  }
+  const dataFimEfetiva = registro?.data_fim_efetiva || registro?.data_fim;
+  if (!dataUtc(registro?.data_inicio) || !dataUtc(dataFimEfetiva) || !dataUtc(hoje)) {
+    return SITUACOES_TEMPORAIS_AFASTAMENTO.indefinida;
+  }
+  if (hoje < registro.data_inicio) return SITUACOES_TEMPORAIS_AFASTAMENTO.aindaNaoIniciado;
+  if (hoje <= dataFimEfetiva) return SITUACOES_TEMPORAIS_AFASTAMENTO.emAndamento;
+  return SITUACOES_TEMPORAIS_AFASTAMENTO.periodoEncerrado;
+}
+
 // Recusa marcadores clínicos explícitos em texto administrativo. Não substitui
 // revisão humana nem detecta, de forma confiável, diagnósticos descritos sem
 // esses termos.
@@ -52,6 +83,36 @@ export function validarDocumentoMedico({ emissao, inicio, dias, cid, medicoNome,
   return { data_emissao: emissao, ...calculado, medico_nome: medicoNome.trim(), crm_uf: crmUf.trim().toUpperCase(), cid: cid?.trim() || null };
 }
 
+export function validarComparecimento({ data, chegada = "", saida = "", estabelecimento = "", profissional = "", registroProfissional = "", observacao = "" } = {}) {
+  if (!dataUtc(data)) throw new TypeError("Informe uma data de comparecimento válida.");
+  const texto = (valor) => {
+    if (valor == null) return "";
+    if (typeof valor !== "string") throw new TypeError("Os dados administrativos devem ser texto.");
+    return valor.trim();
+  };
+  const local = texto(estabelecimento);
+  const nomeProfissional = texto(profissional);
+  const registro = texto(registroProfissional);
+  const nota = texto(observacao);
+  const horaValida = (valor) => !valor || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(valor);
+  if (!horaValida(chegada) || !horaValida(saida)) throw new TypeError("Informe horários válidos.");
+  if (!chegada && !saida) throw new TypeError("Informe o horário de chegada, de saída ou ambos.");
+  if (chegada && saida && saida <= chegada) throw new TypeError("O horário de saída deve ser posterior ao horário de chegada.");
+  if (local.length > 180 || nomeProfissional.length > 180 || registro.length > 24 || nota.length > 1000) {
+    throw new TypeError("Os dados administrativos excedem o limite permitido.");
+  }
+  if (contemMarcadorClinicoExplicito(nota)) throw new TypeError("Não registre CID ou diagnóstico na observação administrativa.");
+  return {
+    data_comparecimento: data,
+    horario_chegada: chegada || null,
+    horario_saida: saida || null,
+    estabelecimento: local || null,
+    profissional: nomeProfissional || null,
+    registro_profissional: registro || null,
+    observacao_administrativa: nota || null,
+  };
+}
+
 const MIME_EXTENSOES = Object.freeze({
   "application/pdf": ["pdf"],
   "image/jpeg": ["jpg", "jpeg"],
@@ -82,7 +143,7 @@ export function permissaoLicenca(usuario, operacao, registro) {
   if (roleBase === "p1_escalante_servico_ordinario") return operacao === "resumo_escala" && admin;
   const master = usuario?.is_master === true || role === "master" || roleBase === "master";
   if (master) {
-    if (admin) return ["listar_admin", "ler_admin", "criar_presencial", "receber", "pericia", "periodo", "anexar", "validar_anexo_proprio", "anexo_download"].includes(operacao);
+    if (admin) return ["listar_admin", "ler_admin", "criar_presencial", "receber", "pericia", "periodo", "anexar", "validar_anexo_proprio", "anexo_download", "excluir", "concluir_acompanhamento", "reabrir_acompanhamento"].includes(operacao);
     return usuario.modo_acesso === "policial" && registro?.policial_id === usuario.id
       && ["listar_proprios", "ler_proprio", "criar_digital", "anexar", "validar_anexo_proprio", "anexo_download"].includes(operacao);
   }
@@ -92,7 +153,7 @@ export function permissaoLicenca(usuario, operacao, registro) {
     return registro?.policial_id === usuario.id && ["listar_proprios", "ler_proprio", "anexar", "validar_anexo_proprio", "anexo_download"].includes(operacao);
   }
   if (!admin) return false;
-  if (role === "p1") return ["listar_admin", "ler_admin", "criar_presencial", "receber", "pericia", "periodo", "anexar", "validar_anexo_proprio", "anexo_download"].includes(operacao);
+  if (role === "p1") return ["listar_admin", "ler_admin", "criar_presencial", "receber", "pericia", "periodo", "anexar", "validar_anexo_proprio", "anexo_download", "concluir_acompanhamento", "reabrir_acompanhamento"].includes(operacao);
   if (role === "oficial") return ["listar_admin", "ler_admin", "resumo_escala", "anexo_download"].includes(operacao);
   if (role === "p1_escalante_servico_ordinario") return ["resumo_escala"].includes(operacao);
   return false;

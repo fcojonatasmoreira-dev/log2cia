@@ -1,3 +1,5 @@
+import { SITUACOES_TEMPORAIS_AFASTAMENTO, situacaoTemporalAfastamento } from "./licencasAtestados.js";
+
 export const FILTROS_INDICADORES_LICENCAS = Object.freeze({
   aguardandoPericia: "lts_aguardando_pericia",
   periciasAgendadas: "pericias_agendadas",
@@ -13,14 +15,22 @@ export const ROTULOS_FILTROS_INDICADORES_LICENCAS = Object.freeze({
 });
 
 function dataLimiteRetorno(hoje) {
-  const limite = new Date(`${hoje}T12:00:00-03:00`);
-  limite.setDate(limite.getDate() + 7);
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza" }).format(limite);
+  const limite = new Date(`${hoje}T00:00:00.000Z`);
+  limite.setUTCDate(limite.getUTCDate() + 7);
+  return limite.toISOString().slice(0, 10);
+}
+
+function retornoEfetivo(item) {
+  if (item.retorno_previsto_efetivo) return item.retorno_previsto_efetivo;
+  if (!item.data_fim_efetiva) return item.retorno_previsto;
+  const retorno = new Date(`${item.data_fim_efetiva}T00:00:00.000Z`);
+  retorno.setUTCDate(retorno.getUTCDate() + 1);
+  return retorno.toISOString().slice(0, 10);
 }
 
 function registrosAtivos(registros, hoje) {
   return registros.filter((item) => item.estado === "EM_ACOMPANHAMENTO"
-    && item.data_inicio <= hoje && item.retorno_previsto >= hoje);
+    && situacaoTemporalAfastamento(item, hoje) === SITUACOES_TEMPORAIS_AFASTAMENTO.emAndamento);
 }
 
 export function registrosDoIndicadorLicencas(registros, pericias, indicador, hoje) {
@@ -41,7 +51,7 @@ export function registrosDoIndicadorLicencas(registros, pericias, indicador, hoj
   }
   if (indicador === FILTROS_INDICADORES_LICENCAS.retornosProximos) {
     const limite = dataLimiteRetorno(hoje);
-    return registrosAtivos(atuais, hoje).filter((item) => item.retorno_previsto <= limite);
+    return registrosAtivos(atuais, hoje).filter((item) => retornoEfetivo(item) <= limite);
   }
   return null;
 }
@@ -52,8 +62,9 @@ export function calcularIndicadoresLicencas(registros, pericias, { hoje, agora =
   const ativos = registrosAtivos(atuais, hoje);
   const agendadas = eventos.filter((item) => item.estado === "AGENDADA")
     .sort((a, b) => Date.parse(a.data_hora) - Date.parse(b.data_hora));
-  const retornos = ativos.filter((item) => item.retorno_previsto >= hoje)
-    .sort((a, b) => a.retorno_previsto.localeCompare(b.retorno_previsto));
+  const retornos = ativos.filter((item) => retornoEfetivo(item) >= hoje)
+    .map((item) => ({ ...item, retorno_previsto_efetivo: retornoEfetivo(item) }))
+    .sort((a, b) => a.retorno_previsto_efetivo.localeCompare(b.retorno_previsto_efetivo));
   const aguardandoPericia = registrosDoIndicadorLicencas(atuais, eventos, FILTROS_INDICADORES_LICENCAS.aguardandoPericia, hoje);
   const periciasAgendadas = registrosDoIndicadorLicencas(atuais, eventos, FILTROS_INDICADORES_LICENCAS.periciasAgendadas, hoje);
   const faltasPendentes = registrosDoIndicadorLicencas(atuais, eventos, FILTROS_INDICADORES_LICENCAS.faltasPendentes, hoje);
@@ -61,6 +72,7 @@ export function calcularIndicadoresLicencas(registros, pericias, { hoje, agora =
 
   return {
     total: atuais.length,
+    declaracoesComparecimento: atuais.filter((item) => item.tipo_documental === "DECLARACAO_COMPARECIMENTO").length,
     atestadosAtivos: ativos.filter((item) => item.categoria === "ATESTADO").length,
     ltsAtivas: ativos.filter((item) => item.categoria === "LTS").length,
     aguardandoEntrega: atuais.filter((item) => item.entrega_fisica_status === "PENDENTE").length,
@@ -69,7 +81,7 @@ export function calcularIndicadoresLicencas(registros, pericias, { hoje, agora =
     periciasAgendadas: periciasAgendadas.length,
     faltasPendentesReagendamento: faltasPendentes.length,
     retornosProximos: retornosProximos.length,
-    proximosRetornos: retornos.slice(0, 5).map(({ id, retorno_previsto, categoria }) => ({ id, retorno_previsto, categoria })),
+    proximosRetornos: retornos.slice(0, 5).map(({ id, retorno_previsto_efetivo, categoria }) => ({ id, retorno_previsto: retorno_previsto_efetivo, categoria })),
     proximaPericia: proprio ? (() => {
       const proxima = agendadas.find((item) => item.data_hora >= agora);
       return proxima ? { registro_id: proxima.registro_id, data_hora: proxima.data_hora } : null;

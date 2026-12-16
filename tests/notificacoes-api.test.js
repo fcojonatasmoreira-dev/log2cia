@@ -11,7 +11,7 @@ function resposta() {
   return { statusCode: 200, status(valor) { this.statusCode = valor; return this; }, setHeader() {}, json(body) { this.body = body; return this; } };
 }
 
-async function executar({ metodo = "GET", perfil = "p1", modo = null, body, sessaoValida = true, notificacao = null, notificacoes = null, erroReconciliacao = null, registrosLicencaProprios = [] } = {}) {
+async function executar({ metodo = "GET", perfil = "p1", modo = null, body, sessaoValida = true, notificacao = null, notificacoes = null, erroReconciliacao = null, registrosLicencaProprios = [], registrosLicencaExcluidos = [] } = {}) {
   const anterior = {
     fetch: globalThis.fetch,
     segredo: process.env.SESSION_SECRET,
@@ -38,9 +38,11 @@ async function executar({ metodo = "GET", perfil = "p1", modo = null, body, sess
       return Response.json([{ id: PERMUTA_ID, solicitante_id: USUARIO_ID, destinatario_id: "40000000-0000-4000-8000-000000000001" }]);
     }
     if (url.pathname === "/rest/v1/licencas_registros") {
+      const idsIn = url.searchParams.get("id")?.match(/^in\.\((.*)\)$/)?.[1]?.split(",") || [];
+      if (idsIn.length) return Response.json(idsIn.filter((registroId) => !registrosLicencaExcluidos.includes(registroId)).map((registroId) => ({ id: registroId })));
       const id = url.searchParams.get("id")?.replace(/^eq\./, "");
-      if (id) return Response.json(registrosLicencaProprios.some((registro) => registro.id === id) ? { id, policial_id: USUARIO_ID } : null);
-      return Response.json(registrosLicencaProprios.map(({ id: registroId }) => ({ id: registroId })));
+      if (id) return Response.json(registrosLicencaProprios.some((registro) => registro.id === id) && !registrosLicencaExcluidos.includes(id) ? { id, policial_id: USUARIO_ID } : null);
+      return Response.json(registrosLicencaProprios.filter(({ id: registroId }) => !registrosLicencaExcluidos.includes(registroId)).map(({ id: registroId }) => ({ id: registroId })));
     }
     if (url.pathname === "/rest/v1/rpc/permutas_notificacoes_reconciliar_v1") {
       if (erroReconciliacao) return Response.json(erroReconciliacao, { status: 400 });
@@ -135,7 +137,7 @@ test("listagem usa identidade da sessão, contagem exata e descrição sem corpo
     abrir_controle_escala: true,
   });
   const consultas = resultado.chamadas.filter((item) => item.url.pathname === "/rest/v1/notificacoes_internas");
-  assert.equal(consultas.length, 2);
+  assert.equal(consultas.length, 3);
   assert.ok(consultas.every((item) => item.url.searchParams.get("destinatario_id") === `eq.${USUARIO_ID}`));
   assert.ok(consultas.some((item) => item.method === "HEAD" && item.url.searchParams.get("lida_em") === "is.null"));
   assert.ok(!JSON.stringify(resultado.body).includes("nao-deve-ser-retornado"));
@@ -281,11 +283,12 @@ test("notificações médicas do modo Policial são limitadas aos registros do t
 });
 
 test("notification de Licenças abre o registro detalhado, que volta a validar a autorização", async () => {
+  const registro = "70000000-0000-4000-8000-000000000001";
   const resultado = await executar({ perfil: "p1", notificacao: {
     id: NOTIFICACAO_ID, destinatario_id: USUARIO_ID, permuta_id: null,
-    licenca_registro_id: "70000000-0000-4000-8000-000000000001", tipo: "LICENCA_ENTREGA_FISICA_PENDENTE",
+    licenca_registro_id: registro, tipo: "LICENCA_ENTREGA_FISICA_PENDENTE",
     criado_em: "2026-12-01T10:00:00Z", lida_em: null,
-  } });
+  }, registrosLicencaProprios: [{ id: registro }] });
   assert.equal(resultado.status, 200);
   assert.equal(resultado.body.notificacoes[0].licenca_registro_id, "70000000-0000-4000-8000-000000000001");
 });
@@ -295,7 +298,7 @@ test("modo Administrativo apresenta apenas tipos administrativos de Licenças co
   const resultado = await executar({ perfil: "oficial", notificacao: {
     id: NOTIFICACAO_ID, destinatario_id: USUARIO_ID, permuta_id: null, licenca_registro_id: registro,
     tipo: "LICENCA_ENTREGA_FISICA_PENDENTE", criado_em: "2026-12-01T10:00:00Z", lida_em: null,
-  } });
+  }, registrosLicencaProprios: [{ id: registro }] });
   assert.equal(resultado.status, 200);
   assert.deepEqual(resultado.body.notificacoes[0], {
     id: NOTIFICACAO_ID, permuta_id: null, licenca_registro_id: registro, tipo: "Entrega física pendente",
@@ -305,6 +308,22 @@ test("modo Administrativo apresenta apenas tipos administrativos de Licenças co
   assert.ok(consulta.url.searchParams.get("tipo").includes("LICENCA_ENTREGA_FISICA_PENDENTE"));
   assert.equal(consulta.url.searchParams.get("destinatario_id"), `eq.${USUARIO_ID}`);
   assert.equal(/CID|diagn[oó]stico|m[eé]dico|CRM|observa/i.test(JSON.stringify(resultado.body)), false);
+});
+
+test("notificações vinculadas a registro excluído são ocultadas sem apagar o histórico", async () => {
+  const registro = "70000000-0000-4000-8000-000000000088";
+  const aviso = { id: NOTIFICACAO_ID, destinatario_id: USUARIO_ID, licenca_registro_id: registro,
+    tipo: "LICENCA_ENTREGA_FISICA_PENDENTE", criado_em: "2026-12-01T10:00:00Z", lida_em: null };
+  const admin = await executar({ perfil: "oficial", notificacao: aviso, registrosLicencaExcluidos: [registro] });
+  assert.equal(admin.status, 200);
+  assert.deepEqual(admin.body.notificacoes, []);
+  assert.equal(admin.body.nao_lidas, 0);
+  assert.equal(admin.chamadas.some(({ url, method }) => url.pathname === "/rest/v1/notificacoes_internas" && method === "PATCH"), false);
+
+  const policial = await executar({ perfil: "policial", modo: "policial", registrosLicencaProprios: [{ id: registro }],
+    registrosLicencaExcluidos: [registro], notificacoes: [aviso] });
+  assert.equal(policial.status, 200);
+  assert.deepEqual(policial.body.notificacoes, []);
 });
 
 test("marcação de leitura de aviso médico no modo Policial revalida titularidade e nega terceiros", async () => {
@@ -336,7 +355,8 @@ test("modo Policial vê atualizações de escala somente para permutas próprias
 
 test("modo Administrativo filtra listas, contagem e marcação às categorias administrativas", async () => {
   const listar = await executar({ perfil: "master" });
-  const consultas = listar.chamadas.filter((item) => item.url.pathname === "/rest/v1/notificacoes_internas");
+  const consultas = listar.chamadas.filter((item) => item.url.pathname === "/rest/v1/notificacoes_internas"
+    && !(item.url.searchParams.get("tipo") || "").includes("LICENCA_"));
   assert.ok(consultas.every((item) => (item.url.searchParams.get("tipo") || "").includes("PERMUTA_AGUARDANDO_ANALISE")));
   assert.ok(consultas.every((item) => !(item.url.searchParams.get("tipo") || "").includes("PERMUTA_RECEBIDA")));
 

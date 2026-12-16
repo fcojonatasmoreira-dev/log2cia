@@ -113,10 +113,36 @@ async function buscarRegistrosLicencaProprios(db, usuarioId) {
   const ids = [];
   for (let inicio = 0; ; inicio += 1000) {
     const { data, error } = await db.from("licencas_registros").select("id")
-      .eq("policial_id", usuarioId).range(inicio, inicio + 999);
+      .eq("policial_id", usuarioId).is("excluido_em", null).range(inicio, inicio + 999);
     if (error) throw error;
     ids.push(...(data || []).map((item) => item.id));
     if (!data || data.length < 1000) return ids;
+  }
+}
+
+async function buscarIdsRegistrosAtivos(db, ids) {
+  const ativos = new Set();
+  const unicos = [...new Set((ids || []).filter((id) => UUID_VALIDO.test(String(id || ""))))];
+  for (let inicio = 0; inicio < unicos.length; inicio += 200) {
+    const lote = unicos.slice(inicio, inicio + 200);
+    const { data, error } = await db.from("licencas_registros").select("id")
+      .in("id", lote).is("excluido_em", null);
+    if (error) throw error;
+    for (const registro of data || []) ativos.add(registro.id);
+  }
+  return ativos;
+}
+
+async function buscarNotificacoesLicencasNaoLidas(db, destinatarioId) {
+  const notificacoes = [];
+  for (let inicio = 0; ; inicio += 1000) {
+    const { data, error } = await db.from("notificacoes_internas")
+      .select("id,licenca_registro_id").eq("destinatario_id", destinatarioId)
+      .in("tipo", TIPOS_LICENCAS_ADMINISTRATIVOS).is("lida_em", null)
+      .not("licenca_registro_id", "is", null).order("id", { ascending: true }).range(inicio, inicio + 999);
+    if (error) throw error;
+    notificacoes.push(...(data || []));
+    if (!data || data.length < 1000) return notificacoes;
   }
 }
 
@@ -264,8 +290,16 @@ async function listar(db, usuario, res) {
     ]);
     if (resultado.error) throw resultado.error;
     if (contagem.error) throw contagem.error;
-    notificacoesBase = resultado.data || [];
-    naoLidas = contagem.count || 0;
+    const licencasLidas = podeLicencasAdmin ? await buscarNotificacoesLicencasNaoLidas(db, usuario.id) : [];
+    const idsLicencasExibidas = (resultado.data || [])
+      .filter((item) => TIPOS_LICENCAS_ADMINISTRATIVOS.includes(item.tipo))
+      .map((item) => item.licenca_registro_id).filter(Boolean);
+    const idsLicencasNaoLidas = licencasLidas.map((item) => item.licenca_registro_id).filter(Boolean);
+    const idsAtivos = await buscarIdsRegistrosAtivos(db, [...idsLicencasExibidas, ...idsLicencasNaoLidas]);
+    const naoLidasLicencasAtivas = licencasLidas.filter((item) => idsAtivos.has(item.licenca_registro_id)).length;
+    notificacoesBase = (resultado.data || []).filter((item) => !TIPOS_LICENCAS_ADMINISTRATIVOS.includes(item.tipo)
+      || idsAtivos.has(item.licenca_registro_id));
+    naoLidas = Math.max(0, (contagem.count || 0) - licencasLidas.length + naoLidasLicencasAtivas);
   }
   const idsEscala = [...new Set(notificacoesBase.map((item) => item.escala_id).filter(Boolean))];
   const idsPermuta = [...new Set(notificacoesBase.filter((item) => ["PERMUTA_DEFERIDA", "PERMUTA_CANCELADA"].includes(item.tipo)).map((item) => item.permuta_id).filter(Boolean))];
@@ -335,7 +369,7 @@ async function atualizarLeitura(db, usuario, req, res) {
     if (data?.licenca_registro_id && TIPOS_LICENCAS_PESSOAIS.includes(data.tipo)
       && permissaoLicenca(usuario, "listar_proprios", { policial_id: usuario.id })) {
       const titularidade = await db.from("licencas_registros").select("id")
-        .eq("id", data.licenca_registro_id).eq("policial_id", usuario.id).maybeSingle();
+        .eq("id", data.licenca_registro_id).eq("policial_id", usuario.id).is("excluido_em", null).maybeSingle();
       if (titularidade.error) throw titularidade.error;
       licencaPropria = Boolean(titularidade.data);
     }

@@ -5,11 +5,21 @@ import {
   normalizarRole,
 } from "../_server.js";
 import { permissoesPermuta } from "../permutas/rules.js";
+import { createHash, randomUUID } from "node:crypto";
+import {
+  LIMITE_ANEXO_BANCO_HORAS,
+  assinaturaAnexoBancoHorasValida,
+  nomeSeguroAnexoBancoHoras,
+  podeAcessarAnexoBancoHoras,
+  validarMetadadosAnexoBancoHoras,
+} from "../../../src/utils/bancoHorasAnexos.js";
 
 const PERFIS_GESTAO = ["master", "p1", "oficial"];
 const TIPOS_SOLICITACAO = ["inclusao_horas", "dispensa", "folga"];
 const UUID_VALIDO = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const DATA_ISO = /^\d{4}-\d{2}-\d{2}$/;
+const BUCKET_ANEXOS = "banco-horas-comprovantes";
+const CAMPOS_ANEXO = "id,solicitacao_id,nome_arquivo,mime_type,tamanho_bytes,estado,criado_em";
 
 function texto(valor) {
   return typeof valor === "string" ? valor.trim() : "";
@@ -25,6 +35,347 @@ function dataValida(valor) {
   const [ano, mes, dia] = valor.split("-").map(Number);
   const data = new Date(Date.UTC(ano, mes - 1, dia));
   return data.getUTCFullYear() === ano && data.getUTCMonth() === mes - 1 && data.getUTCDate() === dia;
+}
+
+function rpcLinha(data) {
+  return Array.isArray(data) ? data[0] || null : data || null;
+}
+
+function respostaPrivada(res, status, body) {
+  res.setHeader?.("Cache-Control", "private, no-store, max-age=0");
+  res.setHeader?.("X-Content-Type-Options", "nosniff");
+  res.setHeader?.("Referrer-Policy", "no-referrer");
+  return res.status(status).json(body);
+}
+
+function validarUuid(valor) {
+  return typeof valor === "string" && UUID_VALIDO.test(valor);
+}
+
+function tabelaAnexoAusente(error) {
+  return ["42P01", "42703", "PGRST204", "PGRST205"].includes(error?.code)
+    || /banco_horas_solicitacao_anexos.*(does not exist|not find|could not find)|(?:sha256|upload_token_expira_em).*does not exist/i.test(error?.message || "");
+}
+
+function anexoPublico(anexo) {
+  if (!anexo) return null;
+  return {
+    id: anexo.id,
+    solicitacao_id: anexo.solicitacao_id,
+    nome_arquivo: anexo.nome_arquivo,
+    mime_type: anexo.mime_type,
+    tamanho_bytes: anexo.tamanho_bytes,
+    estado: anexo.estado,
+    criado_em: anexo.criado_em,
+  };
+}
+
+async function buscarSolicitacaoAnexo(db, solicitacaoId) {
+  const { data, error } = await db.from("banco_horas_solicitacoes")
+    .select("id,policial_id,tipo,status")
+    .eq("id", solicitacaoId)
+    .maybeSingle();
+  if (error) throw new Error("Não foi possível verificar a solicitação do anexo.");
+  return data;
+}
+
+async function carregarAnexo(db, anexoId, solicitacaoId = null) {
+  let consulta = db.from("banco_horas_solicitacao_anexos")
+    .select("id,solicitacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,upload_token_expira_em,estado,criado_em")
+    .eq("id", anexoId);
+  if (solicitacaoId) consulta = consulta.eq("solicitacao_id", solicitacaoId);
+  const { data, error } = await consulta.maybeSingle();
+  if (error) {
+    const indisponivel = new Error(tabelaAnexoAusente(error)
+      ? "A estrutura de anexos do Banco de Horas ainda não foi instalada."
+      : "Não foi possível consultar os dados do anexo.");
+    if (tabelaAnexoAusente(error)) indisponivel.status = 503;
+    throw indisponivel;
+  }
+  return data;
+}
+
+function eSolicitanteNoModoPolicial(usuario, solicitacao) {
+  return usuario.modo_acesso === "policial" && usuario.id === solicitacao?.policial_id;
+}
+
+async function removerObjetoAnexoSeExistir(db, objetoPath) {
+  const storage = db.storage.from(BUCKET_ANEXOS);
+  const { data: arquivo, error: erroLeitura } = await storage.download(objetoPath);
+  if (erroLeitura) {
+    const inexistente = erroLeitura.status === 404 || erroLeitura.statusCode === "404"
+      || erroLeitura.code === "404" || /not found|does not exist/i.test(erroLeitura.message || "");
+    return inexistente;
+  }
+  if (!arquivo) return true;
+  const { error } = await storage.remove([objetoPath]);
+  return !error;
+}
+
+async function rejeitarAnexoPendente(db, anexo) {
+  const { data: rejeitado, error } = await db.from("banco_horas_solicitacao_anexos")
+    .update({ estado: "REJEITADO", atualizado_em: new Date().toISOString() })
+    .eq("id", anexo.id).eq("estado", "PENDENTE_UPLOAD")
+    .select("id").maybeSingle();
+  if (error) return false;
+  if (rejeitado) return true;
+
+  const atual = await carregarAnexo(db, anexo.id, anexo.solicitacao_id);
+  return atual?.estado === "REJEITADO";
+}
+
+function expiracaoTokenUpload(signed) {
+  const token = signed?.token || new URL(signed?.signedUrl || "").searchParams.get("token");
+  const partePayload = token?.split(".")[1];
+  if (!partePayload) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(partePayload, "base64url").toString("utf8"));
+    return Number.isInteger(payload.exp) && payload.exp > Math.floor(Date.now() / 1000)
+      ? new Date(payload.exp * 1000).toISOString()
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function disposicaoAnexo(nomeArquivo, visualizar) {
+  const nome = nomeSeguroAnexoBancoHoras(nomeArquivo) || "documento";
+  const nomeFallback = nome.replace(/[^\x20-\x7e]|["\\]/g, "_");
+  const nomeCodificado = encodeURIComponent(nome).replace(/[!'()*]/g, (caractere) => `%${caractere.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${visualizar ? "inline" : "attachment"}; filename="${nomeFallback}"; filename*=UTF-8''${nomeCodificado}`;
+}
+
+async function emitirArquivoAnexo(req, res, db, usuario) {
+  const anexoId = texto(req.query?.id);
+  if (!validarUuid(anexoId)) return respostaPrivada(res, 400, { error: "Identificador do documento inválido." });
+  const anexo = await carregarAnexo(db, anexoId);
+  if (!anexo || anexo.estado !== "DISPONIVEL") return respostaPrivada(res, 404, { error: "Documento não encontrado." });
+  const solicitacao = await buscarSolicitacaoAnexo(db, anexo.solicitacao_id);
+  if (solicitacao?.tipo !== "inclusao_horas"
+    || !podeAcessarAnexoBancoHoras({ ...usuario, role: normalizarRole(usuario) }, solicitacao)) {
+    return respostaPrivada(res, 404, { error: "Documento não encontrado." });
+  }
+  const visualizar = req.query?.visualizar === "1";
+  if (visualizar && !["application/pdf", "image/jpeg", "image/png"].includes(anexo.mime_type)) {
+    return respostaPrivada(res, 415, { error: "Este formato não pode ser visualizado no navegador." });
+  }
+  if (validarMetadadosAnexoBancoHoras({ nome: anexo.nome_arquivo, mime: anexo.mime_type, tamanho: Number(anexo.tamanho_bytes) })) {
+    return respostaPrivada(res, 422, { error: "Os metadados do documento são inválidos." });
+  }
+  const { data: arquivo, error } = await db.storage.from(BUCKET_ANEXOS).download(anexo.objeto_path);
+  if (error || !arquivo) return respostaPrivada(res, 404, { error: "Documento não encontrado." });
+  const buffer = Buffer.from(await arquivo.arrayBuffer());
+  if (buffer.length !== Number(anexo.tamanho_bytes)
+    || validarMetadadosAnexoBancoHoras({ nome: anexo.nome_arquivo, mime: anexo.mime_type, tamanho: buffer.length })
+    || !assinaturaAnexoBancoHorasValida(anexo.mime_type, buffer.subarray(0, 16))
+    || createHash("sha256").update(buffer).digest("hex") !== anexo.sha256) {
+    return respostaPrivada(res, 422, { error: "O documento está indisponível ou não corresponde ao formato registrado." });
+  }
+
+  res.setHeader?.("Cache-Control", "private, no-store, max-age=0");
+  res.setHeader?.("X-Content-Type-Options", "nosniff");
+  res.setHeader?.("Content-Type", anexo.mime_type);
+  if (visualizar) res.setHeader?.("Content-Security-Policy", "sandbox; default-src 'none'");
+  res.setHeader?.("Content-Disposition", disposicaoAnexo(anexo.nome_arquivo, visualizar));
+  res.setHeader?.("Content-Length", String(buffer.length));
+  res.status(200);
+  return res.end(buffer);
+}
+
+async function validarUploadAnexo(req, res, db, usuario) {
+  const { anexo_id: anexoId, solicitacao_id: solicitacaoId } = req.body || {};
+  if (!validarUuid(anexoId) || !validarUuid(solicitacaoId)) return respostaPrivada(res, 400, { error: "Identificadores do documento inválidos." });
+  const anexo = await carregarAnexo(db, anexoId, solicitacaoId);
+  const solicitacao = anexo ? await buscarSolicitacaoAnexo(db, solicitacaoId) : null;
+  if (!anexo || !solicitacao || !eSolicitanteNoModoPolicial(usuario, solicitacao)) return respostaPrivada(res, 404, { error: "Documento não encontrado." });
+  if (anexo.estado === "DISPONIVEL") return respostaPrivada(res, 200, { anexo: anexoPublico(anexo) });
+  if (anexo.estado !== "PENDENTE_UPLOAD") return respostaPrivada(res, 409, { error: "Este documento não pode ser validado." });
+  if (solicitacao.tipo !== "inclusao_horas" || solicitacao.status !== "pendente") {
+    return respostaPrivada(res, 409, { error: "A solicitação não permite concluir o envio deste documento." });
+  }
+  if (validarMetadadosAnexoBancoHoras({ nome: anexo.nome_arquivo, mime: anexo.mime_type, tamanho: Number(anexo.tamanho_bytes) })) {
+    if (!await rejeitarAnexoPendente(db, anexo)) return respostaPrivada(res, 503, { error: "Não foi possível isolar o documento com metadados inválidos." });
+    return respostaPrivada(res, 422, { error: "Os metadados do documento são inválidos." });
+  }
+
+  const { data: arquivo, error: erroArquivo } = await db.storage.from(BUCKET_ANEXOS).download(anexo.objeto_path);
+  if (erroArquivo || !arquivo) return respostaPrivada(res, 422, { error: "O arquivo ainda não foi recebido. Tente enviar novamente." });
+  const buffer = Buffer.from(await arquivo.arrayBuffer());
+  const metadadosInvalidos = validarMetadadosAnexoBancoHoras({ nome: anexo.nome_arquivo, mime: anexo.mime_type, tamanho: buffer.length });
+  const assinaturaValida = assinaturaAnexoBancoHorasValida(anexo.mime_type, buffer.subarray(0, 16));
+  const hashValido = createHash("sha256").update(buffer).digest("hex") === anexo.sha256;
+  if (metadadosInvalidos || buffer.length !== anexo.tamanho_bytes || !assinaturaValida || !hashValido) {
+    if (!await rejeitarAnexoPendente(db, anexo)) return respostaPrivada(res, 503, { error: "Não foi possível isolar o documento inválido. Tente novamente." });
+    return respostaPrivada(res, 422, { error: "O conteúdo do arquivo não corresponde ao formato selecionado." });
+  }
+
+  const solicitacaoAtual = await buscarSolicitacaoAnexo(db, solicitacaoId);
+  if (solicitacaoAtual?.tipo !== "inclusao_horas" || solicitacaoAtual.status !== "pendente") {
+    if (!await rejeitarAnexoPendente(db, anexo)) return respostaPrivada(res, 503, { error: "Não foi possível remover o envio incompleto." });
+    return respostaPrivada(res, 409, { error: "A solicitação não permite concluir o envio deste documento." });
+  }
+
+  const { data: atualizado, error } = await db.from("banco_horas_solicitacao_anexos")
+    .update({ estado: "DISPONIVEL", atualizado_em: new Date().toISOString() })
+    .eq("id", anexo.id).eq("estado", "PENDENTE_UPLOAD")
+    .select(CAMPOS_ANEXO).maybeSingle();
+  if (error?.code === "23514" && error.message?.includes("ANEXO_SOLICITACAO_NAO_PENDENTE")) {
+    if (!await rejeitarAnexoPendente(db, anexo)) return respostaPrivada(res, 503, { error: "Não foi possível remover o envio incompleto." });
+    return respostaPrivada(res, 409, { error: "A solicitação não permite concluir o envio deste documento." });
+  }
+  if (error) throw new Error("Não foi possível concluir o envio do documento.");
+  if (atualizado) return respostaPrivada(res, 200, { anexo: anexoPublico(atualizado) });
+  const atual = await carregarAnexo(db, anexo.id, solicitacaoId);
+  if (atual?.estado === "DISPONIVEL") return respostaPrivada(res, 200, { anexo: anexoPublico(atual) });
+  return respostaPrivada(res, 409, { error: "O estado do documento mudou. Atualize e tente novamente." });
+}
+
+async function reservarAnexo(req, res, db, usuario) {
+  const dados = req.body || {};
+  const solicitacaoId = texto(dados.solicitacao_id);
+  if (!validarUuid(solicitacaoId)) return respostaPrivada(res, 400, { error: "Identificador da solicitação inválido." });
+  const solicitacao = await buscarSolicitacaoAnexo(db, solicitacaoId);
+  if (!solicitacao || !eSolicitanteNoModoPolicial(usuario, solicitacao)) return respostaPrivada(res, 404, { error: "Solicitação não encontrada." });
+  if (solicitacao.tipo !== "inclusao_horas" || solicitacao.status !== "pendente") return respostaPrivada(res, 409, { error: "Documento disponível somente para inclusão de horas pendente." });
+
+  const nome = nomeSeguroAnexoBancoHoras(dados.nome_arquivo);
+  const mime = texto(dados.mime_type);
+  const tamanho = Number(dados.tamanho_bytes);
+  const hashArquivo = texto(dados.sha256).toLowerCase();
+  const validacao = validarMetadadosAnexoBancoHoras({ nome, mime, tamanho });
+  if (validacao) return respostaPrivada(res, 400, { error: validacao });
+  if (!/^[0-9a-f]{64}$/.test(hashArquivo)) return respostaPrivada(res, 400, { error: "O hash do documento é inválido." });
+  const extensao = nome.split(".").pop().toLowerCase();
+  let anexo = await (async () => {
+    const { data, error } = await db.from("banco_horas_solicitacao_anexos")
+      .select("id,solicitacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,upload_token_expira_em,estado,criado_em")
+      .eq("solicitacao_id", solicitacaoId).maybeSingle();
+    if (error) {
+      const indisponivel = new Error(tabelaAnexoAusente(error)
+        ? "A estrutura de anexos do Banco de Horas ainda não foi instalada."
+        : "Não foi possível consultar o documento existente.");
+      if (tabelaAnexoAusente(error)) indisponivel.status = 503;
+      throw indisponivel;
+    }
+    return data;
+  })();
+
+  if (anexo?.estado === "DISPONIVEL") {
+    if (anexo.nome_arquivo !== nome || anexo.mime_type !== mime || Number(anexo.tamanho_bytes) !== tamanho || anexo.sha256 !== hashArquivo) {
+      return respostaPrivada(res, 409, { error: "Já existe um documento validado e ele não pode ser substituído." });
+    }
+    return respostaPrivada(res, 200, { anexo: anexoPublico(anexo), ja_disponivel: true });
+  }
+  if (anexo?.estado === "CANCELADO") {
+    return respostaPrivada(res, 409, { error: "O envio deste documento foi cancelado e não pode ser retomado." });
+  }
+  if (anexo && ["PENDENTE_UPLOAD", "REJEITADO"].includes(anexo.estado)
+    && (anexo.nome_arquivo !== nome || anexo.mime_type !== mime || Number(anexo.tamanho_bytes) !== tamanho || anexo.sha256 !== hashArquivo)) {
+    return respostaPrivada(res, 409, { error: "Já existe uma reserva para outro arquivo. Reenvie o documento original ou continue sem anexo." });
+  }
+  if (anexo?.estado === "REJEITADO") {
+    const expiracao = Date.parse(anexo.upload_token_expira_em || "");
+    if (!Number.isFinite(expiracao)) return respostaPrivada(res, 503, { error: "Não foi possível confirmar a expiração da autorização de envio. Procure a administração." });
+    if (Date.now() <= expiracao + 5 * 60 * 1000) return respostaPrivada(res, 409, { error: "A autorização de envio anterior ainda pode estar ativa. Aguarde a expiração antes de tentar novamente." });
+    if (!await removerObjetoAnexoSeExistir(db, anexo.objeto_path)) return respostaPrivada(res, 503, { error: "Não foi possível limpar o envio rejeitado para retomá-lo." });
+    const { data: reaberto, error: erroReabertura } = await db.from("banco_horas_solicitacao_anexos")
+      .update({ estado: "PENDENTE_UPLOAD", atualizado_em: new Date().toISOString() })
+      .eq("id", anexo.id).eq("estado", "REJEITADO")
+      .select("id,solicitacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,upload_token_expira_em,estado,criado_em").maybeSingle();
+    if (erroReabertura || !reaberto) return respostaPrivada(res, 409, { error: "O estado do documento mudou. Atualize e tente novamente." });
+    anexo = reaberto;
+  }
+  if (anexo && anexo.estado !== "PENDENTE_UPLOAD") {
+    return respostaPrivada(res, 409, { error: "O documento não pode ser substituído nesta solicitação." });
+  }
+
+  if (!anexo) {
+    const objetoPath = `${solicitacao.policial_id}/${solicitacao.id}/${randomUUID()}.${extensao}`;
+    const { data, error } = await db.from("banco_horas_solicitacao_anexos")
+      .insert({ solicitacao_id: solicitacao.id, objeto_path: objetoPath, nome_arquivo: nome, mime_type: mime, tamanho_bytes: tamanho, sha256: hashArquivo, estado: "PENDENTE_UPLOAD", criado_por: usuario.id })
+      .select("id,solicitacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,upload_token_expira_em,estado,criado_em").single();
+    if (error?.code === "23505") return respostaPrivada(res, 409, { error: "Já existe um documento associado. Atualize e tente novamente." });
+    if (error?.code === "23514" && error.message?.includes("ANEXO_SOLICITACAO_NAO_PENDENTE")) {
+      return respostaPrivada(res, 409, { error: "A solicitação deixou de estar pendente e não aceita documentos." });
+    }
+    if (error || !data) throw new Error("Não foi possível reservar o documento.");
+    anexo = data;
+  }
+
+  const { data: signed, error: erroUrl } = await db.storage.from(BUCKET_ANEXOS).createSignedUploadUrl(anexo.objeto_path, { upsert: false });
+  if (erroUrl || !signed?.signedUrl) {
+    return respostaPrivada(res, 503, { error: "O armazenamento privado não está disponível para receber documentos." });
+  }
+  const tokenExpiraEm = expiracaoTokenUpload(signed);
+  if (!tokenExpiraEm) return respostaPrivada(res, 503, { error: "Não foi possível confirmar a validade da autorização de envio." });
+  const { data: reservado, error: erroRegistroToken } = await db.from("banco_horas_solicitacao_anexos")
+    .update({ upload_token_expira_em: tokenExpiraEm, atualizado_em: new Date().toISOString() })
+    .eq("id", anexo.id).eq("estado", "PENDENTE_UPLOAD")
+    .select("id").maybeSingle();
+  if (erroRegistroToken || !reservado) {
+    return respostaPrivada(res, 409, { error: "O estado do documento mudou. Atualize antes de enviar." });
+  }
+  return respostaPrivada(res, 201, { anexo: anexoPublico(anexo), signed_url: signed.signedUrl, limite_bytes: LIMITE_ANEXO_BANCO_HORAS });
+}
+
+async function cancelarAnexoPendente(req, res, db, usuario) {
+  const solicitacaoId = texto(req.body?.solicitacao_id);
+  if (!validarUuid(solicitacaoId)) return respostaPrivada(res, 400, { error: "Identificador da solicitação inválido." });
+  const solicitacao = await buscarSolicitacaoAnexo(db, solicitacaoId);
+  if (!solicitacao || !eSolicitanteNoModoPolicial(usuario, solicitacao)) return respostaPrivada(res, 404, { error: "Solicitação não encontrada." });
+  const { data: anexo, error } = await db.from("banco_horas_solicitacao_anexos")
+    .select("id,objeto_path,estado").eq("solicitacao_id", solicitacaoId).maybeSingle();
+  if (error) {
+    if (tabelaAnexoAusente(error)) return respostaPrivada(res, 200, { sucesso: true });
+    throw new Error("Não foi possível consultar o documento pendente.");
+  }
+  if (!anexo) return respostaPrivada(res, 200, { sucesso: true });
+  if (anexo.estado === "DISPONIVEL") return respostaPrivada(res, 409, { error: "Um documento já validado não pode ser removido por esta operação." });
+  if (anexo.estado !== "CANCELADO") {
+    if (!["PENDENTE_UPLOAD", "REJEITADO"].includes(anexo.estado)) {
+      return respostaPrivada(res, 409, { error: "Este documento não pode ser cancelado." });
+    }
+    const { data: cancelado, error: erroCancelamento } = await db.from("banco_horas_solicitacao_anexos")
+      .update({ estado: "CANCELADO", atualizado_em: new Date().toISOString() })
+      .eq("id", anexo.id).eq("estado", anexo.estado)
+      .select("id").maybeSingle();
+    if (erroCancelamento || !cancelado) return respostaPrivada(res, 409, { error: "O estado do documento mudou. Atualize e tente novamente." });
+  }
+  // O token emitido continua válido até sua expiração. Preserve o tombstone e
+  // deixe a conferência manual remover o objeto após esse prazo.
+  return respostaPrivada(res, 200, { sucesso: true });
+}
+
+
+async function listarAuditoriaMovimentacoes(db, req, res, usuario) {
+  if (normalizarRole(usuario) !== "master" || usuario.modo_acesso !== "administrativo") {
+    return respostaPrivada(res, 403, { error: "Somente Master no modo administrativo pode consultar a auditoria do Banco de Horas." });
+  }
+  const pagina = Number(req.query?.pagina || 1);
+  const limite = Number(req.query?.limite || 50);
+  const policialId = texto(req.query?.policial_id);
+  const operacao = texto(req.query?.operacao).toUpperCase();
+  const inicio = texto(req.query?.de);
+  const fim = texto(req.query?.ate);
+  if (!Number.isInteger(pagina) || pagina < 1 || !Number.isInteger(limite) || limite < 1 || limite > 100
+    || (policialId && !UUID_VALIDO.test(policialId))
+    || (operacao && !["INSERT", "UPDATE", "DELETE"].includes(operacao))
+    || (inicio && !dataValida(inicio)) || (fim && !dataValida(fim))
+    || (inicio && fim && inicio > fim)) {
+    return respostaPrivada(res, 400, { error: "Filtros de auditoria inválidos." });
+  }
+  const offset = (pagina - 1) * limite;
+  let consulta = db.from("banco_horas_movimentacoes_auditoria")
+    .select("id,movimentacao_id,policial_id,operacao,ocorrido_em,ator_id,ator_tipo,ator_perfil,origem,justificativa,valores_anteriores,valores_posteriores", { count: "exact" })
+    .order("ocorrido_em", { ascending: false }).order("id", { ascending: false })
+    .range(offset, offset + limite - 1);
+  if (policialId) consulta = consulta.eq("policial_id", policialId);
+  if (operacao) consulta = consulta.eq("operacao", operacao);
+  if (inicio) consulta = consulta.gte("ocorrido_em", `${inicio}T00:00:00-03:00`);
+  if (fim) consulta = consulta.lt("ocorrido_em", new Date(Date.parse(`${fim}T00:00:00-03:00`) + 86400000).toISOString());
+  const { data, error, count } = await consulta;
+  if (error) throw error;
+  return respostaPrivada(res, 200, { eventos: data || [], total: count || 0, pagina, limite });
 }
 
 async function listarDispensasCalendario(db, usuario, res, query) {
@@ -80,12 +431,19 @@ export default async function handler(req, res) {
     const gestor = PERFIS_GESTAO.includes(normalizarRole(usuario));
 
     if (req.method === "GET") {
+      if (texto(req.query?.acao) === "auditoria_movimentacoes") {
+        return await listarAuditoriaMovimentacoes(db, req, res, usuario);
+      }
+      if (texto(req.query?.acao) === "anexo_arquivo") {
+        return await emitirArquivoAnexo(req, res, db, usuario);
+      }
       if (texto(req.query?.uso) === "permutas-calendario") {
         return await listarDispensasCalendario(db, usuario, res, req.query || {});
       }
       const solicitado = texto(req.query?.policial_id);
+      const gestorAdministrativo = gestor && usuario.modo_acesso === "administrativo";
 
-      if (!gestor && solicitado && solicitado !== usuario.id) {
+      if (!gestorAdministrativo && solicitado && solicitado !== usuario.id) {
         return respostaErro(
           res,
           403,
@@ -93,7 +451,7 @@ export default async function handler(req, res) {
         );
       }
 
-      const policialId = gestor ? solicitado || null : usuario.id;
+      const policialId = gestorAdministrativo ? solicitado || null : usuario.id;
 
       let movQuery = db
         .from("banco_horas_movimentacoes")
@@ -117,6 +475,25 @@ export default async function handler(req, res) {
 
       if (erroMov) throw erroMov;
       if (erroSol) throw erroSol;
+
+      const anexosPorSolicitacao = new Map();
+      const solicitacoesLista = solicitacoes || [];
+      for (let inicio = 0; inicio < solicitacoesLista.length; inicio += 200) {
+        const ids = solicitacoesLista.slice(inicio, inicio + 200).map((item) => item.id);
+        const { data: anexos, error: erroAnexos } = await db
+          .from("banco_horas_solicitacao_anexos")
+          .select(CAMPOS_ANEXO)
+          .in("solicitacao_id", ids);
+        if (erroAnexos && !tabelaAnexoAusente(erroAnexos)) {
+          throw new Error("Não foi possível carregar os documentos das solicitações.");
+        }
+        if (erroAnexos) break;
+        for (const item of anexos || []) anexosPorSolicitacao.set(item.solicitacao_id, anexoPublico(item));
+      }
+      const solicitacoesComAnexo = solicitacoesLista.map((item) => ({
+        ...item,
+        anexo_comprobatorio: anexosPorSolicitacao.get(item.id) || null,
+      }));
 
       const movimentacoesAtivas = movimentacoes || [];
 
@@ -142,9 +519,9 @@ export default async function handler(req, res) {
         return total;
       }, 0);
 
-      return res.status(200).json({
+      return respostaPrivada(res, 200, {
         movimentacoes: movimentacoes || [],
-        solicitacoes: solicitacoes || [],
+        solicitacoes: solicitacoesComAnexo,
         saldo: Number(saldo.toFixed(2)),
         folgas_disponiveis: Math.max(0, folgasDisponiveis),
         permissoes: {
@@ -154,6 +531,7 @@ export default async function handler(req, res) {
           excluir_movimentacao: ["master", "p1", "oficial"].includes(
             normalizarRole(usuario),
           ),
+          consultar_auditoria: normalizarRole(usuario) === "master",
         },
       });
     }
@@ -177,12 +555,14 @@ export default async function handler(req, res) {
         return respostaErro(res, 400, "Informe a movimentação a ser excluída.");
       }
 
-      const { data, error } = await db
-        .from("banco_horas_movimentacoes")
-        .delete()
-        .eq("id", movimentacaoId)
-        .select("id")
-        .maybeSingle();
+      const justificativa = texto(body?.justificativa);
+      if (justificativa.length > 2000) return respostaErro(res, 400, "A justificativa deve ter até 2.000 caracteres.");
+      const { data, error } = await db.rpc("excluir_movimentacao_banco_horas_audit_v1", {
+        p_actor_id: usuario.id,
+        p_actor_role: normalizarRole(usuario),
+        p_movimentacao_id: movimentacaoId,
+        p_justificativa: justificativa || null,
+      });
 
       if (error) throw error;
 
@@ -192,7 +572,7 @@ export default async function handler(req, res) {
 
       return res.status(200).json({
         sucesso: true,
-        movimentacao_id: data.id,
+        movimentacao_id: typeof data === "string" ? data : data.id,
       });
     }
 
@@ -202,6 +582,10 @@ export default async function handler(req, res) {
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         return respostaErro(res, 400, "Dados inválidos.");
       }
+
+      if (body.acao === "anexo_reservar") return await reservarAnexo(req, res, db, usuario);
+      if (body.acao === "anexo_validar_upload") return await validarUploadAnexo(req, res, db, usuario);
+      if (body.acao === "anexo_cancelar") return await cancelarAnexoPendente(req, res, db, usuario);
 
       if (body.acao === "movimentar") {
         if (!["master", "p1"].includes(normalizarRole(usuario))) {
@@ -239,25 +623,19 @@ export default async function handler(req, res) {
           );
         }
 
-        const { data, error } = await db
-          .from("banco_horas_movimentacoes")
-          .insert({
-            policial_id: policialId,
-            tipo,
-            horas,
-            quantidade_folgas: 0,
-            descricao,
-            data_referencia: texto(body.data_referencia) || null,
-            turno,
-            turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
-            registrado_por: usuario.id,
-          })
-          .select("*")
-          .single();
+        const { data, error } = await db.rpc("registrar_movimentacao_banco_horas_audit_v1", {
+          p_actor_id: usuario.id,
+          p_actor_role: normalizarRole(usuario),
+          p_payload: {
+            policial_id: policialId, tipo, horas, quantidade_folgas: 0,
+            descricao, data_referencia: texto(body.data_referencia) || null,
+            turno, turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
+          },
+        });
 
         if (error) throw error;
 
-        return res.status(201).json({ movimentacao: data });
+        return res.status(201).json({ movimentacao: rpcLinha(data) });
       }
 
       if (body.acao === "conceder_folga") {
@@ -287,24 +665,16 @@ export default async function handler(req, res) {
           );
         }
 
-        const { data, error } = await db
-          .from("banco_horas_movimentacoes")
-          .insert({
-            policial_id: policialId,
-            tipo: "concessao_folga",
-            horas: 0,
-            quantidade_folgas: quantidade,
-            descricao,
-            data_referencia: texto(body.data_referencia) || null,
-            turno: null,
-            registrado_por: usuario.id,
-          })
-          .select("*")
-          .single();
+        const { data, error } = await db.rpc("conceder_folga_banco_horas_audit_v1", {
+          p_actor_id: usuario.id,
+          p_actor_role: normalizarRole(usuario),
+          p_payload: { policial_id: policialId, quantidade_folgas: quantidade,
+            descricao, data_referencia: texto(body.data_referencia) || null },
+        });
 
         if (error) throw error;
 
-        return res.status(201).json({ movimentacao: data });
+        return res.status(201).json({ movimentacao: rpcLinha(data) });
       }
 
       if (body.acao === "utilizar_folga") {
@@ -347,18 +717,13 @@ export default async function handler(req, res) {
           );
         }
 
-        const { data, error } = await db.rpc(
-          "registrar_utilizacao_folga_banco_horas_v2",
-          {
-            p_policial_id: policialId,
-            p_data_referencia: dataReferencia,
-            p_horas_servico: horasServico,
-            p_turno: turno,
-            p_turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
-            p_descricao: descricao,
-            p_registrado_por: usuario.id,
-          },
-        );
+        const { data, error } = await db.rpc("utilizar_folga_banco_horas_audit_v1", {
+          p_actor_id: usuario.id, p_actor_role: normalizarRole(usuario),
+          p_policial_id: policialId, p_data_referencia: dataReferencia,
+          p_horas_servico: horasServico, p_turno: turno,
+          p_turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
+          p_descricao: descricao,
+        });
 
         if (error) {
           if (error.message?.includes("FOLGA_INDISPONIVEL")) {
@@ -376,7 +741,7 @@ export default async function handler(req, res) {
           throw error;
         }
 
-        return res.status(201).json({ movimentacao: data });
+        return res.status(201).json({ movimentacao: rpcLinha(data) });
       }
 
       if (usuario.modo_acesso !== "policial") {
@@ -554,34 +919,30 @@ export default async function handler(req, res) {
           );
         }
 
-        const { data, error } = await db
-          .from("banco_horas_movimentacoes")
-          .update({
-            tipo,
-            horas,
-            quantidade_folgas: eConcessaoFolga ? quantidadeFolgas : 0,
-            descricao,
-            data_referencia: dataReferencia,
+        const justificativa = texto(body.justificativa);
+        if (justificativa.length > 2000) return respostaErro(res, 400, "A justificativa deve ter até 2.000 caracteres.");
+        const { data, error } = await db.rpc("editar_movimentacao_banco_horas_audit_v1", {
+          p_actor_id: usuario.id, p_actor_role: normalizarRole(usuario),
+          p_movimentacao_id: movimentacaoId,
+          p_payload: {
+            tipo, horas, quantidade_folgas: eConcessaoFolga ? quantidadeFolgas : 0,
+            descricao, data_referencia: dataReferencia,
             turno: eConcessaoFolga ? null : turno,
-            turno_descricao: eConcessaoFolga
-              ? null
-              : turno === "OUTRO"
-                ? turnoDescricao
-                : null,
-          })
-          .eq("id", movimentacaoId)
-          .select("*")
-          .maybeSingle();
+            turno_descricao: eConcessaoFolga ? null : turno === "OUTRO" ? turnoDescricao : null,
+          },
+          p_justificativa: justificativa || null,
+        });
 
         if (error) throw error;
 
-        if (!data) {
+        const movimentacaoAtualizada = rpcLinha(data);
+        if (!movimentacaoAtualizada) {
           return respostaErro(res, 404, "Movimentação não encontrada.");
         }
 
         return res.status(200).json({
           sucesso: true,
-          movimentacao: data,
+          movimentacao: movimentacaoAtualizada,
         });
       }
 
@@ -654,6 +1015,9 @@ export default async function handler(req, res) {
 
     return respostaErro(res, 405, "Método não permitido.");
   } catch (error) {
+    if (error?.status === 503) {
+      return respostaPrivada(res, 503, { error: error.message || "A estrutura de anexos não está disponível." });
+    }
     console.error("Erro na API do Banco de Horas:", error);
 
     return respostaErro(
