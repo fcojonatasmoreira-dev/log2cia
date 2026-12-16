@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,10 +14,10 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { getPoliciaisBancoHoras } from "../services/policiaisService";
-import { Skeleton, SkeletonCard, SkeletonTable } from "../components/ui/Skeleton";
+import { Skeleton, SkeletonCard } from "../components/ui/Skeleton";
 import HistoricoAuditoria from "../components/banco-horas/HistoricoAuditoria";
-import BancoHorasSolicitanteModal from "../components/banco-horas/BancoHorasSolicitanteModal.jsx";
 import HistoricoAdministrativoSolicitacao from "../components/banco-horas/HistoricoAdministrativoSolicitacao.jsx";
+import AnexoSolicitacao from "../components/banco-horas/AnexoSolicitacao.jsx";
 
 const dataBR = (valor) => {
   if (!valor) return "—";
@@ -42,29 +42,65 @@ const dataBR = (valor) => {
 };
 const horasBR = (valor) =>
   `${Number(valor || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} h`;
+const rotuloMovimentacao = (tipo) => ({
+  credito: "Inclusão de horas",
+  debito: "Débito de horas",
+  ajuste_zeragem: "Ajuste de saldo",
+  concessao_folga: "Concessão de folga",
+  utilizacao_folga: "Utilização de folga",
+}[tipo] || "Movimentação");
+const dataHoraBR = (valor) => {
+  if (!valor) return "Sem registro";
+  const data = new Date(valor);
+  return Number.isNaN(data.getTime()) ? "Sem registro" : data.toLocaleString("pt-BR", { timeZone: "America/Fortaleza" });
+};
+const dataFiltroMovimentacao = (item) => {
+  const valor = item.created_at || item.data_referencia || item.data_beneficio;
+  if (!valor) return "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(String(valor))) return String(valor);
+  const data = new Date(valor);
+  if (Number.isNaN(data.getTime())) return "";
+  const partes = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Fortaleza",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(data);
+  const campos = Object.fromEntries(partes.map(({ type, value }) => [type, value]));
+  return `${campos.year}-${campos.month}-${campos.day}`;
+};
+const MOVIMENTACOES_VAZIAS = [];
 
 export default function BancoHoras() {
   const navigate = useNavigate();
   const [solicitacoes, setSolicitacoes] = useState([]);
   const [policiais, setPoliciais] = useState([]);
   const [movimentacoes, setMovimentacoes] = useState([]);
+  const [abaAtiva, setAbaAtiva] = useState("solicitacoes");
   const [filtro, setFiltro] = useState("pendente");
   const [filtroTipo, setFiltroTipo] = useState("todos");
+  const [filtroHistorico, setFiltroHistorico] = useState("todas");
+  const [policialConsultaId, setPolicialConsultaId] = useState("");
+  const [consultaIndividual, setConsultaIndividual] = useState(null);
+  const [consultandoIndividual, setConsultandoIndividual] = useState(false);
+  const [erroConsultaIndividual, setErroConsultaIndividual] = useState("");
+  const [filtroMovimentacao, setFiltroMovimentacao] = useState("todas");
+  const [movimentacaoDe, setMovimentacaoDe] = useState("");
+  const [movimentacaoAte, setMovimentacaoAte] = useState("");
+  const [paginaExtrato, setPaginaExtrato] = useState(1);
+  const consultaIndividualRequestRef = useRef(0);
   const [carregando, setCarregando] = useState(true);
   const [dadosCarregados, setDadosCarregados] = useState(false);
   const [analisando, setAnalisando] = useState("");
   const [erro, setErro] = useState("");
   const [sucesso, setSucesso] = useState("");
   const [pareceres, setPareceres] = useState({});
-  const [buscaPolicial, setBuscaPolicial] = useState("");
-  const [policialSelecionado, setPolicialSelecionado] = useState("");
   const [podeExcluirMovimentacao, setPodeExcluirMovimentacao] = useState(false);
   const [podeEditarMovimentacao, setPodeEditarMovimentacao] = useState(false);
   const [podeConsultarAuditoria, setPodeConsultarAuditoria] = useState(false);
   const [excluindoMovimentacao, setExcluindoMovimentacao] = useState("");
   const [editandoMovimentacao, setEditandoMovimentacao] = useState(null);
   const [salvandoEdicao, setSalvandoEdicao] = useState(false);
-  const [solicitacaoSaldo, setSolicitacaoSaldo] = useState(null);
   const [historicoAdministrativoAberto, setHistoricoAdministrativoAberto] = useState("");
 
   const carregar = useCallback(async () => {
@@ -106,55 +142,41 @@ export default function BancoHoras() {
       && (filtroTipo === "todos" || s.tipo === filtroTipo)),
     [solicitacoes, filtro, filtroTipo],
   );
-  const consultaPoliciais = useMemo(() => {
-    const termo = buscaPolicial.trim().toLocaleLowerCase("pt-BR");
-    return policiais
-      .filter((p) =>
-        [
-          p.nome_guerra,
-          p.nome_completo,
-          p.numeral,
-          p.matricula,
-          p.posto_graduacao,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLocaleLowerCase("pt-BR")
-          .includes(termo),
-      )
-      .map((p) => {
-        const movimentos = movimentacoes.filter((m) => m.policial_id === p.id);
-        const saldo = movimentos.reduce((total, m) => {
-          const horas = Number(m.horas || 0);
-          if (m.tipo === "credito") return total + horas;
-          if (m.tipo === "debito") return total - horas;
-          if (m.tipo === "ajuste_zeragem") return total + horas;
-          return total;
-        }, 0);
-        const folgas = movimentos.reduce((total, m) => {
-          if (m.tipo === "concessao_folga")
-            return total + Number(m.quantidade_folgas || 0);
-          if (m.tipo === "utilizacao_folga")
-            return total - Number(m.quantidade_folgas || 0);
-          return total;
-        }, 0);
-        return {
-          ...p,
-          saldo: Number(saldo.toFixed(2)),
-          folgas: Math.max(0, folgas),
-          movimentos,
-        };
-      })
-      .sort((a, b) =>
-        (a.nome_guerra || a.nome_completo || "").localeCompare(
-          b.nome_guerra || b.nome_completo || "",
-          "pt-BR",
-        ),
-      );
-  }, [policiais, movimentacoes, buscaPolicial]);
-  const policialDetalhado = consultaPoliciais.find(
-    (p) => p.id === policialSelecionado,
+  const pendenciasPorCategoria = useMemo(() => {
+    const pendentes = solicitacoes.filter((item) => item.status === "pendente");
+    return {
+      dispensa: pendentes.filter((item) => item.tipo === "dispensa").length,
+      inclusao_horas: pendentes.filter((item) => item.tipo === "inclusao_horas").length,
+      folga: pendentes.filter((item) => item.tipo === "folga").length,
+    };
+  }, [solicitacoes]);
+  const decisoes = useMemo(
+    () => solicitacoes.filter((item) =>
+      ["deferida", "indeferida"].includes(item.status)
+      && (filtroHistorico === "todas" || item.status === filtroHistorico)),
+    [solicitacoes, filtroHistorico],
   );
+  const movimentacoesIndividuais = consultaIndividual?.movimentacoes || MOVIMENTACOES_VAZIAS;
+  const extratoFiltrado = useMemo(() => movimentacoesIndividuais.filter((item) => {
+    const tipo = String(item.tipo || "");
+    const data = dataFiltroMovimentacao(item);
+    const correspondeTipo = filtroMovimentacao === "todas" || tipo === filtroMovimentacao;
+    const correspondeInicio = !movimentacaoDe || data >= movimentacaoDe;
+    const correspondeFim = !movimentacaoAte || data <= movimentacaoAte;
+    return correspondeTipo && correspondeInicio && correspondeFim;
+  }), [movimentacoesIndividuais, filtroMovimentacao, movimentacaoDe, movimentacaoAte]);
+  const paginasExtrato = Math.max(1, Math.ceil(extratoFiltrado.length / 10));
+  const movimentosPagina = extratoFiltrado.slice((paginaExtrato - 1) * 10, paginaExtrato * 10);
+  const policialConsultado = policiaisPorId.get(policialConsultaId);
+  const abaAtual = abaAtiva === "auditoria" && !podeConsultarAuditoria
+    ? "solicitacoes"
+    : abaAtiva;
+  const abas = [
+    ["solicitacoes", "Solicitações", solicitacoes.filter((item) => item.status === "pendente").length],
+    ["saldos", "Saldos e movimentações", null],
+    ["historico", "Histórico de decisões", decisoes.length],
+    ...(podeConsultarAuditoria ? [["auditoria", "Auditoria", null]] : []),
+  ];
 
   const excluirMovimentacao = async (movimentacao) => {
     if (
@@ -295,6 +317,45 @@ export default function BancoHoras() {
     }
   };
 
+  const consultarBancoIndividual = async (policialId = policialConsultaId) => {
+    if (!policialId) {
+      setErroConsultaIndividual("Selecione um policial para consultar o Banco de Horas.");
+      return;
+    }
+    const requestId = ++consultaIndividualRequestRef.current;
+    setPolicialConsultaId(policialId);
+    setAbaAtiva("saldos");
+    setConsultandoIndividual(true);
+    setErroConsultaIndividual("");
+    setConsultaIndividual(null);
+    setPaginaExtrato(1);
+    try {
+      const query = new URLSearchParams({ policial_id: policialId });
+      const response = await fetch(`/api/banco-horas?${query}`, { credentials: "include" });
+      const json = await response.json().catch(() => ({}));
+      if (requestId !== consultaIndividualRequestRef.current) return;
+      if (!response.ok) throw new Error(json.error || "Não foi possível consultar este Banco de Horas.");
+      setConsultaIndividual({
+        saldo: json.saldo,
+        folgas_disponiveis: json.folgas_disponiveis,
+        movimentacoes: Array.isArray(json.movimentacoes) ? json.movimentacoes : [],
+      });
+    } catch (error) {
+      if (requestId === consultaIndividualRequestRef.current) {
+        setErroConsultaIndividual(error.message || "Não foi possível consultar este Banco de Horas.");
+      }
+    } finally {
+      if (requestId === consultaIndividualRequestRef.current) setConsultandoIndividual(false);
+    }
+  };
+
+  const limparFiltrosExtrato = () => {
+    setFiltroMovimentacao("todas");
+    setMovimentacaoDe("");
+    setMovimentacaoAte("");
+    setPaginaExtrato(1);
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
@@ -342,8 +403,43 @@ export default function BancoHoras() {
           {sucesso}
         </div>
       )}
-      {podeConsultarAuditoria && <HistoricoAuditoria policiais={policiais} />}
-      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+      <div role="tablist" aria-label="Áreas do Banco de Horas" className="flex gap-1 overflow-x-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-sm">
+        {abas.map(([id, rotulo, total]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            id={`aba-banco-horas-${id}`}
+            aria-selected={abaAtual === id}
+            aria-controls={`painel-banco-horas-${id}`}
+            onClick={() => setAbaAtiva(id)}
+            className={`flex min-h-11 shrink-0 items-center gap-2 rounded-xl px-3.5 py-2 text-sm font-semibold transition-colors sm:px-4 ${abaAtual === id ? "bg-blue-700 text-white shadow-sm" : "text-slate-600 hover:bg-blue-50 hover:text-blue-800"}`}
+          >
+            {rotulo}
+            {total !== null && <span className={`rounded-full px-2 py-0.5 text-xs ${abaAtual === id ? "bg-white/20 text-white" : "bg-slate-100 text-slate-600"}`}>{total}</span>}
+          </button>
+        ))}
+      </div>
+      {abaAtual === "auditoria" && podeConsultarAuditoria && (
+        <div id="painel-banco-horas-auditoria" role="tabpanel" aria-labelledby="aba-banco-horas-auditoria">
+          <HistoricoAuditoria policiais={policiais} />
+        </div>
+      )}
+      {abaAtual === "solicitacoes" && (
+        <div id="painel-banco-horas-solicitacoes" role="tabpanel" aria-labelledby="aba-banco-horas-solicitacoes" className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-3">
+            {[
+              ["Dispensas pendentes", pendenciasPorCategoria.dispensa, "border-blue-200 bg-blue-50 text-blue-800"],
+              ["Inclusões de horas pendentes", pendenciasPorCategoria.inclusao_horas, "border-sky-200 bg-sky-50 text-sky-800"],
+              ["Concessões de folgas pendentes", pendenciasPorCategoria.folga, "border-emerald-200 bg-emerald-50 text-emerald-800"],
+            ].map(([rotulo, total, cores]) => (
+              <article key={rotulo} className={`rounded-2xl border p-4 ${cores}`}>
+                <p className="text-xs font-semibold uppercase tracking-wide opacity-80">{rotulo}</p>
+                <p className="mt-1 text-2xl font-extrabold" aria-live="polite">{carregando && !dadosCarregados ? "—" : total}</p>
+              </article>
+            ))}
+          </div>
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center gap-2">
             <Clock3 className="w-5 h-5 text-slate-500" />
@@ -396,18 +492,16 @@ export default function BancoHoras() {
               const pendente = s.status === "pendente";
               return (
                 <article key={s.id} className="p-4 space-y-3">
-                  <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-2">
+                  <div className="flex flex-col gap-3 border-b border-slate-100 pb-3 md:flex-row md:items-start md:justify-between">
                     <div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="font-bold text-slate-800">
+                        <h3 className="text-base font-bold text-slate-900">
                           {p?.posto_graduacao ? `${p.posto_graduacao} ` : ""}
                           {p?.nome_guerra ||
                             p?.nome_completo ||
                             "Policial não localizado"}
                         </h3>
-                        <span className="text-xs text-slate-500">
-                          {p?.matricula || ""}
-                        </span>
+                        {p?.matricula && <span className="text-xs text-slate-500">Matrícula {p.matricula}</span>}
                         <span
                           className={`px-2 py-1 rounded-lg text-xs font-bold ${s.status === "pendente" ? "bg-amber-100 text-amber-700" : s.status === "deferida" ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"}`}
                         >
@@ -453,14 +547,14 @@ export default function BancoHoras() {
                         </p>
                       )}
                     </div>
-                    <span className="text-xs text-slate-400">
+                    <span className="shrink-0 text-xs text-slate-500">
                       Solicitada em{" "}
                       {s.created_at
                         ? new Date(s.created_at).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" })
                         : "Sem registro"}
                     </span>
                   </div>
-                  <div className="rounded-xl bg-slate-50 p-3">
+                  <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-3">
                     <p className="text-xs font-bold uppercase text-slate-500 mb-1">
                       Justificativa
                     </p>
@@ -468,15 +562,21 @@ export default function BancoHoras() {
                       {s.justificativa || "—"}
                     </p>
                   </div>
+                  {s.tipo === "inclusao_horas" && (
+                    <div className="rounded-xl border border-slate-200 p-3">
+                      <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Comprovante</p>
+                      <AnexoSolicitacao anexo={s.anexo_comprobatorio} solicitacaoId={s.id} aoAtualizar={carregar} />
+                    </div>
+                  )}
                   <div className="flex flex-wrap gap-2">
-                    <button type="button" onClick={() => setSolicitacaoSaldo(s)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-200 dark:hover:bg-blue-950">
+                    <button type="button" onClick={() => void consultarBancoIndividual(s.policial_id)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100">
                       <Eye aria-hidden="true" className="h-4 w-4" /> Ver Banco de Horas
                     </button>
-                    <button type="button" aria-expanded={historicoAdministrativoAberto === s.id} onClick={() => setHistoricoAdministrativoAberto((atual) => atual === s.id ? "" : s.id)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-200 dark:hover:bg-slate-800">
+                    <button type="button" aria-expanded={historicoAdministrativoAberto === s.id} onClick={() => setHistoricoAdministrativoAberto((atual) => atual === s.id ? "" : s.id)} className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-blue-50">
                       <History aria-hidden="true" className="h-4 w-4" /> {historicoAdministrativoAberto === s.id ? "Fechar histórico" : "Histórico administrativo"}
                     </button>
                   </div>
-                  {historicoAdministrativoAberto === s.id && <HistoricoAdministrativoSolicitacao solicitacao={s} solicitante={p} analisador={policiaisPorId.get(s.analisada_por)} movimentacoes={movimentacoes} aoAtualizar={carregar} />}
+                  {historicoAdministrativoAberto === s.id && <HistoricoAdministrativoSolicitacao solicitacao={s} solicitante={p} analisador={policiaisPorId.get(s.analisada_por)} movimentacoes={movimentacoes} aoAtualizar={carregar} mostrarAnexo={false} />}
                   {pendente && (
                     <div className="space-y-2">
                       <label className="block text-xs font-bold uppercase text-slate-500">
@@ -520,215 +620,203 @@ export default function BancoHoras() {
             })}
           </div>
         )}
-      </section>
-      <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-          <div>
-            <h2 className="font-bold text-slate-800">
-              Consulta do Banco de Horas do efetivo
-            </h2>
-            <p className="text-xs text-slate-500 mt-1">
-              Consulte o saldo individual e o histórico de movimentações dos
-              policiais.
-            </p>
-          </div>
-          <div className="relative w-full sm:max-w-sm">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-            <input
-              value={buscaPolicial}
-              onChange={(e) => setBuscaPolicial(e.target.value)}
-              placeholder="Buscar por nome, numeral ou matrícula..."
-              className="w-full rounded-xl border border-slate-300 pl-9 pr-3 py-2 text-sm outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
+          </section>
         </div>
-        {carregando && !dadosCarregados ? (
-          <div className="p-4" aria-busy="true" aria-label="Carregando saldos do efetivo">
-            <SkeletonTable rows={5} columns={6} />
-          </div>
-        ) : erro && !dadosCarregados ? null : consultaPoliciais.length === 0 ? (
-          <p className="p-5 text-sm text-slate-500">
-            Nenhum policial encontrado.
-          </p>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-                <tr>
-                  <th className="text-left p-3">Policial</th>
-                  <th className="text-left p-3">Matrícula</th>
-                  <th className="text-right p-3">Saldo atual</th>
-                  <th className="text-right p-3">Folgas</th>
-                  <th className="text-right p-3">Movimentações</th>
-                  <th className="text-right p-3">Ação</th>
-                </tr>
-              </thead>
-              <tbody>
-                {consultaPoliciais.map((p) => (
-                  <tr
-                    key={p.id}
-                    className="border-t border-slate-100 hover:bg-slate-50/70"
-                  >
-                    <td className="p-3 font-semibold text-slate-800">
-                      {p.posto_graduacao ? `${p.posto_graduacao} ` : ""}
-                      {p.nome_guerra || p.nome_completo || "Policial sem nome"}
-                    </td>
-                    <td className="p-3 text-slate-600">{p.matricula || "—"}</td>
-                    <td
-                      className={`p-3 text-right font-bold ${p.saldo < 0 ? "text-rose-700" : "text-emerald-700"}`}
-                    >
-                      {horasBR(p.saldo)}
-                    </td>
-                    <td className="p-3 text-right font-bold text-slate-700">
-                      {p.folgas}
-                    </td>
-                    <td className="p-3 text-right text-slate-600">
-                      {p.movimentos.length}
-                    </td>
-                    <td className="p-3 text-right">
-                      <button
-                        onClick={() =>
-                          setPolicialSelecionado(
-                            policialSelecionado === p.id ? "" : p.id,
-                          )
-                        }
-                        className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                      >
-                        {policialSelecionado === p.id
-                          ? "Fechar histórico"
-                          : "Ver histórico"}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {policialDetalhado && (
-          <div className="border-t border-slate-200 p-4 space-y-3">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div>
-                <h3 className="font-bold text-slate-800">
-                  Histórico:{" "}
-                  {policialDetalhado.nome_guerra ||
-                    policialDetalhado.nome_completo}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Matrícula: {policialDetalhado.matricula || "—"}
-                </p>
-              </div>
-              <div className="text-right text-lg font-extrabold text-slate-900">
-                <div>Saldo: {horasBR(policialDetalhado.saldo)}</div>
-                <div className="text-sm text-slate-500">
-                  Folgas disponíveis: {policialDetalhado.folgas}
+      )}
+      {abaAtual === "saldos" && (
+        <div id="painel-banco-horas-saldos" role="tabpanel" aria-labelledby="aba-banco-horas-saldos">
+          <section className="space-y-5 rounded-2xl border border-blue-100 bg-white p-4 shadow-sm sm:p-6">
+            <header>
+              <h2 className="text-lg font-bold text-slate-900">Banco de Horas individual</h2>
+              <p className="mt-1 text-sm text-slate-600">Consulte saldo, folgas e o extrato de movimentações de um policial.</p>
+            </header>
+            <form onSubmit={(event) => { event.preventDefault(); void consultarBancoIndividual(); }} className="grid gap-3 border-b border-blue-100 pb-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+              <label className="text-sm font-semibold text-slate-800">
+                Policial
+                <select value={policialConsultaId} onChange={(event) => { consultaIndividualRequestRef.current += 1; setConsultandoIndividual(false); setPolicialConsultaId(event.target.value); setConsultaIndividual(null); setErroConsultaIndividual(""); }} className="mt-1 block min-h-11 w-full rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100">
+                  <option value="">Selecione um policial</option>
+                  {[...policiais].sort((a, b) => (a.nome_guerra || a.nome_completo || "").localeCompare(b.nome_guerra || b.nome_completo || "", "pt-BR")).map((policial) => (
+                    <option key={policial.id} value={policial.id}>{policial.posto_graduacao ? policial.posto_graduacao + " " : ""}{policial.nome_guerra || policial.nome_completo || "Policial sem identificação"}{policial.matricula ? " · Matrícula " + policial.matricula : ""}</option>
+                  ))}
+                </select>
+              </label>
+              <button type="submit" disabled={!policialConsultaId || consultandoIndividual} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 py-2 text-sm font-bold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50">
+                <Search aria-hidden="true" className="h-4 w-4" />{consultandoIndividual ? "Consultando..." : "Consultar"}
+              </button>
+            </form>
+            {erroConsultaIndividual && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{erroConsultaIndividual}</p>}
+            {consultandoIndividual && <p role="status" className="rounded-xl bg-blue-50 p-4 text-sm text-slate-700">Carregando o Banco de Horas individual...</p>}
+            {consultaIndividual && !consultandoIndividual && (
+              <>
+                <div className="grid gap-3 border-b border-blue-100 pb-5 md:grid-cols-[minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1fr)]">
+                  <div className="flex min-h-24 items-center gap-3 rounded-2xl border border-blue-100 bg-blue-50/60 p-4">
+                    <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-white text-blue-700"><Eye aria-hidden="true" className="h-6 w-6" /></div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold uppercase tracking-wide text-slate-600">Policial</p>
+                      <p className="mt-1 truncate font-bold text-slate-900">{policialConsultado?.posto_graduacao ? policialConsultado.posto_graduacao + " " : ""}{policialConsultado?.nome_guerra || policialConsultado?.nome_completo || "Sem registro de identificação"}</p>
+                      {policialConsultado?.matricula && <p className="mt-0.5 text-xs text-slate-600">Matrícula {policialConsultado.matricula}</p>}
+                    </div>
+                  </div>
+                  <article className="flex min-h-24 items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50 p-4">
+                    <div><p className="text-sm font-bold text-slate-800">Saldo de horas</p><p className="mt-1 text-xs text-slate-600">Créditos e débitos registrados</p></div>
+                    <strong className="text-2xl font-extrabold text-emerald-800">{consultaIndividual.saldo === null || consultaIndividual.saldo === undefined ? "Sem registro" : horasBR(consultaIndividual.saldo)}</strong>
+                  </article>
+                  <article className="flex min-h-24 items-center justify-between gap-3 rounded-2xl border border-blue-200 bg-blue-50 p-4">
+                    <div><p className="text-sm font-bold text-slate-800">Folgas disponíveis</p><p className="mt-1 text-xs text-slate-600">Concessões e utilizações registradas</p></div>
+                    <strong className="text-2xl font-extrabold text-blue-800">{consultaIndividual.folgas_disponiveis === null || consultaIndividual.folgas_disponiveis === undefined ? "Sem registro" : Number(consultaIndividual.folgas_disponiveis)}</strong>
+                  </article>
                 </div>
+                <section aria-labelledby="extrato-banco-horas-titulo" className="space-y-3">
+                  <div>
+                    <h3 id="extrato-banco-horas-titulo" className="text-base font-bold text-slate-900">Movimentações</h3>
+                    <p className="mt-1 text-xs text-slate-600">Horas e folgas aparecem em colunas separadas. O extrato usa os registros retornados pela API do Banco de Horas.</p>
+                  </div>
+                  <div className="grid gap-3 rounded-xl bg-blue-50/60 p-3 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_1.2fr_auto] lg:items-end">
+                    <label className="text-xs font-semibold text-slate-800">De
+                      <input type="date" aria-label="Movimentações desde" value={movimentacaoDe} max={movimentacaoAte || undefined} onChange={(event) => { setMovimentacaoDe(event.target.value); setPaginaExtrato(1); }} className="mt-1 block min-h-10 w-full rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm text-slate-900" />
+                    </label>
+                    <label className="text-xs font-semibold text-slate-800">Até
+                      <input type="date" aria-label="Movimentações até" value={movimentacaoAte} min={movimentacaoDe || undefined} onChange={(event) => { setMovimentacaoAte(event.target.value); setPaginaExtrato(1); }} className="mt-1 block min-h-10 w-full rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm text-slate-900" />
+                    </label>
+                    <label className="text-xs font-semibold text-slate-800">Tipo de movimentação
+                      <select aria-label="Filtrar movimentações por tipo" value={filtroMovimentacao} onChange={(event) => { setFiltroMovimentacao(event.target.value); setPaginaExtrato(1); }} className="mt-1 block min-h-10 w-full rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm text-slate-900">
+                        <option value="todas">Todas</option>
+                        <option value="credito">Inclusão de horas</option>
+                        <option value="debito">Débito de horas</option>
+                        <option value="ajuste_zeragem">Ajuste de saldo</option>
+                        <option value="concessao_folga">Concessão de folga</option>
+                        <option value="utilizacao_folga">Utilização de folga</option>
+                      </select>
+                    </label>
+                    <button type="button" onClick={limparFiltrosExtrato} className="min-h-10 rounded-lg border border-blue-200 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-blue-50">Limpar filtros</button>
+                  </div>
+                  {movimentacoesIndividuais.length === 0 ? (
+                    <p className="rounded-xl border border-blue-100 bg-white p-4 text-sm text-slate-600">Nenhuma movimentação registrada para este policial.</p>
+                  ) : extratoFiltrado.length === 0 ? (
+                    <p className="rounded-xl border border-blue-100 bg-white p-4 text-sm text-slate-600">Nenhuma movimentação corresponde aos filtros.</p>
+                  ) : (
+                    <>
+                      <div className="overflow-x-auto rounded-xl border border-blue-100">
+                        <table className="w-full min-w-[900px] text-left text-xs">
+                          <thead className="bg-blue-50 text-[11px] uppercase tracking-wide text-slate-700">
+                            <tr><th scope="col" className="px-3 py-3">Data</th><th scope="col" className="px-3 py-3">Movimentação</th><th scope="col" className="px-3 py-3">Descrição</th><th scope="col" className="px-3 py-3 text-right">Horas</th><th scope="col" className="px-3 py-3 text-right">Folgas</th><th scope="col" className="px-3 py-3">Responsável</th><th scope="col" className="px-3 py-3">Detalhes</th>{(podeEditarMovimentacao || podeExcluirMovimentacao) && <th scope="col" className="px-3 py-3 text-right">Ações</th>}</tr>
+                          </thead>
+                          <tbody className="divide-y divide-blue-100 bg-white">
+                            {movimentosPagina.map((item) => {
+                              const eMovimentoFolga = ["concessao_folga", "utilizacao_folga"].includes(item.tipo);
+                              const temHoras = item.horas !== null && item.horas !== undefined && Number.isFinite(Number(item.horas));
+                              const horas = Number(item.horas);
+                              const horasExibidas = !temHoras ? "Sem registro" : item.tipo === "debito" ? "−" + horasBR(Math.abs(horas)) : item.tipo === "credito" ? "+" + horasBR(Math.abs(horas)) : horas < 0 ? "−" + horasBR(Math.abs(horas)) : horas > 0 ? "+" + horasBR(horas) : horasBR(0);
+                              const temFolgas = item.quantidade_folgas !== null && item.quantidade_folgas !== undefined && Number.isFinite(Number(item.quantidade_folgas));
+                              const quantidadeFolgas = Number(item.quantidade_folgas);
+                              const folgasExibidas = !eMovimentoFolga ? "—" : !temFolgas ? "Sem registro" : item.tipo === "utilizacao_folga" ? "−" + Math.abs(quantidadeFolgas) : "+" + Math.abs(quantidadeFolgas);
+                              const responsavel = policiaisPorId.get(item.registrado_por);
+                              const nomeResponsavel = responsavel ? (responsavel.posto_graduacao ? responsavel.posto_graduacao + " " : "") + (responsavel.nome_guerra || responsavel.nome_completo || "Sem registro") : "Sem registro";
+                              return (
+                                <tr key={item.id} className="align-top text-slate-800 hover:bg-blue-50/40">
+                                  <td className="whitespace-nowrap px-3 py-3">{item.created_at ? dataHoraBR(item.created_at) : dataBR(item.data_referencia || item.data_beneficio)}</td>
+                                  <td className="px-3 py-3 font-semibold">{rotuloMovimentacao(item.tipo)}</td>
+                                  <td className="max-w-xs px-3 py-3">{item.descricao || "Sem descrição registrada"}</td>
+                                  <td className={'whitespace-nowrap px-3 py-3 text-right font-bold ' + (eMovimentoFolga ? 'text-slate-400' : 'text-emerald-800')}>{eMovimentoFolga ? "—" : horasExibidas}</td>
+                                  <td className={'whitespace-nowrap px-3 py-3 text-right font-bold ' + (!eMovimentoFolga ? 'text-slate-400' : item.tipo === 'utilizacao_folga' ? 'text-rose-700' : 'text-emerald-800')}>{folgasExibidas}</td>
+                                  <td className="px-3 py-3">{nomeResponsavel}</td>
+                                  <td className="px-3 py-3">
+                                    <details>
+                                      <summary className="cursor-pointer font-semibold text-blue-700 hover:underline">Ver detalhes</summary>
+                                      <dl className="mt-2 min-w-48 space-y-1 rounded-lg border border-blue-100 bg-white p-3 text-[11px]">
+                                        <div><dt className="inline font-semibold text-slate-600">Data de referência: </dt><dd className="inline text-slate-800">{dataBR(item.data_referencia)}</dd></div>
+                                        {item.data_beneficio && <div><dt className="inline font-semibold text-slate-600">Data do benefício: </dt><dd className="inline text-slate-800">{dataBR(item.data_beneficio)}</dd></div>}
+                                        {item.turno && <div><dt className="inline font-semibold text-slate-600">Turno: </dt><dd className="inline text-slate-800">{item.turno === "OUTRO" ? item.turno_descricao || "Outros" : item.turno}</dd></div>}
+                                        {item.solicitacao_id && <div className="text-slate-600">Movimentação vinculada a uma solicitação.</div>}
+                                      </dl>
+                                    </details>
+                                  </td>
+                                  {(podeEditarMovimentacao || podeExcluirMovimentacao) && (
+                                    <td className="px-3 py-3 text-right">
+                                      <div className="inline-flex items-center gap-2">
+                                        {podeEditarMovimentacao && ["credito", "debito", "concessao_folga"].includes(item.tipo) && (
+                                          <button type="button" onClick={() => editarMovimentacao(item)} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-blue-50" title="Editar movimentação">
+                                            <Pencil aria-hidden="true" className="h-3.5 w-3.5" />Editar
+                                          </button>
+                                        )}
+                                        {podeExcluirMovimentacao && (
+                                          <button type="button" onClick={() => excluirMovimentacao(item)} disabled={excluindoMovimentacao === item.id} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50" title="Excluir movimentação">
+                                            <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{excluindoMovimentacao === item.id ? "Excluindo..." : "Excluir"}
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  )}
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                      <footer className="flex items-center justify-between gap-3 pt-1 text-sm text-slate-700">
+                        <button type="button" disabled={paginaExtrato <= 1} onClick={() => setPaginaExtrato((pagina) => Math.max(1, pagina - 1))} className="min-h-9 rounded-lg border border-blue-200 bg-white px-3 py-1.5 font-semibold disabled:cursor-not-allowed disabled:opacity-50">Anterior</button>
+                        <span>Página {paginaExtrato} de {paginasExtrato} · {extratoFiltrado.length} movimentação(ões)</span>
+                        <button type="button" disabled={paginaExtrato >= paginasExtrato} onClick={() => setPaginaExtrato((pagina) => Math.min(paginasExtrato, pagina + 1))} className="min-h-9 rounded-lg border border-blue-200 bg-white px-3 py-1.5 font-semibold disabled:cursor-not-allowed disabled:opacity-50">Próxima</button>
+                      </footer>
+                    </>
+                  )}
+                </section>
+              </>
+            )}
+          </section>
+        </div>
+      )}
+      {abaAtual === "historico" && (
+        <div id="painel-banco-horas-historico" role="tabpanel" aria-labelledby="aba-banco-horas-historico">
+          <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <h2 className="font-bold text-slate-900">Histórico de decisões</h2>
+                <p className="mt-1 text-sm text-slate-500">Decisões e responsáveis conforme os registros disponíveis.</p>
               </div>
+              <label className="text-xs font-semibold text-slate-600">
+                Situação
+                <select aria-label="Filtrar decisões por situação" value={filtroHistorico} onChange={(event) => setFiltroHistorico(event.target.value)} className="mt-1 block min-w-44 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                  <option value="todas">Todas as decisões</option>
+                  <option value="deferida">Deferidas</option>
+                  <option value="indeferida">Indeferidas</option>
+                </select>
+              </label>
             </div>
-            {policialDetalhado.movimentos.length === 0 ? (
-              <p className="text-sm text-slate-500">
-                Nenhuma movimentação registrada para este policial.
-              </p>
+            {carregando && !dadosCarregados ? (
+              <div className="space-y-3 p-4" aria-busy="true"><SkeletonCard lines={2} /><SkeletonCard lines={2} /></div>
+            ) : decisoes.length === 0 ? (
+              <p className="p-5 text-sm text-slate-500">Nenhuma decisão encontrada.</p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50 text-xs uppercase text-slate-500">
-                    <tr>
-                      <th className="text-left p-3">Data</th>
-                      <th className="text-left p-3">Tipo</th>
-                      <th className="text-left p-3">Descrição</th>
-                      <th className="text-right p-3">Horas</th>
-                      {(podeEditarMovimentacao || podeExcluirMovimentacao) && (
-                        <th className="text-right p-3">Ação</th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {policialDetalhado.movimentos.map((m) => (
-                      <tr key={m.id} className="border-t border-slate-100">
-                        <td className="p-3 whitespace-nowrap">
-                          {dataBR(m.data_referencia || m.created_at)}
-                        </td>
-                        <td className="p-3">
-                          {m.tipo === "credito"
-                            ? "Crédito"
-                            : m.tipo === "concessao_folga"
-                              ? "Concessão de folga"
-                              : m.tipo === "utilizacao_folga"
-                                ? "Utilização de folga"
-                                : m.tipo === "ajuste_zeragem"
-                                  ? "Ajuste"
-                                  : m.descricao
-                                        ?.toLowerCase()
-                                        .includes("dispensa")
-                                    ? "Dispensa"
-                                    : "Débito"}
-                        </td>
-                        <td className="p-3">
-                          {m.descricao || "—"}
-                          {m.turno ? ` • Turno ${m.turno}` : ""}
-                        </td>
-                        <td
-                          className={`p-3 text-right font-bold whitespace-nowrap ${m.tipo === "credito" || m.tipo === "concessao_folga" ? "text-emerald-700" : "text-rose-700"}`}
-                        >
-                          {m.tipo === "concessao_folga"
-                            ? `+${m.quantidade_folgas || 0} folga(s)`
-                            : m.tipo === "utilizacao_folga"
-                              ? `−${m.quantidade_folgas || 1} folga • ${horasBR(m.horas_servico)}`
-                              : `${m.tipo === "credito" ? "+" : "−"}${horasBR(m.horas)}`}
-                        </td>
-                        {(podeEditarMovimentacao ||
-                          podeExcluirMovimentacao) && (
-                          <td className="p-3 text-right">
-                            <div className="inline-flex items-center gap-2">
-                              {podeEditarMovimentacao &&
-                                [
-                                  "credito",
-                                  "debito",
-                                  "concessao_folga",
-                                ].includes(m.tipo) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => editarMovimentacao(m)}
-                                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                                    title="Editar movimentação"
-                                  >
-                                    <Pencil className="w-3.5 h-3.5" />
-                                    Editar
-                                  </button>
-                                )}
-                              {podeExcluirMovimentacao && (
-                                <button
-                                  type="button"
-                                  onClick={() => excluirMovimentacao(m)}
-                                  disabled={excluindoMovimentacao === m.id}
-                                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
-                                  title="Excluir movimentação"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  {excluindoMovimentacao === m.id
-                                    ? "Excluindo..."
-                                    : "Excluir"}
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        )}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+              <div className="divide-y divide-slate-100">
+                {decisoes.map((solicitacao) => {
+                  const solicitante = policiaisPorId.get(solicitacao.policial_id);
+                  const analisador = policiaisPorId.get(solicitacao.analisada_por);
+                  const expandido = historicoAdministrativoAberto === solicitacao.id;
+                  return (
+                    <article key={solicitacao.id} className="p-4 sm:p-5">
+                      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-bold text-slate-900">{solicitante?.posto_graduacao ? `${solicitante.posto_graduacao} ` : ""}{solicitante?.nome_guerra || solicitante?.nome_completo || "Solicitante sem registro"}</h3>
+                            <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${solicitacao.status === "deferida" ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}`}>{solicitacao.status === "deferida" ? "Deferida" : "Indeferida"}</span>
+                            <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-800">{solicitacao.tipo === "dispensa" ? "Dispensa" : solicitacao.tipo === "inclusao_horas" ? "Inclusão de horas" : solicitacao.tipo === "folga" ? "Concessão de folgas" : "Outro tipo"}</span>
+                          </div>
+                          <p className="mt-1 text-sm text-slate-600">Analisada em {solicitacao.analisada_em ? new Date(solicitacao.analisada_em).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" }) : "Sem registro"} · Responsável: {analisador ? `${analisador.posto_graduacao ? `${analisador.posto_graduacao} ` : ""}${analisador.nome_guerra || analisador.nome_completo || "Sem registro"}` : "Sem registro"}</p>
+                          <p className="mt-1 line-clamp-2 text-sm text-slate-500">{solicitacao.parecer || "Sem registro de parecer."}</p>
+                        </div>
+                        <button type="button" aria-expanded={expandido} onClick={() => setHistoricoAdministrativoAberto(expandido ? "" : solicitacao.id)} className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
+                          <History aria-hidden="true" className="h-4 w-4" />{expandido ? "Fechar detalhes" : "Ver decisão completa"}
+                        </button>
+                      </div>
+                      {expandido && <div className="mt-4"><HistoricoAdministrativoSolicitacao solicitacao={solicitacao} solicitante={solicitante} analisador={analisador} movimentacoes={movimentacoes} aoAtualizar={carregar} /></div>}
+                    </article>
+                  );
+                })}
               </div>
             )}
-          </div>
-        )}
-      </section>
-      {solicitacaoSaldo && (
-        <BancoHorasSolicitanteModal
-          solicitacao={solicitacaoSaldo}
-          policial={policiaisPorId.get(solicitacaoSaldo.policial_id)}
-          onClose={() => setSolicitacaoSaldo(null)}
-        />
+          </section>
+        </div>
       )}
       {editandoMovimentacao && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
