@@ -1176,7 +1176,30 @@ export default function Permutas({ user }) {
         const mensagensEscalante = decisoes.filter((evento) => evento.mensagem_escalante);
         const confirmacoes = new Map((item.permuta.confirmacoes || []).map((confirmacao) => [confirmacao.policial_id, confirmacao]));
         const participantes = [item.permuta.solicitante, item.permuta.destinatario].filter(Boolean);
+        const escalaExpandida = Boolean(escalasExpandidas[item.id]);
         return <article key={item.id} className={`rounded-xl border bg-white p-3 shadow-sm ${item.permuta_id === permutaDestinoId ? "ring-2 ring-blue-500" : ""} ${item.situacao === "REVISAO_NECESSARIA" ? "border-rose-200" : item.situacao === "PENDENTE_NA_ESCALA" ? "border-amber-300 bg-amber-50/40" : "border-slate-200"}`}>
+          <button
+            type="button"
+            aria-expanded={escalaExpandida}
+            aria-controls={escalaExpandida ? `detalhes-controle-escala-${item.id}` : undefined}
+            aria-label={`${escalaExpandida ? "Recolher" : "Expandir"} registro de escala de ${formatarIdentificacaoPolicial(item.policial)} em ${dataBrasileira(item.manifestacao.data_servico)}`}
+            onClick={() => setEscalasExpandidas((atual) => ({ ...atual, [item.id]: !atual[item.id] }))}
+            className="flex w-full min-w-0 items-start gap-3 rounded-lg border border-slate-200 bg-white p-3 text-left transition hover:bg-blue-50/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 sm:items-center"
+          >
+            <ChevronDown aria-hidden="true" className={`mt-0.5 h-5 w-5 shrink-0 text-blue-700 transition-transform sm:mt-0 ${escalaExpandida ? "rotate-180" : ""}`} />
+            <span className="min-w-0 flex-1 space-y-1">
+              <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm font-bold text-slate-900">
+                <span>{dataBrasileira(item.manifestacao.data_servico)} · Turno {item.manifestacao.turno} · {horarioBrasileiro(item.manifestacao.horario_inicio)}–{horarioBrasileiro(item.manifestacao.horario_fim)}</span>
+                <span className="text-xs font-semibold text-slate-600">{reciproca ? "Troca recíproca" : "Substituição simples"}</span>
+              </span>
+              <span className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+                <span>Retirar: {formatarIdentificacaoPolicial(item.policial) || "Policial não identificado"}</span>
+                <span>Colocar: {formatarIdentificacaoPolicial(item.substituto) || "Policial não identificado"}</span>
+              </span>
+            </span>
+            <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${item.situacao === "REVISAO_NECESSARIA" ? "bg-rose-100 text-rose-800" : item.situacao === "PENDENTE_NA_ESCALA" ? "bg-amber-100 text-amber-900" : "bg-blue-100 text-blue-800"}`}>{estadoEscala}</span>
+          </button>
+          {escalaExpandida && <div id={`detalhes-controle-escala-${item.id}`} className="mt-4 space-y-4 border-t border-slate-100 pt-4">
           <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_auto]">
             <div className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1208,10 +1231,9 @@ export default function Permutas({ user }) {
               {podeAtualizarControleEscala && item.situacao === "PENDENTE_NA_ESCALA" && item.permuta.status === "DEFERIDA" && <button type="button" onClick={() => executarOperacaoEscala(item, "APLICAR")} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700">Marcar como aplicada</button>}
               {podeAtualizarControleEscala && item.situacao === "APLICADA_NA_ESCALA" && item.permuta.status === "DEFERIDA" && <button type="button" onClick={() => executarOperacaoEscala(item, "REABRIR")} className="rounded-lg border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-50">Reabrir</button>}
               {podeAtualizarControleEscala && item.situacao === "REVISAO_NECESSARIA" && !item.revisao_concluida_em && <button type="button" onClick={() => executarOperacaoEscala(item, "CONCLUIR_REVISAO")} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700">Concluir revisão</button>}
-              <button type="button" onClick={() => setEscalasExpandidas((atual) => ({ ...atual, [item.id]: !atual[item.id] }))} aria-expanded={Boolean(escalasExpandidas[item.id])} className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">{escalasExpandidas[item.id] ? "Ocultar detalhes" : "Ver detalhes"}</button>
             </div>
           </div>
-          {escalasExpandidas[item.id] && <div className="mt-4 space-y-4 border-t border-slate-100 pt-4">
+          {escalaExpandida && <div className="mt-4 space-y-4 border-t border-slate-100 pt-4">
             <div className="grid gap-3 lg:grid-cols-2">
               <section className="rounded-lg bg-slate-50 p-3">
                 <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">Descrição do serviço</h4>
@@ -1242,6 +1264,7 @@ export default function Permutas({ user }) {
               </section>
             </div>
             {reciproca && <p className="text-xs font-semibold text-violet-800">O outro serviço da troca recíproca aparece em outro cartão, com seus próprios policiais e data.</p>}
+          </div>}
           </div>}
         </article>;
       })}</div>
