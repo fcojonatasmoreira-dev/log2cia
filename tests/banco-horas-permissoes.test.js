@@ -86,6 +86,10 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
       return Response.json([{ id: "dispensa-1", tipo: "dispensa", status: "deferida" }]);
     }
 
+    if (url.pathname === "/rest/v1/banco_horas_solicitacao_anexos") {
+      return Response.json([]);
+    }
+
     return Response.json({ message: "Requisição inesperada no teste." }, { status: 404 });
   };
 
