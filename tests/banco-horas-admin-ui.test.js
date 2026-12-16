@@ -41,6 +41,13 @@ test("área administrativa oferece as três abas solicitadas e não expõe Audit
   assert.match(source, /fetch\(`\/api\/banco-horas\?\$\{query\}`/);
   assert.match(source, /requestId !== consultaIndividualRequestRef\.current/);
   assert.match(source, /consultaIndividualRequestRef\.current \+= 1/);
+  assert.match(source, /role="combobox"/);
+  assert.match(source, /aria-label="Buscar policial por nome de guerra, matrícula ou numeral"/);
+  assert.match(source, /role="listbox" aria-label="Policiais encontrados"/);
+  assert.match(source, /Matrícula \$\{policial\.matricula\}/);
+  assert.match(source, /Numeral \$\{policial\.numeral\}/);
+  assert.match(source, /setPolicialConsultaId\(""\)/);
+  assert.doesNotMatch(source, /<select value=\{policialConsultaId\}/);
   assert.match(source, /saldo: json\.saldo/);
   assert.match(source, /folgas_disponiveis: json\.folgas_disponiveis/);
   assert.match(source, /Movimentações/);

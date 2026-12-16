@@ -17,6 +17,7 @@ import { getPoliciaisBancoHoras } from "../services/policiaisService";
 import { Skeleton, SkeletonCard } from "../components/ui/Skeleton";
 import HistoricoAdministrativoSolicitacao from "../components/banco-horas/HistoricoAdministrativoSolicitacao.jsx";
 import AnexoSolicitacao from "../components/banco-horas/AnexoSolicitacao.jsx";
+import { filtrarPoliciaisBancoHoras } from "../utils/bancoHorasPolicialSearch.js";
 
 const dataBR = (valor) => {
   if (!valor) return "—";
@@ -69,6 +70,7 @@ const dataFiltroMovimentacao = (item) => {
   return `${campos.year}-${campos.month}-${campos.day}`;
 };
 const MOVIMENTACOES_VAZIAS = [];
+const nomeExibicaoPolicial = (policial) => `${policial?.posto_graduacao ? `${policial.posto_graduacao} ` : ""}${policial?.nome_guerra || policial?.nome_completo || "Policial sem identificação"}`;
 
 export default function BancoHoras() {
   const navigate = useNavigate();
@@ -80,6 +82,9 @@ export default function BancoHoras() {
   const [filtroTipo, setFiltroTipo] = useState("todos");
   const [filtroHistorico, setFiltroHistorico] = useState("todas");
   const [policialConsultaId, setPolicialConsultaId] = useState("");
+  const [buscaPolicialConsulta, setBuscaPolicialConsulta] = useState("");
+  const [listaPoliciaisConsultaAberta, setListaPoliciaisConsultaAberta] = useState(false);
+  const [indicePolicialConsultaAtivo, setIndicePolicialConsultaAtivo] = useState(0);
   const [consultaIndividual, setConsultaIndividual] = useState(null);
   const [consultandoIndividual, setConsultandoIndividual] = useState(false);
   const [erroConsultaIndividual, setErroConsultaIndividual] = useState("");
@@ -133,6 +138,12 @@ export default function BancoHoras() {
   const policiaisPorId = useMemo(
     () => new Map(policiais.map((p) => [p.id, p])),
     [policiais],
+  );
+  const policiaisConsultaFiltrados = useMemo(
+    () => filtrarPoliciaisBancoHoras(policiais, buscaPolicialConsulta)
+      .sort((a, b) => (a.nome_guerra || a.nome_completo || "").localeCompare(b.nome_guerra || b.nome_completo || "", "pt-BR"))
+      .slice(0, 10),
+    [policiais, buscaPolicialConsulta],
   );
   const lista = useMemo(
     () => solicitacoes.filter((s) => (filtro === "todas" || s.status === filtro)
@@ -311,6 +322,17 @@ export default function BancoHoras() {
     }
   };
 
+  const selecionarPolicialConsulta = (policial) => {
+    consultaIndividualRequestRef.current += 1;
+    setConsultandoIndividual(false);
+    setPolicialConsultaId(policial.id);
+    setBuscaPolicialConsulta(nomeExibicaoPolicial(policial));
+    setListaPoliciaisConsultaAberta(false);
+    setIndicePolicialConsultaAtivo(0);
+    setConsultaIndividual(null);
+    setErroConsultaIndividual("");
+  };
+
   const consultarBancoIndividual = async (policialId = policialConsultaId) => {
     if (!policialId) {
       setErroConsultaIndividual("Selecione um policial para consultar o Banco de Horas.");
@@ -318,6 +340,9 @@ export default function BancoHoras() {
     }
     const requestId = ++consultaIndividualRequestRef.current;
     setPolicialConsultaId(policialId);
+    const policialSelecionado = policiaisPorId.get(policialId);
+    if (policialSelecionado) setBuscaPolicialConsulta(nomeExibicaoPolicial(policialSelecionado));
+    setListaPoliciaisConsultaAberta(false);
     setAbaAtiva("saldos");
     setConsultandoIndividual(true);
     setErroConsultaIndividual("");
@@ -620,15 +645,78 @@ export default function BancoHoras() {
               <p className="mt-1 text-sm text-slate-600">Consulte saldo, folgas e o extrato de movimentações de um policial.</p>
             </header>
             <form onSubmit={(event) => { event.preventDefault(); void consultarBancoIndividual(); }} className="grid gap-3 border-b border-blue-100 pb-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
-              <label className="text-sm font-semibold text-slate-800">
-                Policial
-                <select value={policialConsultaId} onChange={(event) => { consultaIndividualRequestRef.current += 1; setConsultandoIndividual(false); setPolicialConsultaId(event.target.value); setConsultaIndividual(null); setErroConsultaIndividual(""); }} className="mt-1 block min-h-11 w-full rounded-xl border border-blue-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100">
-                  <option value="">Selecione um policial</option>
-                  {[...policiais].sort((a, b) => (a.nome_guerra || a.nome_completo || "").localeCompare(b.nome_guerra || b.nome_completo || "", "pt-BR")).map((policial) => (
-                    <option key={policial.id} value={policial.id}>{policial.posto_graduacao ? policial.posto_graduacao + " " : ""}{policial.nome_guerra || policial.nome_completo || "Policial sem identificação"}{policial.matricula ? " · Matrícula " + policial.matricula : ""}</option>
-                  ))}
-                </select>
-              </label>
+              <div className="relative text-sm font-semibold text-slate-800">
+                <label htmlFor="buscar-policial-banco-horas">Policial</label>
+                <div className="relative mt-1">
+                  <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="buscar-policial-banco-horas"
+                    type="search"
+                    role="combobox"
+                    aria-label="Buscar policial por nome de guerra, matrícula ou numeral"
+                    aria-autocomplete="list"
+                    aria-expanded={listaPoliciaisConsultaAberta && !policialConsultaId}
+                    aria-controls="lista-policiais-banco-horas"
+                    aria-activedescendant={listaPoliciaisConsultaAberta && policiaisConsultaFiltrados[indicePolicialConsultaAtivo] ? `policial-banco-horas-opcao-${indicePolicialConsultaAtivo}` : undefined}
+                    autoComplete="off"
+                    required={!policialConsultaId}
+                    value={buscaPolicialConsulta}
+                    onFocus={() => setListaPoliciaisConsultaAberta(true)}
+                    onBlur={() => window.setTimeout(() => setListaPoliciaisConsultaAberta(false), 120)}
+                    onChange={(event) => {
+                      consultaIndividualRequestRef.current += 1;
+                      setConsultandoIndividual(false);
+                      setPolicialConsultaId("");
+                      setBuscaPolicialConsulta(event.target.value);
+                      setIndicePolicialConsultaAtivo(0);
+                      setListaPoliciaisConsultaAberta(true);
+                      setConsultaIndividual(null);
+                      setErroConsultaIndividual("");
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") setListaPoliciaisConsultaAberta(false);
+                      if (!listaPoliciaisConsultaAberta || policialConsultaId || !policiaisConsultaFiltrados.length) return;
+                      if (event.key === "ArrowDown") {
+                        event.preventDefault();
+                        setIndicePolicialConsultaAtivo((indice) => Math.min(indice + 1, policiaisConsultaFiltrados.length - 1));
+                      } else if (event.key === "ArrowUp") {
+                        event.preventDefault();
+                        setIndicePolicialConsultaAtivo((indice) => Math.max(indice - 1, 0));
+                      } else if (event.key === "Enter" && policiaisConsultaFiltrados[indicePolicialConsultaAtivo]) {
+                        event.preventDefault();
+                        selecionarPolicialConsulta(policiaisConsultaFiltrados[indicePolicialConsultaAtivo]);
+                      }
+                    }}
+                    placeholder="Buscar por nome de guerra, matrícula ou numeral"
+                    className="block min-h-11 w-full rounded-xl border border-blue-200 bg-white py-2 pl-10 pr-3 text-sm font-normal text-slate-900 focus:border-blue-600 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                  />
+                </div>
+                {listaPoliciaisConsultaAberta && !policialConsultaId && buscaPolicialConsulta.trim() && (
+                  <div id="lista-policiais-banco-horas" role="listbox" aria-label="Policiais encontrados" className="absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl">
+                    {policiaisConsultaFiltrados.length ? policiaisConsultaFiltrados.map((policial, indice) => (
+                      <button
+                        id={`policial-banco-horas-opcao-${indice}`}
+                        key={policial.id}
+                        type="button"
+                        role="option"
+                        aria-selected={indice === indicePolicialConsultaAtivo}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseEnter={() => setIndicePolicialConsultaAtivo(indice)}
+                        onClick={() => selecionarPolicialConsulta(policial)}
+                        className={`block w-full border-b border-slate-100 px-3 py-2.5 text-left last:border-0 hover:bg-blue-50 focus:bg-blue-50 ${indice === indicePolicialConsultaAtivo ? "bg-blue-50" : ""}`}
+                      >
+                        <span className="block text-sm font-bold text-slate-900">{nomeExibicaoPolicial(policial)}</span>
+                        <span className="mt-0.5 block text-xs font-normal text-slate-600">
+                          {[
+                            policial.matricula ? `Matrícula ${policial.matricula}` : null,
+                            policial.numeral !== null && policial.numeral !== undefined && policial.numeral !== "" ? `Numeral ${policial.numeral}` : null,
+                          ].filter(Boolean).join(" · ") || "Matrícula e numeral sem registro"}
+                        </span>
+                      </button>
+                    )) : <p className="px-3 py-3 text-sm font-normal text-slate-500">Nenhum policial encontrado.</p>}
+                  </div>
+                )}
+              </div>
               <button type="submit" disabled={!policialConsultaId || consultandoIndividual} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-blue-700 px-5 py-2 text-sm font-bold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50">
                 <Search aria-hidden="true" className="h-4 w-4" />{consultandoIndividual ? "Consultando..." : "Consultar"}
               </button>
