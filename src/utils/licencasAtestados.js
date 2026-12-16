@@ -143,17 +143,17 @@ export function permissaoLicenca(usuario, operacao, registro) {
   if (roleBase === "p1_escalante_servico_ordinario") return operacao === "resumo_escala" && admin;
   const master = usuario?.is_master === true || role === "master" || roleBase === "master";
   if (master) {
-    if (admin) return ["listar_admin", "ler_admin", "criar_presencial", "receber", "pericia", "periodo", "anexar", "validar_anexo_proprio", "anexo_download", "excluir", "concluir_acompanhamento", "reabrir_acompanhamento"].includes(operacao);
+    if (admin) return ["listar_admin", "ler_admin", "criar_presencial", "receber", "pericia", "periodo", "editar_registro", "anexar", "anexar_laudo", "validar_anexo_proprio", "anexo_download", "excluir", "concluir_acompanhamento", "reabrir_acompanhamento"].includes(operacao);
     return usuario.modo_acesso === "policial" && registro?.policial_id === usuario.id
-      && ["listar_proprios", "ler_proprio", "criar_digital", "anexar", "validar_anexo_proprio", "anexo_download"].includes(operacao);
+      && ["listar_proprios", "ler_proprio", "criar_digital", "anexar", "anexar_laudo", "validar_anexo_proprio", "anexo_download"].includes(operacao);
   }
   if (usuario.modo_acesso === "policial") {
     if (!new Set(["policial", "p1"]).has(roleBase)) return false;
     if (operacao === "criar_digital") return true;
-    return registro?.policial_id === usuario.id && ["listar_proprios", "ler_proprio", "anexar", "validar_anexo_proprio", "anexo_download"].includes(operacao);
+    return registro?.policial_id === usuario.id && ["listar_proprios", "ler_proprio", "anexar", "anexar_laudo", "validar_anexo_proprio", "anexo_download"].includes(operacao);
   }
   if (!admin) return false;
-  if (role === "p1") return ["listar_admin", "ler_admin", "criar_presencial", "receber", "pericia", "periodo", "anexar", "validar_anexo_proprio", "anexo_download", "concluir_acompanhamento", "reabrir_acompanhamento"].includes(operacao);
+  if (role === "p1") return ["listar_admin", "ler_admin", "criar_presencial", "receber", "pericia", "periodo", "editar_registro", "anexar", "anexar_laudo", "validar_anexo_proprio", "anexo_download", "concluir_acompanhamento", "reabrir_acompanhamento"].includes(operacao);
   if (role === "oficial") return ["listar_admin", "ler_admin", "resumo_escala", "anexo_download"].includes(operacao);
   if (role === "p1_escalante_servico_ordinario") return ["resumo_escala"].includes(operacao);
   return false;

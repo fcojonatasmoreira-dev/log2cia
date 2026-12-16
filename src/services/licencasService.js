@@ -79,8 +79,11 @@ export function registrarEventoPericia(registro_id, pericia_id, estado, { motivo
   return post({ acao: "pericia_evento", registro_id, pericia_id, estado, motivo_informado, observacoes_administrativas });
 }
 
-export async function reservarAnexoLicenca(registro_id, arquivo) {
-  const reserva = await post({ acao: "anexo_reservar", registro_id, nome_original: arquivo.name, mime_type: arquivo.type, tamanho_bytes: arquivo.size });
+export function editarRegistroLicenca(registro_id, campos) {
+  return post({ acao: "editar_registro", registro_id, ...campos });
+}
+
+async function enviarAnexoReservado(reserva, registro_id, arquivo, tipo_anexo) {
   const envio = await fetch(reserva.signed_url, {
     method: "PUT",
     headers: {
@@ -92,5 +95,15 @@ export async function reservarAnexoLicenca(registro_id, arquivo) {
     body: arquivo,
   });
   if (!envio.ok) throw new Error("Não foi possível enviar o anexo reservado.");
-  return post({ acao: "anexo_validar_upload", registro_id, anexo_id: reserva.anexo_id });
+  return post({ acao: "anexo_validar_upload", registro_id, anexo_id: reserva.anexo_id, tipo_anexo });
+}
+
+export async function reservarAnexoLicenca(registro_id, arquivo) {
+  const reserva = await post({ acao: "anexo_reservar", registro_id, nome_original: arquivo.name, mime_type: arquivo.type, tamanho_bytes: arquivo.size });
+  return enviarAnexoReservado(reserva, registro_id, arquivo, "DOCUMENTO_REGISTRO");
+}
+
+export async function reservarLaudoPericiaLicenca(registro_id, pericia_id, arquivo) {
+  const reserva = await post({ acao: "laudo_reservar", registro_id, pericia_id, nome_original: arquivo.name, mime_type: arquivo.type, tamanho_bytes: arquivo.size });
+  return enviarAnexoReservado(reserva, registro_id, arquivo, "LAUDO_PERICIA");
 }
