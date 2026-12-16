@@ -152,6 +152,20 @@ test("cards de Permutas iniciam recolhidos por ID e resumem participantes, servi
   }
 });
 
+test("cards do Controle de Escala iniciam recolhidos e mantêm ações nos detalhes individuais", () => {
+  assert.match(fontePermutas, /const \[escalasExpandidas, setEscalasExpandidas\] = useState\(\{\}\)/);
+  assert.match(fontePermutas, /const escalaExpandida = Boolean\(escalasExpandidas\[item\.id\]\)/);
+  assert.match(fontePermutas, /aria-expanded=\{escalaExpandida\}/);
+  assert.match(fontePermutas, /aria-controls=\{escalaExpandida \? `detalhes-controle-escala-\$\{item\.id\}` : undefined\}/);
+  assert.match(fontePermutas, /onClick=\{\(\) => setEscalasExpandidas\(\(atual\) => \(\{ \.\.\.atual, \[item\.id\]: !atual\[item\.id\] \}\)\)\}/);
+  assert.ok(fontePermutas.includes("Retirar: {formatarIdentificacaoPolicial(item.policial)"));
+  assert.ok(fontePermutas.includes("Colocar: {formatarIdentificacaoPolicial(item.substituto)"));
+  assert.match(fontePermutas, /\{escalaExpandida && <div id=\{`detalhes-controle-escala-\$\{item\.id\}`\}/);
+  for (const acao of ["Marcar como aplicada", "Reabrir", "Concluir revisão"]) {
+    assert.ok(fontePermutas.includes(acao), `ação do Controle de Escala ausente: ${acao}`);
+  }
+});
+
 test("somente Oficial e Master podem decidir, e apenas enquanto aguardando análise", () => {
   for (const usuario of [{ role: "oficial" }, { role: "master" }, { role: "policial", is_master: true }]) {
     assert.equal(podeDecidirPermuta(usuario, "AGUARDANDO_ANALISE"), true);
