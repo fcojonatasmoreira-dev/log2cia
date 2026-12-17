@@ -3,10 +3,11 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   Activity, AlertCircle, ArrowLeft, Ban, CalendarDays, Check, ChevronRight,
   CircleCheck, Clock3, Download, Eye, FileCheck2, FileText, HeartPulse, Pencil,
-  Paperclip, Plus, RefreshCw, RotateCcw, ShieldCheck, Stethoscope, Upload, UserRound, X,
+  Paperclip, Plus, RefreshCw, RotateCcw, Search, ShieldCheck, Stethoscope, Upload, UserRound, X,
 } from "lucide-react";
 import FilterPanel from "../components/ui/FilterPanel";
 import { SkeletonCard, SkeletonPage, SkeletonTable } from "../components/ui/Skeleton";
+import { filtrarPoliciaisBancoHoras } from "../utils/bancoHorasPolicialSearch.js";
 import {
   agendarPericiaLicenca, concluirAcompanhamentoLicenca, confirmarEntregaFisica, criarRegistroLicenca, excluirRegistroLicenca,
   listarAfastamentosParaEscala, listarRegistrosLicencas, obterIndicadoresLicencas,
@@ -23,8 +24,13 @@ import {
 import { ROTULOS_FILTROS_INDICADORES_LICENCAS } from "../utils/licencasIndicadores";
 import { formatarIdentificacaoPolicial } from "../utils/hierarquiaPolicial";
 import { montarTimelineLicencas } from "../utils/licencasTimeline";
+import {
+  contarFiltrosAtivosLicencas, criarQueryFiltrosLicencas,
+  obterAbaLicencas, obterFiltrosAplicadosLicencas, obterFiltrosLicencas,
+} from "../utils/licencasFiltros.js";
 
 const CAMPO = "w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800 outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100";
+const CAMPO_FILTRO = `${CAMPO} min-h-11`;
 function dataPt(valor) {
   if (!valor) return "—";
   const [ano, mes, dia] = String(valor).slice(0, 10).split("-");
@@ -78,13 +84,9 @@ function identificar(policial, user) {
   return formatarIdentificacaoPolicial(policial || user);
 }
 
-function parametrosListagem(filtros, aba) {
-  const query = new URLSearchParams();
-  for (const campo of ["indicador", "policial_id", "categoria", "tipo_documental", "estado", "situacao_temporal", "periodo_inicio", "periodo_fim"]) {
-    if (filtros[campo]) query.set(campo, filtros[campo]);
-  }
-  if (aba === "pendentes") query.set("pendente", "sim");
-  return query;
+function nomeExibicaoPolicial(policial) {
+  return [policial?.posto_graduacao, policial?.nome_guerra || policial?.nome_completo || "Policial sem identificação"]
+    .filter(Boolean).join(" ");
 }
 
 function CartaoIndicador({ titulo, valor, cor, icone: Icone, complemento }) {
@@ -150,9 +152,11 @@ export default function LicencasAtestados({ user }) {
   const [afastamentos, setAfastamentos] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
-  const [aba, setAba] = useState(() => params.get("pendente") === "sim" ? "pendentes" : "todos");
-  const [filtros, setFiltros] = useState(() => ({ busca: "", policial_id: "", categoria: params.get("categoria") || "", tipo_documental: params.get("tipo_documental") || "", estado: params.get("estado") || "", situacao_temporal: params.get("situacao_temporal") || "", periodo_inicio: "", periodo_fim: "" }));
-  const [filtrosAplicados, setFiltrosAplicados] = useState(() => ({ indicador: params.get("indicador") || "", policial_id: params.get("policial_id") || "", categoria: params.get("categoria") || "", tipo_documental: params.get("tipo_documental") || "", estado: params.get("estado") || "", situacao_temporal: params.get("situacao_temporal") || "", periodo_inicio: params.get("periodo_inicio") || "", periodo_fim: params.get("periodo_fim") || "" }));
+  const [aba, setAba] = useState(() => obterAbaLicencas(params));
+  const [filtros, setFiltros] = useState(() => obterFiltrosLicencas(params));
+  const [filtrosAplicados, setFiltrosAplicados] = useState(() => obterFiltrosAplicadosLicencas(params));
+  const [listaPoliciaisFiltroAberta, setListaPoliciaisFiltroAberta] = useState(false);
+  const [indicePolicialFiltroAtivo, setIndicePolicialFiltroAtivo] = useState(0);
   const [policialSelecionado, setPolicialSelecionado] = useState(administrativo ? "" : user?.id || "");
   const [dados, setDados] = useState({ tipo_documental: "LICENCA_ATESTADO", data_emissao: hojeISO(), data_inicio: hojeISO(), dias_prescritos: "1", data_comparecimento: hojeISO(), horario_chegada: "", horario_saida: "", estabelecimento: "", profissional: "", registro_profissional: "", observacao_administrativa: "", cid: "", medico_nome: "", crm_uf: "" });
   const [formStep, setFormStep] = useState(1);
@@ -181,18 +185,18 @@ export default function LicencasAtestados({ user }) {
     visualizacaoSequencia.current += 1;
     setVisualizacaoAnexo(null);
   }, []);
-  const opcoesPoliciais = useMemo(() => {
-    const termo = filtros.busca.trim().toLocaleLowerCase("pt-BR");
-    if (!termo) return policiais.slice(0, 50);
-    return policiais.filter((item) => [item.nome_guerra, item.nome_completo, item.matricula, item.numeral, item.posto_graduacao]
-      .some((campo) => String(campo || "").toLocaleLowerCase("pt-BR").includes(termo))).slice(0, 50);
-  }, [filtros.busca, policiais]);
+  const policiaisFiltrados = useMemo(
+    () => filtrarPoliciaisBancoHoras(policiais, filtros.busca).slice(0, 8),
+    [filtros.busca, policiais],
+  );
+  const valorBuscaPolicial = filtros.policial_id && !filtros.busca
+    ? nomeExibicaoPolicial(porId.get(filtros.policial_id)) : filtros.busca;
 
   const voltarPainel = useCallback(() => {
     fecharVisualizacaoAnexo();
     setCarregando(true);
     setErro("");
-    const query = parametrosListagem(filtrosAplicados, aba);
+    const query = criarQueryFiltrosLicencas(filtrosAplicados, aba);
     navigate(`/licencas-atestados${query.size ? `?${query}` : ""}`);
   }, [aba, filtrosAplicados, navigate, fecharVisualizacaoAnexo]);
   const abrirNovoRegistro = () => {
@@ -287,9 +291,22 @@ export default function LicencasAtestados({ user }) {
     evento.preventDefault();
     setCarregando(true);
     setErro("");
-    const novos = { ...filtrosAplicados, policial_id: filtros.policial_id, categoria: filtros.categoria, tipo_documental: filtros.tipo_documental, estado: filtros.estado, situacao_temporal: filtros.situacao_temporal, periodo_inicio: filtros.periodo_inicio, periodo_fim: filtros.periodo_fim };
+    const estadosDasAbas = { acompanhamento: "EM_ACOMPANHAMENTO", concluidos: "CONCLUIDO" };
+    const estadoDaAba = estadosDasAbas[aba];
+    const abaFinal = estadoDaAba && filtros.estado && filtros.estado !== estadoDaAba ? "todos" : aba;
+    const novos = {
+      ...filtrosAplicados,
+      policial_id: filtros.policial_id,
+      categoria: filtros.categoria,
+      tipo_documental: filtros.tipo_documental,
+      estado: filtros.estado || (abaFinal === aba ? estadoDaAba || "" : ""),
+      situacao_temporal: filtros.situacao_temporal,
+      periodo_inicio: filtros.periodo_inicio,
+      periodo_fim: filtros.periodo_fim,
+    };
+    setAba(abaFinal);
     setFiltrosAplicados(novos);
-    const query = parametrosListagem(novos, aba);
+    const query = criarQueryFiltrosLicencas(novos, abaFinal);
     navigate(`/licencas-atestados${query.size ? `?${query}` : ""}`);
   };
 
@@ -297,10 +314,11 @@ export default function LicencasAtestados({ user }) {
     setCarregando(true);
     setErro("");
     const limpos = { busca: "", policial_id: "", categoria: "", tipo_documental: "", estado: "", situacao_temporal: "", periodo_inicio: "", periodo_fim: "" };
+    setAba("todos");
     setFiltros(limpos);
-    const aplicados = { indicador: filtrosAplicados.indicador, policial_id: "", categoria: "", tipo_documental: "", estado: "", situacao_temporal: "", periodo_inicio: "", periodo_fim: "" };
+    const aplicados = { indicador: "", policial_id: "", categoria: "", tipo_documental: "", estado: "", situacao_temporal: "", periodo_inicio: "", periodo_fim: "" };
     setFiltrosAplicados(aplicados);
-    const query = parametrosListagem(aplicados, aba);
+    const query = criarQueryFiltrosLicencas(aplicados, "todos");
     navigate(`/licencas-atestados${query.size ? `?${query}` : ""}`);
   };
 
@@ -309,13 +327,13 @@ export default function LicencasAtestados({ user }) {
     setFiltrosAplicados(aplicados);
     setCarregando(true);
     setErro("");
-    const query = parametrosListagem(aplicados, aba);
+    const query = criarQueryFiltrosLicencas(aplicados, aba);
     navigate(`/licencas-atestados${query.size ? `?${query}` : ""}`);
   };
 
   const abrirDetalhe = (id) => {
     fecharVisualizacaoAnexo();
-    const query = parametrosListagem(filtrosAplicados, aba);
+    const query = criarQueryFiltrosLicencas(filtrosAplicados, aba);
     query.set("id", id);
     navigate(`/licencas-atestados?${query}`);
   };
@@ -325,7 +343,13 @@ export default function LicencasAtestados({ user }) {
     setCarregando(true);
     setErro("");
     setAba(proxima);
-    const query = parametrosListagem(filtrosAplicados, proxima);
+    const estadoAtualDerivadoDaAba = aba === "acompanhamento" || aba === "concluidos";
+    const estadoPorAba = { acompanhamento: "EM_ACOMPANHAMENTO", concluidos: "CONCLUIDO" };
+    const estado = estadoPorAba[proxima] || (estadoAtualDerivadoDaAba ? "" : filtrosAplicados.estado);
+    setFiltros((atual) => ({ ...atual, estado }));
+    const aplicados = { ...filtrosAplicados, estado };
+    setFiltrosAplicados(aplicados);
+    const query = criarQueryFiltrosLicencas(aplicados, proxima);
     navigate(`/licencas-atestados${query.size ? `?${query}` : ""}`);
   };
 
@@ -940,7 +964,7 @@ export default function LicencasAtestados({ user }) {
     );
   }
 
-  const activeCount = [filtrosAplicados.indicador, filtrosAplicados.policial_id, filtrosAplicados.categoria, filtrosAplicados.tipo_documental, filtrosAplicados.estado, filtrosAplicados.situacao_temporal, filtrosAplicados.periodo_inicio, filtrosAplicados.periodo_fim].filter(Boolean).length;
+  const activeCount = contarFiltrosAtivosLicencas(filtrosAplicados, aba);
   const abas = [["todos", "Todos"], ["pendentes", "Entrega pendente"], ["acompanhamento", "Administrativo · acompanhamento"], ["concluidos", "Administrativo · concluídos"]];
   const metricas = indicadores || {};
   return (
@@ -966,15 +990,15 @@ export default function LicencasAtestados({ user }) {
         </div>
         <div className="p-3 sm:p-4">
           <FilterPanel activeCount={activeCount}>
-            <form className="mt-2 grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2 xl:grid-cols-6" onSubmit={aplicarFiltros}>
-              {administrativo && <div className="grid gap-1.5 text-xs font-semibold text-slate-700 xl:col-span-2"><label htmlFor="licenca-busca-policial">Policial</label><input id="licenca-busca-policial" className={CAMPO} value={filtros.busca} onChange={(evento) => setFiltros((atual) => ({ ...atual, busca: evento.target.value, policial_id: "" }))} placeholder="Buscar por nome, posto ou matrícula" autoComplete="off"/><div className="flex flex-wrap gap-1">{opcoesPoliciais.slice(0, 8).map((item) => <button key={item.id} type="button" onClick={() => setFiltros((atual) => ({ ...atual, policial_id: item.id, busca: formatarIdentificacaoPolicial(item) }))} className={`rounded-full border px-2 py-1 text-[10px] ${filtros.policial_id === item.id ? "border-blue-500 bg-blue-100 text-blue-900" : "border-slate-200 bg-white text-slate-600 hover:border-blue-300"}`}>{formatarIdentificacaoPolicial(item)}</button>)}</div><input type="hidden" value={filtros.policial_id} /></div>}
-              <label className="grid gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-filtro-categoria">Categoria<select id="licenca-filtro-categoria" className={CAMPO} value={filtros.categoria} onChange={(evento) => setFiltros((atual) => ({ ...atual, categoria: evento.target.value }))}><option value="">Todas</option><option value="ATESTADO">Atestado</option><option value="LTS">LTS</option></select></label>
-              <label className="grid gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-filtro-tipo">Tipo documental<select id="licenca-filtro-tipo" className={CAMPO} value={filtros.tipo_documental} onChange={(evento) => setFiltros((atual) => ({ ...atual, tipo_documental: evento.target.value, categoria: evento.target.value === "DECLARACAO_COMPARECIMENTO" ? "" : atual.categoria, situacao_temporal: evento.target.value === "DECLARACAO_COMPARECIMENTO" ? "" : atual.situacao_temporal }))}><option value="">Todos</option><option value="LICENCA_ATESTADO">Atestado / Licença</option><option value="DECLARACAO_COMPARECIMENTO">Declaração de Comparecimento</option></select></label>
-              <label className="grid gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-filtro-estado">Estado administrativo<select id="licenca-filtro-estado" className={CAMPO} value={filtros.estado} onChange={(evento) => setFiltros((atual) => ({ ...atual, estado: evento.target.value }))}><option value="">Todos</option><option value="EM_ACOMPANHAMENTO">Em acompanhamento</option><option value="CONCLUIDO">Concluído</option><option value="CANCELADO">Cancelado</option></select></label>
-              <label className="grid gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-filtro-temporal">Situação temporal do afastamento<select id="licenca-filtro-temporal" className={CAMPO} value={filtros.situacao_temporal} onChange={(evento) => setFiltros((atual) => ({ ...atual, situacao_temporal: evento.target.value, tipo_documental: atual.tipo_documental === "DECLARACAO_COMPARECIMENTO" ? "" : atual.tipo_documental }))}><option value="">Todas</option><option value="AINDA_NAO_INICIADO">Ainda não iniciado</option><option value="EM_ANDAMENTO">Em andamento</option><option value="PERIODO_ENCERRADO">Período encerrado</option></select></label>
-              <label className="grid gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-data-inicio">Período a partir de<input id="licenca-data-inicio" className={CAMPO} type="date" value={filtros.periodo_inicio} onChange={(evento) => setFiltros((atual) => ({ ...atual, periodo_inicio: evento.target.value }))} /></label>
-              <label className="grid gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-data-fim">Período até<input id="licenca-data-fim" className={CAMPO} type="date" value={filtros.periodo_fim} onChange={(evento) => setFiltros((atual) => ({ ...atual, periodo_fim: evento.target.value }))} /></label>
-              <div className="flex items-end gap-2 sm:col-span-2 xl:col-span-6"><button type="submit" className={classeBotaoPrimario}><Activity className="h-4 w-4" />Buscar</button><button type="button" className={classeBotaoSecundario} onClick={limparFiltros}>Limpar</button></div>
+            <form className="mt-2 grid gap-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3 sm:grid-cols-2 xl:grid-cols-4" onSubmit={aplicarFiltros}>
+              {administrativo && <div className="relative grid min-w-0 gap-1.5 text-xs font-semibold text-slate-700 xl:col-span-2"><label htmlFor="licenca-busca-policial">Policial</label><div className="relative"><Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><input id="licenca-busca-policial" type="search" role="combobox" aria-label="Buscar policial por nome de guerra, matrícula ou numeral" aria-autocomplete="list" aria-expanded={listaPoliciaisFiltroAberta && !filtros.policial_id && Boolean(filtros.busca.trim())} aria-controls="licenca-lista-policiais" aria-activedescendant={listaPoliciaisFiltroAberta && !filtros.policial_id && policiaisFiltrados[indicePolicialFiltroAtivo] ? `licenca-policial-opcao-${indicePolicialFiltroAtivo}` : undefined} autoComplete="off" className={`${CAMPO_FILTRO} pl-10`} value={valorBuscaPolicial} placeholder="Buscar por nome de guerra, matrícula ou numeral" onFocus={() => setListaPoliciaisFiltroAberta(true)} onBlur={() => window.setTimeout(() => setListaPoliciaisFiltroAberta(false), 120)} onChange={(evento) => { setFiltros((atual) => ({ ...atual, busca: evento.target.value, policial_id: "" })); setIndicePolicialFiltroAtivo(0); setListaPoliciaisFiltroAberta(true); }} onKeyDown={(evento) => { if (evento.key === "Escape") setListaPoliciaisFiltroAberta(false); if (!listaPoliciaisFiltroAberta || filtros.policial_id || !policiaisFiltrados.length) return; if (evento.key === "ArrowDown") { evento.preventDefault(); setIndicePolicialFiltroAtivo((indice) => Math.min(indice + 1, policiaisFiltrados.length - 1)); } else if (evento.key === "ArrowUp") { evento.preventDefault(); setIndicePolicialFiltroAtivo((indice) => Math.max(indice - 1, 0)); } else if (evento.key === "Enter" && policiaisFiltrados[indicePolicialFiltroAtivo]) { evento.preventDefault(); const policial = policiaisFiltrados[indicePolicialFiltroAtivo]; setFiltros((atual) => ({ ...atual, policial_id: policial.id, busca: nomeExibicaoPolicial(policial) })); setListaPoliciaisFiltroAberta(false); } }} />{listaPoliciaisFiltroAberta && !filtros.policial_id && filtros.busca.trim() && <div id="licenca-lista-policiais" role="listbox" aria-label="Policiais encontrados" className="absolute left-0 right-0 top-full z-30 mt-1 max-h-64 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl">{policiaisFiltrados.length ? policiaisFiltrados.map((item, indice) => <button id={`licenca-policial-opcao-${indice}`} key={item.id} type="button" role="option" aria-selected={indice === indicePolicialFiltroAtivo} onMouseDown={(evento) => evento.preventDefault()} onMouseEnter={() => setIndicePolicialFiltroAtivo(indice)} onClick={() => { setFiltros((atual) => ({ ...atual, policial_id: item.id, busca: nomeExibicaoPolicial(item) })); setListaPoliciaisFiltroAberta(false); }} className={`block min-h-14 w-full border-b border-slate-100 px-3 py-2.5 text-left last:border-0 hover:bg-blue-50 focus:bg-blue-50 ${indice === indicePolicialFiltroAtivo ? "bg-blue-50" : ""}`}><span className="block text-sm font-bold text-slate-900">{nomeExibicaoPolicial(item)}</span><span className="mt-0.5 block text-xs font-normal text-slate-600">{[item.matricula ? `Matrícula ${item.matricula}` : null, item.numeral !== null && item.numeral !== undefined && item.numeral !== "" ? `Numeral ${item.numeral}` : null].filter(Boolean).join(" · ") || "Matrícula e numeral sem registro"}</span></button>) : <p className="px-3 py-3 text-sm font-normal text-slate-500">Nenhum policial encontrado.</p>}</div>}</div></div>}
+              <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-filtro-categoria">Categoria<select id="licenca-filtro-categoria" className={CAMPO_FILTRO} value={filtros.categoria} disabled={filtros.tipo_documental === "DECLARACAO_COMPARECIMENTO"} onChange={(evento) => setFiltros((atual) => ({ ...atual, categoria: evento.target.value }))}><option value="">Todas</option><option value="ATESTADO">Atestado</option><option value="LTS">LTS</option></select></label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-filtro-tipo">Tipo documental<select id="licenca-filtro-tipo" className={CAMPO_FILTRO} value={filtros.tipo_documental} onChange={(evento) => setFiltros((atual) => ({ ...atual, tipo_documental: evento.target.value, categoria: evento.target.value === "DECLARACAO_COMPARECIMENTO" ? "" : atual.categoria, situacao_temporal: evento.target.value === "DECLARACAO_COMPARECIMENTO" ? "" : atual.situacao_temporal }))}><option value="">Todos</option><option value="LICENCA_ATESTADO">Atestado / Licença</option><option value="DECLARACAO_COMPARECIMENTO">Declaração de Comparecimento</option></select></label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-filtro-estado">Estado administrativo<select id="licenca-filtro-estado" className={CAMPO_FILTRO} value={filtros.estado} onChange={(evento) => setFiltros((atual) => ({ ...atual, estado: evento.target.value }))}><option value="">Todos</option><option value="EM_ACOMPANHAMENTO">Em acompanhamento</option><option value="CONCLUIDO">Concluído</option><option value="CANCELADO">Cancelado</option></select></label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-filtro-temporal">Situação temporal do afastamento<select id="licenca-filtro-temporal" className={CAMPO_FILTRO} value={filtros.situacao_temporal} disabled={filtros.tipo_documental === "DECLARACAO_COMPARECIMENTO"} onChange={(evento) => setFiltros((atual) => ({ ...atual, situacao_temporal: evento.target.value }))}><option value="">Todas</option><option value="AINDA_NAO_INICIADO">Ainda não iniciado</option><option value="EM_ANDAMENTO">Em andamento</option><option value="PERIODO_ENCERRADO">Período encerrado</option></select></label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-data-inicio">Período a partir de<input id="licenca-data-inicio" className={CAMPO_FILTRO} type="date" max={filtros.periodo_fim || undefined} value={filtros.periodo_inicio} onChange={(evento) => setFiltros((atual) => ({ ...atual, periodo_inicio: evento.target.value }))} /></label>
+              <label className="grid min-w-0 gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-data-fim">Período até<input id="licenca-data-fim" className={CAMPO_FILTRO} type="date" min={filtros.periodo_inicio || undefined} value={filtros.periodo_fim} onChange={(evento) => setFiltros((atual) => ({ ...atual, periodo_fim: evento.target.value }))} /></label>
+              <div className="flex items-end gap-2 sm:col-span-2 xl:col-span-4"><button type="submit" className={classeBotaoPrimario}><Activity className="h-4 w-4" />Buscar</button><button type="button" className={classeBotaoSecundario} onClick={limparFiltros}>Limpar</button></div>
             </form>
           </FilterPanel>
           {carregando ? <div className="mt-4 overflow-x-auto"><SkeletonTable rows={5} columns={5} /></div> : registros.length === 0 ? <div className="p-8 text-center"><FileText className="mx-auto h-8 w-8 text-slate-300" /><p className="mt-2 text-sm font-semibold text-slate-700">Nenhum registro encontrado.</p><p className="mt-1 text-xs text-slate-500">Ajuste os filtros ou tente outra aba.</p></div> : <>
