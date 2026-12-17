@@ -6,6 +6,12 @@ import {
   respostaErro,
 } from "../_server.js";
 import processarLivroPermanencia from "../_livroPermanencia.js";
+import {
+  LIMITE_FEICOES_AREAS,
+  analisarArquivoKmlKmz,
+  normalizarNomeAreaOperacao,
+  validarGeometriaAreaGeoJSON,
+} from "../_areasOperacaoImport.js";
 
 const PERFIS_GESTAO = ["master", "p4"];
 const PERFIS_GESTAO_AREAS = ["master", "oficial", "p1_escalante_servico_ordinario"];
@@ -764,6 +770,114 @@ async function validarAtivacaoMicroarea(db, microareaId, macroareaIdInformada) {
   return macroareaAtiva(db, macroareaId);
 }
 
+async function listarAreasOperacaoCompleto(db, tabela, colunas) {
+  const itens = [];
+  for (let inicio = 0; ; inicio += 1000) {
+    const { data, error } = await db.from(tabela).select(colunas).order("id", { ascending: true }).range(inicio, inicio + 999);
+    if (error) throw error;
+    itens.push(...(data || []));
+    if ((data || []).length < 1000) return itens;
+  }
+}
+
+function obterFeicoesImportacao(body) {
+  if (typeof body.nome_arquivo !== "string" || body.nome_arquivo.length > 255
+    || typeof body.conteudo_base64 !== "string") {
+    throw Object.assign(new Error("Arquivo de áreas inválido."), { statusCode: 400 });
+  }
+  return analisarArquivoKmlKmz({ nomeArquivo: body.nome_arquivo, conteudoBase64: body.conteudo_base64 });
+}
+
+async function processarImportacaoGeografica(req, res, db, body) {
+  if (req.method !== "POST") return res.setHeader("Allow", "POST").status(405).json({ error: "Método não permitido." });
+  let feicoes;
+  try {
+    feicoes = obterFeicoesImportacao(body);
+  } catch (error) {
+    return respostaErro(res, error.statusCode || 400, error.message || "Arquivo geográfico inválido.");
+  }
+
+  const macroareas = await listarAreasOperacaoCompleto(db, "macroareas_operacao", "id,nome,ativa");
+  const microareas = await listarAreasOperacaoCompleto(db, "microareas_operacao", "id,macroarea_id,nome");
+  const chavesMacro = new Set(macroareas.map((area) => normalizarNomeAreaOperacao(area.nome)));
+  const chavesMicro = new Map();
+  for (const area of microareas) {
+    const chaves = chavesMicro.get(area.macroarea_id) || new Set();
+    chaves.add(normalizarNomeAreaOperacao(area.nome));
+    chavesMicro.set(area.macroarea_id, chaves);
+  }
+  const vistasNoArquivo = new Set();
+  const feicoesComConflitos = feicoes.map((feicao) => {
+    const chave = normalizarNomeAreaOperacao(feicao.nome);
+    const repetidaNoArquivo = vistasNoArquivo.has(chave);
+    vistasNoArquivo.add(chave);
+    return {
+      ...feicao,
+      possivel_duplicidade_macroarea: chavesMacro.has(chave),
+      possivel_duplicidade_microarea_em_macroareas: macroareas
+        .filter((macroarea) => chavesMicro.get(macroarea.id)?.has(chave))
+        .map((macroarea) => macroarea.id),
+      possivel_duplicidade_no_arquivo: repetidaNoArquivo,
+    };
+  });
+
+  if (body.acao === "preparar_importacao_geografica") {
+    return res.status(200).json({ feicoes: feicoesComConflitos, macroareas: macroareas.map(({ id, nome, ativa }) => ({ id, nome, ativa })) });
+  }
+
+  if (body.acao !== "salvar_importacao_geografica") return respostaErro(res, 400, "Ação de importação inválida.");
+  if (!Array.isArray(body.feicoes) || !body.feicoes.length || body.feicoes.length > LIMITE_FEICOES_AREAS) {
+    return respostaErro(res, 400, "Selecione ao menos uma feição e respeite o limite de importação.");
+  }
+
+  const macroareasPorId = new Map(macroareas.map((area) => [area.id, area]));
+  const indicesUsados = new Set();
+  const nomesMacroSelecionados = new Set();
+  const nomesMicroSelecionados = new Set();
+  const payload = [];
+  for (const selecionada of body.feicoes) {
+    const indice = Number(selecionada?.indice);
+    const origem = feicoes.find((feicao) => feicao.indice === indice);
+    const tipo = selecionada?.destino;
+    const nome = typeof selecionada?.nome === "string" ? selecionada.nome.trim() : "";
+    const geometria = origem?.geometria_geojson;
+    if (!origem || indicesUsados.has(indice) || !["macroarea", "microarea"].includes(tipo)
+      || !nome || nome.length > 120 || !validarGeometriaAreaGeoJSON(geometria)) {
+      return respostaErro(res, 400, "A seleção contém uma feição ou destino inválido.");
+    }
+    indicesUsados.add(indice);
+    const chave = normalizarNomeAreaOperacao(nome);
+    if (!chave) return respostaErro(res, 400, "Informe um nome válido para cada área importada.");
+    if (tipo === "macroarea") {
+      if (chavesMacro.has(chave) || nomesMacroSelecionados.has(chave)) {
+        return respostaErro(res, 409, "Uma macroárea com nome equivalente já existe. Altere o nome importado ou remova a seleção; nenhum cadastro foi substituído.");
+      }
+      nomesMacroSelecionados.add(chave);
+      payload.push({ destino: tipo, nome, geometria_geojson: geometria });
+      continue;
+    }
+    const macroareaId = typeof selecionada.macroarea_id === "string" ? selecionada.macroarea_id : "";
+    const macroarea = macroareasPorId.get(macroareaId);
+    if (!UUID_VALIDO.test(macroareaId) || !macroarea?.ativa) {
+      return respostaErro(res, 400, "Selecione uma macroárea existente e ativa para cada microárea.");
+    }
+    const chaveMicro = `${macroareaId}:${chave}`;
+    if (chavesMicro.get(macroareaId)?.has(chave) || nomesMicroSelecionados.has(chaveMicro)) {
+      return respostaErro(res, 409, "Uma microárea com nome equivalente já existe nessa macroárea. Altere o nome importado ou remova a seleção; nenhum cadastro foi substituído.");
+    }
+    nomesMicroSelecionados.add(chaveMicro);
+    payload.push({ destino: tipo, macroarea_id: macroareaId, nome, geometria_geojson: geometria });
+  }
+
+  const { data, error } = await db.rpc("registrar_importacao_areas_operacao_v1", { p_feicoes: payload });
+  if (error) {
+    if (error.code === "23505") return respostaErro(res, 409, "Uma área equivalente foi cadastrada durante a importação. Atualize a lista e revise os conflitos.");
+    if (["42883", "PGRST202"].includes(error.code)) return respostaErro(res, 503, "A importação geográfica ainda não está habilitada no banco.");
+    throw error;
+  }
+  return res.status(201).json({ resultado: data, feicoes_criadas: payload.length });
+}
+
 async function processarAreasOperacao(req, res, db, role) {
   if (PERFIS_BLOQUEADOS_AREAS.includes(role)) {
     return respostaErro(res, 403, "Sem permissão para consultar áreas de operação.");
@@ -772,7 +886,7 @@ async function processarAreasOperacao(req, res, db, role) {
   if (req.method === "GET") {
     const { data, error } = await db
       .from("macroareas_operacao")
-      .select("id, nome, descricao, ativa, created_at, updated_at, microareas_operacao(id, macroarea_id, nome, google_maps_url, latitude, longitude, comentario, ativa, created_at, updated_at)")
+      .select("id, nome, descricao, geometria_geojson, ativa, created_at, updated_at, microareas_operacao(id, macroarea_id, nome, geometria_geojson, google_maps_url, latitude, longitude, comentario, ativa, created_at, updated_at)")
       .order("nome", { ascending: true });
     if (error) throw error;
     return res.status(200).json({ macroareas: data || [] });
@@ -788,6 +902,9 @@ async function processarAreasOperacao(req, res, db, role) {
   const body = req.body;
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return respostaErro(res, 400, "Dados da área inválidos.");
+  }
+  if (["preparar_importacao_geografica", "salvar_importacao_geografica"].includes(body.acao)) {
+    return processarImportacaoGeografica(req, res, db, body);
   }
   const tipo = texto(body.tipo).toLowerCase();
   const tabela = tipo === "microarea" ? "microareas_operacao" : tipo === "macroarea" ? "macroareas_operacao" : null;

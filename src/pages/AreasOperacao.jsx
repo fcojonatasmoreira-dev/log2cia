@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, MapPinned, Minus, Plus, RefreshCw, Save, X } from "lucide-react";
+import { ChevronDown, ChevronRight, LayoutGrid, List, MapPinned, Minus, Plus, RefreshCw, Save, Search, Upload } from "lucide-react";
 import {
   atualizarAreaOperacao,
   criarAreaOperacao,
   listarAreasOperacao,
 } from "../services/areasOperacaoService";
 import { SkeletonCard, SkeletonPage } from "../components/ui/Skeleton";
+import MapaGeralAreasOperacao from "../components/areas-operacao/MapaGeralAreasOperacao";
+import ImportadorKmlAreasOperacao from "../components/areas-operacao/ImportadorKmlAreasOperacao";
 
 const PERFIS_GESTAO = ["master", "oficial", "p1_escalante_servico_ordinario"];
 const LARGURA_MAPA = 800;
@@ -159,7 +161,9 @@ function MapaContornoMacroarea({ macroarea, podeGerenciar, aoAtualizarMicroarea 
       });
     }
   }
-  const contorno = calcularContornoConvexo(pontos);
+  const temLimiteImportado = Boolean(macroarea.geometria_geojson)
+    || microareas.some((microarea) => Boolean(microarea.geometria_geojson));
+  const contorno = temLimiteImportado ? [] : calcularContornoConvexo(pontos);
   const pontoSelecionado = pontos.find((ponto) => ponto.id === pontoSelecionadoId);
 
   const coordenadasDoEvento = (event) => {
@@ -373,7 +377,7 @@ function MapaContornoMacroarea({ macroarea, podeGerenciar, aoAtualizarMicroarea 
       {feedbackPin && <p role="status" className="border-t border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">{feedbackPin}</p>}
       {falhaTiles && <p role="status" className="border-t border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">O fundo cartográfico não carregou. Confira a conexão; os pins e o contorno continuam sendo calculados pelas coordenadas.</p>}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
-        <span>{contorno.length >= 3 ? "Mancha estimada envolvendo os pontos cadastrados." : "São necessárias ao menos três localizações distintas para calcular a mancha."} Pins: {pontos.length}/{microareas.length} microáreas.</span>
+        <span>{temLimiteImportado ? "Limite importado disponível no mapa geral; os pins mostram pontos cadastrados." : contorno.length >= 3 ? "Mancha estimada envolvendo os pontos cadastrados; não representa limite oficial." : "São necessárias ao menos três localizações distintas para calcular a mancha estimada."} Pins: {pontos.length}/{microareas.length} microáreas.</span>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1" aria-label="Controles de zoom">
             <button type="button" onClick={() => setAjusteZoom((valor) => Math.max(-8, valor - 1))} disabled={zoom <= 2} aria-label="Diminuir zoom" title="Diminuir zoom" className="rounded border border-slate-300 p-1 disabled:opacity-40"><Minus className="h-3.5 w-3.5" /></button>
@@ -416,6 +420,10 @@ export default function AreasOperacao() {
   const [novaLongitude, setNovaLongitude] = useState({});
   const [microareaEditando, setMicroareaEditando] = useState(null);
   const [macroareasExpandidas, setMacroareasExpandidas] = useState({});
+  const [buscaArea, setBuscaArea] = useState("");
+  const [modoVisualizacao, setModoVisualizacao] = useState("lista");
+  const [macroareaModalAberto, setMacroareaModalAberto] = useState(false);
+  const [importadorAberto, setImportadorAberto] = useState(false);
   const podeGerenciar = PERFIS_GESTAO.includes(lerRole());
 
   const carregar = useCallback(async () => {
@@ -465,8 +473,10 @@ export default function AreasOperacao() {
       }
       limparFormularioMacroarea();
       await carregar();
+      return true;
     } catch (e2) {
       setErro(e2.message || "Não foi possível salvar a macroárea.");
+      return false;
     } finally {
       setSalvando(false);
     }
@@ -492,8 +502,9 @@ export default function AreasOperacao() {
         google_maps_url: linkMaps.trim(),
         latitude,
         longitude,
+        comentario: emEdicao?.comentario ?? "",
       };
-      if (emEdicao) {
+      if (emEdicao?.id) {
         await atualizarAreaOperacao(emEdicao.id, dados);
         setMicroareaEditando(null);
         setSucesso("Microárea atualizada.");
@@ -515,9 +526,10 @@ export default function AreasOperacao() {
         setNovoLinkMaps((atual) => ({ ...atual, [macroareaId]: "" }));
         setNovaLatitude((atual) => ({ ...atual, [macroareaId]: "" }));
         setNovaLongitude((atual) => ({ ...atual, [macroareaId]: "" }));
+        setMicroareaEditando(null);
         setSucesso("Microárea cadastrada.");
       }
-      if (emEdicao) await carregar();
+      if (emEdicao?.id) await carregar();
     } catch (e) {
       setErro(e.message || "Não foi possível salvar a microárea.");
     } finally {
@@ -562,7 +574,16 @@ export default function AreasOperacao() {
     setMacroareaEditando(area.id);
     setNomeMacroarea(area.nome || "");
     setDescricaoMacroarea(area.descricao || "");
+    setMacroareaModalAberto(true);
   };
+
+  const normalizarBusca = (valor) => String(valor || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR").trim();
+  const termoBusca = normalizarBusca(buscaArea);
+  const macroareasFiltradas = macroareas.filter((macroarea) => !termoBusca
+    || normalizarBusca(`${macroarea.nome} ${macroarea.descricao || ""}`).includes(termoBusca)
+    || (macroarea.microareas_operacao || []).some((micro) => normalizarBusca(micro.nome).includes(termoBusca)));
+  const totalMicroareas = macroareas.reduce((total, item) => total + (item.microareas_operacao || []).length, 0);
+  const totalAtivas = macroareas.filter((item) => item.ativa).length + macroareas.reduce((total, item) => total + (item.microareas_operacao || []).filter((micro) => micro.ativa).length, 0);
 
   return (
     <div className="space-y-4">
@@ -581,34 +602,35 @@ export default function AreasOperacao() {
       {erro && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{erro}</div>}
       {sucesso && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{sucesso}</div>}
 
-      {podeGerenciar && (
-        <form onSubmit={salvarMacroarea} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-          <h2 className="mb-3 text-sm font-bold text-slate-800">{macroareaEditando ? "Editar macroárea" : "Cadastrar macroárea"}</h2>
-          <div className="grid gap-3 md:grid-cols-[1fr_1.5fr_auto]">
+      {podeGerenciar && macroareaModalAberto && (
+        <div className="fixed inset-0 z-40 grid place-items-center bg-slate-950/40 p-3"><form role="dialog" aria-modal="true" aria-labelledby="macroarea-modal-titulo" onSubmit={async (event) => { if (await salvarMacroarea(event)) setMacroareaModalAberto(false); }} className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-5 shadow-xl">
+          <h2 id="macroarea-modal-titulo" className="mb-3 text-sm font-bold text-slate-800">{macroareaEditando ? "Editar macroárea" : "Cadastrar macroárea"}</h2>
+          <div className="grid gap-3">
             <input required value={nomeMacroarea} onChange={(e) => setNomeMacroarea(e.target.value)} placeholder="Nome da macroárea" className="rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500" />
             <input value={descricaoMacroarea} onChange={(e) => setDescricaoMacroarea(e.target.value)} placeholder="Descrição (opcional)" className="rounded-lg border border-slate-200 px-3 py-2 text-sm outline-none focus:border-blue-500" />
-            <div className="flex gap-2">
-              <button disabled={salvando} className="inline-flex items-center justify-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700 disabled:opacity-50">
-                {macroareaEditando ? <Save className="h-4 w-4" /> : <Plus className="h-4 w-4" />}{macroareaEditando ? "Salvar" : "Cadastrar"}
-              </button>
-              {macroareaEditando && <button type="button" onClick={limparFormularioMacroarea} className="rounded-lg border border-slate-200 px-3 text-slate-600" title="Cancelar edição"><X className="h-4 w-4" /></button>}
-            </div>
           </div>
-        </form>
+          <div className="mt-4 flex justify-end gap-2"><button type="button" onClick={() => { limparFormularioMacroarea(); setMacroareaModalAberto(false); }} className="rounded-lg border px-4 py-2 text-sm">Cancelar</button><button disabled={salvando} className="inline-flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">{macroareaEditando ? <Save className="h-4 w-4" /> : <Plus className="h-4 w-4" />}{macroareaEditando ? "Salvar" : "Cadastrar"}</button></div>
+        </form></div>
       )}
 
       <section className="rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
-          <h2 className="font-bold text-slate-800">Macroáreas cadastradas</h2>
-          <button type="button" onClick={carregar} disabled={carregando} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${carregando ? "animate-spin" : ""}`} /> Atualizar</button>
+          <div><h2 className="font-bold text-slate-800">Áreas de Operação</h2><p className="text-xs text-slate-500">Cadastro geográfico e consulta das áreas.</p></div>
+          <div className="flex flex-wrap justify-end gap-2">{podeGerenciar && <><button type="button" onClick={() => { limparFormularioMacroarea(); setMacroareaModalAberto(true); }} className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white"><Plus className="h-4 w-4" /> Macroárea</button><button type="button" onClick={() => setImportadorAberto(true)} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800"><Upload className="h-4 w-4" /> Importar KML/KMZ</button></>}<button type="button" onClick={carregar} disabled={carregando} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${carregando ? "animate-spin" : ""}`} /> Atualizar</button></div>
         </div>
+        <div className="grid gap-3 border-b border-slate-100 p-4 sm:grid-cols-3"><div className="rounded-xl bg-blue-50 p-3"><span className="text-xs text-slate-600">Macroáreas</span><strong className="mt-1 block text-xl text-slate-900">{macroareas.length}</strong></div><div className="rounded-xl bg-cyan-50 p-3"><span className="text-xs text-slate-600">Microáreas</span><strong className="mt-1 block text-xl text-slate-900">{totalMicroareas}</strong></div><div className="rounded-xl bg-emerald-50 p-3"><span className="text-xs text-slate-600">Áreas ativas</span><strong className="mt-1 block text-xl text-slate-900">{totalAtivas}</strong></div></div>
+        <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row"><label className="relative flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><input value={buscaArea} onChange={(event) => setBuscaArea(event.target.value)} placeholder="Buscar macroárea ou microárea" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm" /></label><div className="flex rounded-lg border border-slate-200 p-1"><button type="button" aria-pressed={modoVisualizacao === "lista"} onClick={() => setModoVisualizacao("lista")} className={`inline-flex items-center gap-1 rounded px-3 py-1.5 text-xs font-semibold ${modoVisualizacao === "lista" ? "bg-blue-700 text-white" : "text-slate-600"}`}><List className="h-4 w-4" /> Lista</button><button type="button" aria-pressed={modoVisualizacao === "mapa"} onClick={() => setModoVisualizacao("mapa")} className={`inline-flex items-center gap-1 rounded px-3 py-1.5 text-xs font-semibold ${modoVisualizacao === "mapa" ? "bg-blue-700 text-white" : "text-slate-600"}`}><LayoutGrid className="h-4 w-4" /> Mapa geral</button></div></div>
         {carregando && !areasCarregadas ? (
           <SkeletonPage className="space-y-3 p-4" label="Carregando áreas de operação">{Array.from({ length: 3 }, (_, indice) => <SkeletonCard key={indice} lines={2} />)}</SkeletonPage>
         ) : falhaCargaAreas && !areasCarregadas ? null : macroareas.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">Nenhuma macroárea cadastrada.</div>
+        ) : modoVisualizacao === "mapa" ? (
+          <div className="p-4"><MapaGeralAreasOperacao macroareas={macroareasFiltradas} /></div>
+        ) : macroareasFiltradas.length === 0 ? (
+          <div className="p-8 text-center text-sm text-slate-500">Nenhuma área corresponde à busca.</div>
         ) : (
           <div className="divide-y divide-slate-100">
-            {macroareas.map((macroarea) => (
+            {macroareasFiltradas.map((macroarea) => (
               <article key={macroarea.id} className="p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
@@ -647,40 +669,24 @@ export default function AreasOperacao() {
                     <ul className="mt-2 divide-y divide-slate-200">
                       {[...(macroarea.microareas_operacao || [])].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR")).map((microarea) => (
                         <li key={microarea.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                          {microareaEditando?.id === microarea.id ? (
-                            <div className="flex min-w-48 flex-1 flex-wrap gap-2">
-                              <input autoFocus value={microareaEditando.nome} onChange={(e) => setMicroareaEditando({ ...microareaEditando, nome: e.target.value })} className="min-w-40 flex-1 rounded-md border border-slate-200 px-2 py-1" />
-                              <input type="url" value={microareaEditando.google_maps_url || ""} onChange={(e) => setMicroareaEditando({ ...microareaEditando, google_maps_url: e.target.value })} placeholder="Link do Google Maps (opcional)" className="min-w-56 flex-1 rounded-md border border-slate-200 px-2 py-1" />
-                              <input type="number" min="-90" max="90" step="any" value={microareaEditando.latitude ?? ""} onChange={(e) => setMicroareaEditando({ ...microareaEditando, latitude: e.target.value })} placeholder="Latitude" className="w-32 rounded-md border border-slate-200 px-2 py-1" />
-                              <input type="number" min="-180" max="180" step="any" value={microareaEditando.longitude ?? ""} onChange={(e) => setMicroareaEditando({ ...microareaEditando, longitude: e.target.value })} placeholder="Longitude" className="w-32 rounded-md border border-slate-200 px-2 py-1" />
-                            </div>
-                          ) : <span className={microarea.ativa ? "text-slate-700" : "text-slate-400 line-through"}>{microarea.nome}{!microarea.ativa && <small className="ml-2 no-underline">Inativa</small>}{microarea.google_maps_url && <> <a href={microarea.google_maps_url} target="_blank" rel="noreferrer" className="ml-2 text-blue-700 underline" title="Abrir localização no Google Maps">Google Maps</a></>}</span>}
+                          <span className={microarea.ativa ? "text-slate-700" : "text-slate-400 line-through"}>{microarea.nome}{!microarea.ativa && <small className="ml-2 no-underline">Inativa</small>}{microarea.google_maps_url && <> <a href={microarea.google_maps_url} target="_blank" rel="noreferrer" className="ml-2 text-blue-700 underline" title="Abrir localização no Google Maps">Google Maps</a></>}</span>
                           {podeGerenciar && <div className="flex gap-2">
-                            {microareaEditando?.id === microarea.id ? <>
-                              <button type="button" disabled={salvando} onClick={() => salvarMicroarea(macroarea.id)} className="text-xs font-semibold text-blue-700">Salvar</button>
-                              <button type="button" onClick={() => setMicroareaEditando(null)} className="text-xs text-slate-500">Cancelar</button>
-                            </> : <>
-                              <button type="button" onClick={() => setMicroareaEditando({ id: microarea.id, macroareaId: macroarea.id, nome: microarea.nome, google_maps_url: microarea.google_maps_url || "", latitude: microarea.latitude ?? "", longitude: microarea.longitude ?? "" })} className="text-xs font-semibold text-slate-600">Editar</button>
-                              <button type="button" disabled={salvando || !macroarea.ativa} onClick={() => alternarAtiva("microarea", microarea)} className="text-xs font-semibold text-slate-600 disabled:opacity-40">{microarea.ativa ? "Desativar" : "Ativar"}</button>
-                            </>}
+                            <button type="button" onClick={() => setMicroareaEditando({ id: microarea.id, macroareaId: macroarea.id, nome: microarea.nome, google_maps_url: microarea.google_maps_url || "", latitude: microarea.latitude ?? "", longitude: microarea.longitude ?? "", comentario: microarea.comentario || "" })} className="text-xs font-semibold text-slate-600">Editar</button>
+                            <button type="button" disabled={salvando || !macroarea.ativa} onClick={() => alternarAtiva("microarea", microarea)} className="text-xs font-semibold text-slate-600 disabled:opacity-40">{microarea.ativa ? "Desativar" : "Ativar"}</button>
                           </div>}
                         </li>
                       ))}
                     </ul>
                   )}
-                  {podeGerenciar && macroarea.ativa && <form onSubmit={(e) => { e.preventDefault(); salvarMicroarea(macroarea.id); }} className="mt-3 flex flex-wrap gap-2">
-                    <input value={novaMicroarea[macroarea.id] || ""} onChange={(e) => setNovaMicroarea((atual) => ({ ...atual, [macroarea.id]: e.target.value }))} placeholder="Novo bairro / microárea" className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
-                    <input type="url" value={novoLinkMaps[macroarea.id] || ""} onChange={(e) => setNovoLinkMaps((atual) => ({ ...atual, [macroarea.id]: e.target.value }))} placeholder="Link do Google Maps (opcional)" className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
-                    <input type="number" min="-90" max="90" step="any" value={novaLatitude[macroarea.id] || ""} onChange={(e) => setNovaLatitude((atual) => ({ ...atual, [macroarea.id]: e.target.value }))} placeholder="Latitude" className="w-32 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
-                    <input type="number" min="-180" max="180" step="any" value={novaLongitude[macroarea.id] || ""} onChange={(e) => setNovaLongitude((atual) => ({ ...atual, [macroarea.id]: e.target.value }))} placeholder="Longitude" className="w-32 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm" />
-                    <button disabled={salvando} className="rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-semibold text-blue-700 disabled:opacity-50">Adicionar</button>
-                  </form>}
+                  {podeGerenciar && macroarea.ativa && <button type="button" onClick={() => setMicroareaEditando({ id: null, macroareaId: macroarea.id, nome: "", google_maps_url: "", latitude: "", longitude: "", comentario: "" })} className="mt-3 rounded-lg border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800">Adicionar microárea</button>}
                 </div>}
               </article>
             ))}
           </div>
         )}
       </section>
+      {podeGerenciar && microareaEditando && <div className="fixed inset-0 z-40 grid place-items-center bg-slate-950/40 p-3"><form onSubmit={(event) => { event.preventDefault(); salvarMicroarea(microareaEditando.macroareaId); }} className="w-full max-w-xl rounded-2xl bg-white p-5 shadow-xl"><h2 className="mb-4 text-lg font-bold text-slate-900">{microareaEditando.id ? "Editar microárea" : "Adicionar microárea"}</h2><div className="grid gap-3 sm:grid-cols-2"><label className="text-xs font-semibold sm:col-span-2">Nome<input required value={microareaEditando.nome} onChange={(e) => setMicroareaEditando({ ...microareaEditando, nome: e.target.value })} className="mt-1 w-full rounded-lg border p-2 text-sm" /></label><label className="text-xs font-semibold sm:col-span-2">Link do Google Maps<input type="url" value={microareaEditando.google_maps_url || ""} onChange={(e) => setMicroareaEditando({ ...microareaEditando, google_maps_url: e.target.value })} className="mt-1 w-full rounded-lg border p-2 text-sm" /></label><label className="text-xs font-semibold">Latitude<input type="number" min="-90" max="90" step="any" value={microareaEditando.latitude ?? ""} onChange={(e) => setMicroareaEditando({ ...microareaEditando, latitude: e.target.value })} className="mt-1 w-full rounded-lg border p-2 text-sm" /></label><label className="text-xs font-semibold">Longitude<input type="number" min="-180" max="180" step="any" value={microareaEditando.longitude ?? ""} onChange={(e) => setMicroareaEditando({ ...microareaEditando, longitude: e.target.value })} className="mt-1 w-full rounded-lg border p-2 text-sm" /></label><label className="text-xs font-semibold sm:col-span-2">Comentário<input maxLength={1000} value={microareaEditando.comentario || ""} onChange={(e) => setMicroareaEditando({ ...microareaEditando, comentario: e.target.value })} className="mt-1 w-full rounded-lg border p-2 text-sm" /></label></div><footer className="mt-4 flex justify-end gap-2"><button type="button" onClick={() => setMicroareaEditando(null)} className="rounded-lg border px-4 py-2 text-sm">Cancelar</button><button disabled={salvando} className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white">Salvar</button></footer></form></div>}
+      {podeGerenciar && importadorAberto && <ImportadorKmlAreasOperacao macroareas={macroareas} aoFechar={() => setImportadorAberto(false)} aoConcluir={async () => { setImportadorAberto(false); setSucesso("Áreas importadas."); await carregar(); }} />}
     </div>
   );
 }
