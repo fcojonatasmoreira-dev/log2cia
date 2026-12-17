@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, LayoutGrid, List, MapPinned, Minus, Plus, RefreshCw, Save, Search, Upload } from "lucide-react";
+import { ChevronDown, ChevronRight, List, LocateFixed, Map, MapPinned, Minus, Plus, RefreshCw, Save, Search, Upload } from "lucide-react";
 import {
   atualizarAreaOperacao,
   criarAreaOperacao,
@@ -8,6 +8,12 @@ import {
 import { SkeletonCard, SkeletonPage } from "../components/ui/Skeleton";
 import MapaGeralAreasOperacao from "../components/areas-operacao/MapaGeralAreasOperacao";
 import ImportadorKmlAreasOperacao from "../components/areas-operacao/ImportadorKmlAreasOperacao";
+import { obterAnéisGeoJSON, obterCoordenadasGeoJSON } from "../utils/areasOperacaoMapa";
+import {
+  reconciliarMacroarea,
+  reconciliarMicroarea,
+  resumirAreasOperacao,
+} from "../utils/areasOperacaoEstado";
 
 const PERFIS_GESTAO = ["master", "oficial", "p1_escalante_servico_ordinario"];
 const LARGURA_MAPA = 800;
@@ -59,13 +65,13 @@ function MapaContornoMacroarea({ macroarea, podeGerenciar, aoAtualizarMicroarea 
   const [pontoArrastando, setPontoArrastando] = useState(null);
   const [ajusteZoom, setAjusteZoom] = useState(0);
   const [visualizacaoSatelite, setVisualizacaoSatelite] = useState(false);
+  const [feicaoGeoJSONSelecionadaId, setFeicaoGeoJSONSelecionadaId] = useState(null);
   const [mapaArrastando, setMapaArrastando] = useState(false);
   const [deslocamentoMapa, setDeslocamentoMapa] = useState({ x: 0, y: 0 });
   const arrastoRef = useRef(null);
   const arrastoMapaRef = useRef(null);
   const svgMapaRef = useRef(null);
   const rodaZoomAtivaRef = useRef(false);
-  const zoomBaseRef = useRef(4);
   const ignorarProximoCliqueRef = useRef(false);
 
   useEffect(() => {
@@ -89,6 +95,36 @@ function MapaContornoMacroarea({ macroarea, podeGerenciar, aoAtualizarMicroarea 
       && Number.isFinite(Number(microarea.longitude))
   ));
 
+  const feicoesGeoJSON = [
+    ...(macroarea.geometria_geojson ? [{
+      id: `macro-${macroarea.id}`,
+      tipo: "macroarea",
+      nome: macroarea.nome,
+      geometria: macroarea.geometria_geojson,
+      cor: "#1d4ed8",
+    }] : []),
+    ...microareas.filter((microarea) => microarea.geometria_geojson).map((microarea) => ({
+      id: `micro-${microarea.id}`,
+      tipo: "microarea",
+      nome: microarea.nome,
+      geometria: microarea.geometria_geojson,
+      cor: "#0891b2",
+    })),
+  ];
+  const coordenadasDoMapa = [
+    ...localizacoes.map((microarea) => [Number(microarea.longitude), Number(microarea.latitude)]),
+    ...feicoesGeoJSON.flatMap((feicao) => obterCoordenadasGeoJSON(feicao.geometria)),
+  ];
+
+  let zoomBase = 4;
+  for (let candidato = 5; candidato <= 18 && coordenadasDoMapa.length; candidato += 1) {
+    const pontosCandidatos = coordenadasDoMapa.map(([longitude, latitude]) => projetarCoordenada(latitude, longitude, candidato));
+    const largura = Math.max(...pontosCandidatos.map((ponto) => ponto.x)) - Math.min(...pontosCandidatos.map((ponto) => ponto.x));
+    const altura = Math.max(...pontosCandidatos.map((ponto) => ponto.y)) - Math.min(...pontosCandidatos.map((ponto) => ponto.y));
+    if (largura > LARGURA_MAPA * 0.7 || altura > ALTURA_MAPA * 0.7) break;
+    zoomBase = candidato;
+  }
+
   useEffect(() => {
     const svg = svgMapaRef.current;
     if (!svg) return undefined;
@@ -97,36 +133,27 @@ function MapaContornoMacroarea({ macroarea, podeGerenciar, aoAtualizarMicroarea 
       event.preventDefault();
       if (event.deltaY === 0) return;
       const direcao = event.deltaY < 0 ? 1 : -1;
-      const zoomBaseAtual = zoomBaseRef.current;
-      setAjusteZoom((atual) => Math.max(2 - zoomBaseAtual, Math.min(19 - zoomBaseAtual, atual + direcao)));
+      setAjusteZoom((atual) => Math.max(2 - zoomBase, Math.min(19 - zoomBase, atual + direcao)));
     };
     svg.addEventListener("wheel", controlarZoom, { passive: false });
     return () => svg.removeEventListener("wheel", controlarZoom);
-  }, [localizacoes.length > 0]);
+  }, [zoomBase]);
 
-  if (localizacoes.length === 0) {
-    return <p className="mt-4 rounded-xl border border-dashed border-slate-300 bg-white p-4 text-sm text-slate-500">Cadastre latitude e longitude nas microáreas para visualizar o mapa.</p>;
+  if (coordenadasDoMapa.length === 0) {
+    return <p className="mt-4 rounded-xl border border-dashed border-slate-300 bg-white p-4 text-sm text-slate-500">Não há limites importados nem coordenadas cadastradas para exibir neste mapa.</p>;
   }
 
-  let zoomBase = 4;
-  for (let candidato = 5; candidato <= 18; candidato += 1) {
-    const pontosCandidatos = localizacoes.map((microarea) => projetarCoordenada(Number(microarea.latitude), Number(microarea.longitude), candidato));
-    const largura = Math.max(...pontosCandidatos.map((ponto) => ponto.x)) - Math.min(...pontosCandidatos.map((ponto) => ponto.x));
-    const altura = Math.max(...pontosCandidatos.map((ponto) => ponto.y)) - Math.min(...pontosCandidatos.map((ponto) => ponto.y));
-    if (largura > LARGURA_MAPA * 0.7 || altura > ALTURA_MAPA * 0.7) break;
-    zoomBase = candidato;
-  }
-  zoomBaseRef.current = zoomBase;
   const zoom = Math.max(2, Math.min(19, zoomBase + ajusteZoom));
 
   const pontosProjetados = localizacoes.map((microarea) => ({
     ...microarea,
     ...projetarCoordenada(Number(microarea.latitude), Number(microarea.longitude), zoom),
   }));
-  const menorX = Math.min(...pontosProjetados.map((ponto) => ponto.x));
-  const maiorX = Math.max(...pontosProjetados.map((ponto) => ponto.x));
-  const menorY = Math.min(...pontosProjetados.map((ponto) => ponto.y));
-  const maiorY = Math.max(...pontosProjetados.map((ponto) => ponto.y));
+  const pontosEnquadramento = coordenadasDoMapa.map(([longitude, latitude]) => projetarCoordenada(latitude, longitude, zoom));
+  const menorX = Math.min(...pontosEnquadramento.map((ponto) => ponto.x));
+  const maiorX = Math.max(...pontosEnquadramento.map((ponto) => ponto.x));
+  const menorY = Math.min(...pontosEnquadramento.map((ponto) => ponto.y));
+  const maiorY = Math.max(...pontosEnquadramento.map((ponto) => ponto.y));
   const centroX = (menorX + maiorX) / 2;
   const centroY = (menorY + maiorY) / 2;
   const esquerda = centroX - LARGURA_MAPA / 2 - deslocamentoMapa.x;
@@ -165,6 +192,19 @@ function MapaContornoMacroarea({ macroarea, podeGerenciar, aoAtualizarMicroarea 
     || microareas.some((microarea) => Boolean(microarea.geometria_geojson));
   const contorno = temLimiteImportado ? [] : calcularContornoConvexo(pontos);
   const pontoSelecionado = pontos.find((ponto) => ponto.id === pontoSelecionadoId);
+  const geometriasProjetadas = feicoesGeoJSON.map((feicao) => {
+    const aneis = obterAnéisGeoJSON(feicao.geometria).map((anel) => anel.map(([longitude, latitude]) => {
+      const ponto = projetarCoordenada(latitude, longitude, zoom);
+      return { x: ponto.x - esquerda, y: ponto.y - topo };
+    }));
+    const principal = aneis[0] || [];
+    const centro = principal.length ? {
+      x: (Math.min(...principal.map((ponto) => ponto.x)) + Math.max(...principal.map((ponto) => ponto.x))) / 2,
+      y: (Math.min(...principal.map((ponto) => ponto.y)) + Math.max(...principal.map((ponto) => ponto.y))) / 2,
+    } : null;
+    return { ...feicao, aneis, centro };
+  });
+  const feicaoGeoJSONSelecionada = geometriasProjetadas.find((feicao) => feicao.id === feicaoGeoJSONSelecionadaId);
 
   const coordenadasDoEvento = (event) => {
     const limites = event.currentTarget.getBoundingClientRect();
@@ -249,7 +289,7 @@ function MapaContornoMacroarea({ macroarea, podeGerenciar, aoAtualizarMicroarea 
 
   const iniciarArrastoMapa = (event) => {
     rodaZoomAtivaRef.current = true;
-    if (event.button !== 0 || event.target.closest?.('[data-pino-microarea="true"]')) return;
+    if (event.button !== 0 || event.target.closest?.('[data-pino-microarea="true"], [data-feicao-area="true"]')) return;
     arrastoMapaRef.current = {
       pointerId: event.pointerId,
       clientXInicial: event.clientX,
@@ -287,7 +327,7 @@ function MapaContornoMacroarea({ macroarea, podeGerenciar, aoAtualizarMicroarea 
         ref={svgMapaRef}
         viewBox={`0 0 ${LARGURA_MAPA} ${ALTURA_MAPA}`}
         role="group"
-        aria-label={`Mapa aproximado da macroárea ${macroarea.nome}. Clique no mapa para ativar o zoom pela roda do mouse; clique fora para voltar à rolagem normal.`}
+        aria-label={`Mapa individual da macroárea ${macroarea.nome}, com limites GeoJSON e localizações cadastradas.`}
         className="block aspect-[40/21] w-full"
         style={{ touchAction: "none", cursor: mapaArrastando ? "grabbing" : "grab" }}
         onPointerDown={iniciarArrastoMapa}
@@ -303,6 +343,21 @@ function MapaContornoMacroarea({ macroarea, podeGerenciar, aoAtualizarMicroarea 
       >
         {tiles.map((tile) => <image key={tile.id} href={tile.url} x={tile.x} y={tile.y} width={TAMANHO_TILE} height={TAMANHO_TILE} onError={() => setFalhaTiles(true)} />)}
         {contorno.length >= 3 && <polygon points={contorno.map((ponto) => `${ponto.x},${ponto.y}`).join(" ")} fill="rgba(37, 99, 235, 0.28)" stroke="#1d4ed8" strokeWidth={3} vectorEffect="non-scaling-stroke" />}
+        {geometriasProjetadas.map((feicao) => <g
+          key={feicao.id}
+          data-feicao-area="true"
+          role="button"
+          tabIndex={0}
+          aria-label={`Selecionar limite da ${feicao.tipo === "macroarea" ? "macroárea" : "microárea"} ${feicao.nome}`}
+          className="cursor-pointer"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => { event.stopPropagation(); setFeicaoGeoJSONSelecionadaId(feicao.id); }}
+          onKeyDown={(event) => { if (["Enter", " "].includes(event.key)) setFeicaoGeoJSONSelecionadaId(feicao.id); }}
+        >
+          <path d={feicao.aneis.map((anel) => `${anel.map((ponto, indice) => `${indice === 0 ? "M" : "L"}${ponto.x},${ponto.y}`).join(" ")} Z`).join(" ")} fill={feicao.id === feicaoGeoJSONSelecionadaId ? "#f59e0b" : feicao.cor} fillOpacity={feicao.id === feicaoGeoJSONSelecionadaId ? 0.42 : 0.25} fillRule="evenodd" stroke={feicao.id === feicaoGeoJSONSelecionadaId ? "#b45309" : feicao.cor} strokeWidth={feicao.id === feicaoGeoJSONSelecionadaId ? 4 : 2.5} vectorEffect="non-scaling-stroke" />
+          {feicao.centro && <text x={feicao.centro.x} y={feicao.centro.y} textAnchor="middle" dominantBaseline="middle" fontSize={13} fontWeight={700} fill="#0f172a" stroke="white" strokeWidth={4} paintOrder="stroke" pointerEvents="none">{feicao.nome}</text>}
+          <title>{feicao.nome} · limite importado</title>
+        </g>)}
         {pontos.map((ponto) => (
           <g
             key={ponto.id}
@@ -374,21 +429,24 @@ function MapaContornoMacroarea({ macroarea, podeGerenciar, aoAtualizarMicroarea 
           <button type="button" disabled={salvandoComentario} onClick={salvarComentario} className="rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">{salvandoComentario ? "Salvando..." : "Salvar comentário"}</button>
         </div>}
       </div>}
+      {feicaoGeoJSONSelecionada && <p role="status" className="border-t border-blue-100 bg-blue-50 px-3 py-2 text-sm text-blue-950">Limite selecionado: <strong>{feicaoGeoJSONSelecionada.nome}</strong> ({feicaoGeoJSONSelecionada.tipo === "macroarea" ? "macroárea" : "microárea"}).</p>}
       {feedbackPin && <p role="status" className="border-t border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">{feedbackPin}</p>}
       {falhaTiles && <p role="status" className="border-t border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">O fundo cartográfico não carregou. Confira a conexão; os pins e o contorno continuam sendo calculados pelas coordenadas.</p>}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-3 py-2 text-xs text-slate-600">
-        <span>{temLimiteImportado ? "Limite importado disponível no mapa geral; os pins mostram pontos cadastrados." : contorno.length >= 3 ? "Mancha estimada envolvendo os pontos cadastrados; não representa limite oficial." : "São necessárias ao menos três localizações distintas para calcular a mancha estimada."} Pins: {pontos.length}/{microareas.length} microáreas.</span>
+        <span>{temLimiteImportado ? "Limites importados em coordenadas GeoJSON; a mancha estimada foi omitida." : contorno.length >= 3 ? "Mancha estimada envolvendo os pontos cadastrados; não representa limite oficial." : "São necessárias ao menos três localizações distintas para calcular a mancha estimada."} Pins: {pontos.length}/{microareas.length} microáreas.</span>
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex items-center gap-1" aria-label="Controles de zoom">
             <button type="button" onClick={() => setAjusteZoom((valor) => Math.max(-8, valor - 1))} disabled={zoom <= 2} aria-label="Diminuir zoom" title="Diminuir zoom" className="rounded border border-slate-300 p-1 disabled:opacity-40"><Minus className="h-3.5 w-3.5" /></button>
             <button type="button" onClick={() => setAjusteZoom((valor) => Math.min(8, valor + 1))} disabled={zoom >= 19} aria-label="Aumentar zoom" title="Aumentar zoom" className="rounded border border-slate-300 p-1 disabled:opacity-40"><Plus className="h-3.5 w-3.5" /></button>
           </div>
-          <button type="button" onClick={() => { setVisualizacaoSatelite((valor) => !valor); setFalhaTiles(false); }} aria-pressed={visualizacaoSatelite} className="rounded border border-slate-300 px-2 py-1 font-medium">{visualizacaoSatelite ? "Mapa de ruas" : "Satélite"}</button>
+          <button type="button" onClick={() => { setAjusteZoom(0); setDeslocamentoMapa({ x: 0, y: 0 }); }} className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 font-medium" aria-label="Ajustar enquadramento"><LocateFixed className="h-3.5 w-3.5" /> Enquadrar</button>
+          <div role="group" aria-label="Camada cartográfica" className="flex rounded border border-slate-300 bg-white p-0.5"><button type="button" onClick={() => { setVisualizacaoSatelite(false); setFalhaTiles(false); }} aria-pressed={!visualizacaoSatelite} className={`rounded px-2 py-1 font-medium ${!visualizacaoSatelite ? "bg-blue-700 text-white" : "text-slate-700"}`}>Mapa</button><button type="button" onClick={() => { setVisualizacaoSatelite(true); setFalhaTiles(false); }} aria-pressed={visualizacaoSatelite} className={`rounded px-2 py-1 font-medium ${visualizacaoSatelite ? "bg-blue-700 text-white" : "text-slate-700"}`}>Satélite</button></div>
           {visualizacaoSatelite
-            ? <a href="https://support.esri.com/en-us/knowledge-base/what-is-the-correct-way-to-cite-an-arcgis-online-basema-000012040" target="_blank" rel="noreferrer" className="max-w-56 underline">Sources: Esri, DigitalGlobe, GeoEye, i-cubed, USDA FSA, USGS, AEX, Getmapping, Aerogrid, IGN, IGP, swisstopo, and the GIS User Community</a>
+            ? <a href="https://support.esri.com/en-us/knowledge-base/what-is-the-correct-way-to-cite-an-arcgis-online-basema-000012040" target="_blank" rel="noreferrer" className="max-w-56 underline">Imagens © Esri e colaboradores</a>
             : <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer" className="shrink-0 underline">© OpenStreetMap contributors</a>}
         </div>
       </div>
+      {feicoesGeoJSON.length > 0 && <div className="flex flex-wrap gap-4 border-t border-slate-200 bg-white px-3 py-2 text-xs text-slate-700" aria-label="Legenda dos limites importados"><span><i className="mr-2 inline-block h-3 w-3 rounded-sm bg-blue-700 opacity-80" />Limite da macroárea</span><span><i className="mr-2 inline-block h-3 w-3 rounded-sm bg-cyan-600 opacity-80" />Limite de microárea</span><span><i className="mr-2 inline-block h-3 w-3 rounded-sm bg-amber-500 opacity-80" />Limite selecionado</span></div>}
     </div>
   );
 }
@@ -420,8 +478,10 @@ export default function AreasOperacao() {
   const [novaLongitude, setNovaLongitude] = useState({});
   const [microareaEditando, setMicroareaEditando] = useState(null);
   const [macroareasExpandidas, setMacroareasExpandidas] = useState({});
+  const [mapasMacroareasAbertos, setMapasMacroareasAbertos] = useState({});
   const [buscaArea, setBuscaArea] = useState("");
   const [modoVisualizacao, setModoVisualizacao] = useState("lista");
+  const [macroareaMapaId, setMacroareaMapaId] = useState(null);
   const [macroareaModalAberto, setMacroareaModalAberto] = useState(false);
   const [importadorAberto, setImportadorAberto] = useState(false);
   const podeGerenciar = PERFIS_GESTAO.includes(lerRole());
@@ -442,6 +502,12 @@ export default function AreasOperacao() {
       setCarregando(false);
     }
   }, []);
+
+  const alternarMacroareaExpandida = (id) => {
+    const vaiRecolher = macroareasExpandidas[id] === true;
+    setMacroareasExpandidas((atuais) => ({ ...atuais, [id]: !atuais[id] }));
+    if (vaiRecolher) setMapasMacroareasAbertos((atuais) => ({ ...atuais, [id]: false }));
+  };
 
   useEffect(() => {
     carregar();
@@ -465,14 +531,17 @@ export default function AreasOperacao() {
         descricao: descricaoMacroarea.trim(),
       };
       if (macroareaEditando) {
-        await atualizarAreaOperacao(macroareaEditando, dados);
+        const resultado = await atualizarAreaOperacao(macroareaEditando, dados);
+        if (!resultado.area) throw new Error("A API não retornou a macroárea atualizada.");
+        setMacroareas((atuais) => reconciliarMacroarea(atuais, resultado.area));
         setSucesso("Macroárea atualizada.");
       } else {
-        await criarAreaOperacao(dados);
+        const resultado = await criarAreaOperacao(dados);
+        if (!resultado.area) throw new Error("A API não retornou a macroárea cadastrada.");
+        setMacroareas((atuais) => reconciliarMacroarea(atuais, resultado.area));
         setSucesso("Macroárea cadastrada.");
       }
       limparFormularioMacroarea();
-      await carregar();
       return true;
     } catch (e2) {
       setErro(e2.message || "Não foi possível salvar a macroárea.");
@@ -505,23 +574,15 @@ export default function AreasOperacao() {
         comentario: emEdicao?.comentario ?? "",
       };
       if (emEdicao?.id) {
-        await atualizarAreaOperacao(emEdicao.id, dados);
+        const resultado = await atualizarAreaOperacao(emEdicao.id, dados);
+        if (!resultado.area) throw new Error("A API não retornou a microárea atualizada.");
+        setMacroareas((atuais) => reconciliarMicroarea(atuais, resultado.area));
         setMicroareaEditando(null);
         setSucesso("Microárea atualizada.");
       } else {
         const resultado = await criarAreaOperacao({ ...dados, macroarea_id: macroareaId });
-        if (resultado.area) {
-          setMacroareas((atuais) => atuais.map((macroarea) => (
-            macroarea.id === macroareaId
-              ? {
-                  ...macroarea,
-                  microareas_operacao: [...(macroarea.microareas_operacao || []), resultado.area],
-                }
-              : macroarea
-          )));
-        } else {
-          await carregar();
-        }
+        if (!resultado.area) throw new Error("A API não retornou a microárea cadastrada.");
+        setMacroareas((atuais) => reconciliarMicroarea(atuais, resultado.area));
         setNovaMicroarea((atual) => ({ ...atual, [macroareaId]: "" }));
         setNovoLinkMaps((atual) => ({ ...atual, [macroareaId]: "" }));
         setNovaLatitude((atual) => ({ ...atual, [macroareaId]: "" }));
@@ -529,7 +590,6 @@ export default function AreasOperacao() {
         setMicroareaEditando(null);
         setSucesso("Microárea cadastrada.");
       }
-      if (emEdicao?.id) await carregar();
     } catch (e) {
       setErro(e.message || "Não foi possível salvar a microárea.");
     } finally {
@@ -547,11 +607,14 @@ export default function AreasOperacao() {
     setErro("");
     setSucesso("");
     try {
-      await atualizarAreaOperacao(area.id, { tipo, ativa: !area.ativa });
+      const resultado = await atualizarAreaOperacao(area.id, { tipo, ativa: !area.ativa });
+      if (!resultado.area) throw new Error("A API não retornou a área atualizada.");
+      setMacroareas((atuais) => (tipo === "macroarea"
+        ? reconciliarMacroarea(atuais, resultado.area)
+        : reconciliarMicroarea(atuais, resultado.area)));
       setSucesso(tipo === "macroarea" && area.ativa
         ? "Macroárea desativada; as viaturas vinculadas ficaram sem área definida."
         : `${tipo === "macroarea" ? "Macroárea" : "Microárea"} ${area.ativa ? "desativada" : "ativada"}.`);
-      await carregar();
     } catch (e) {
       setErro(e.message || "Não foi possível alterar a situação da área.");
     } finally {
@@ -562,12 +625,7 @@ export default function AreasOperacao() {
   const atualizarMicroareaNoEstado = async (id, alteracoes) => {
     const resultado = await atualizarAreaOperacao(id, { tipo: "microarea", ...alteracoes });
     if (!resultado.area) throw new Error("A API não retornou a microárea atualizada.");
-    setMacroareas((atuais) => atuais.map((macroarea) => ({
-      ...macroarea,
-      microareas_operacao: (macroarea.microareas_operacao || []).map((microarea) => (
-        microarea.id === id ? { ...microarea, ...resultado.area } : microarea
-      )),
-    })));
+    setMacroareas((atuais) => reconciliarMicroarea(atuais, resultado.area));
   };
 
   const iniciarEdicaoMacroarea = (area) => {
@@ -582,8 +640,9 @@ export default function AreasOperacao() {
   const macroareasFiltradas = macroareas.filter((macroarea) => !termoBusca
     || normalizarBusca(`${macroarea.nome} ${macroarea.descricao || ""}`).includes(termoBusca)
     || (macroarea.microareas_operacao || []).some((micro) => normalizarBusca(micro.nome).includes(termoBusca)));
-  const totalMicroareas = macroareas.reduce((total, item) => total + (item.microareas_operacao || []).length, 0);
-  const totalAtivas = macroareas.filter((item) => item.ativa).length + macroareas.reduce((total, item) => total + (item.microareas_operacao || []).filter((micro) => micro.ativa).length, 0);
+  const resumoAreas = resumirAreasOperacao(macroareas);
+  const totalMicroareas = resumoAreas.microareas;
+  const totalAtivas = resumoAreas.ativas;
 
   return (
     <div className="space-y-4">
@@ -618,14 +677,20 @@ export default function AreasOperacao() {
           <div><h2 className="font-bold text-slate-800">Áreas de Operação</h2><p className="text-xs text-slate-500">Cadastro geográfico e consulta das áreas.</p></div>
           <div className="flex flex-wrap justify-end gap-2">{podeGerenciar && <><button type="button" onClick={() => { limparFormularioMacroarea(); setMacroareaModalAberto(true); }} className="inline-flex items-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-xs font-semibold text-white"><Plus className="h-4 w-4" /> Macroárea</button><button type="button" onClick={() => setImportadorAberto(true)} className="inline-flex items-center gap-2 rounded-lg border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800"><Upload className="h-4 w-4" /> Importar KML/KMZ</button></>}<button type="button" onClick={carregar} disabled={carregando} className="inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600 disabled:opacity-50"><RefreshCw className={`h-3.5 w-3.5 ${carregando ? "animate-spin" : ""}`} /> Atualizar</button></div>
         </div>
-        <div className="grid gap-3 border-b border-slate-100 p-4 sm:grid-cols-3"><div className="rounded-xl bg-blue-50 p-3"><span className="text-xs text-slate-600">Macroáreas</span><strong className="mt-1 block text-xl text-slate-900">{macroareas.length}</strong></div><div className="rounded-xl bg-cyan-50 p-3"><span className="text-xs text-slate-600">Microáreas</span><strong className="mt-1 block text-xl text-slate-900">{totalMicroareas}</strong></div><div className="rounded-xl bg-emerald-50 p-3"><span className="text-xs text-slate-600">Áreas ativas</span><strong className="mt-1 block text-xl text-slate-900">{totalAtivas}</strong></div></div>
-        <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row"><label className="relative flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><input value={buscaArea} onChange={(event) => setBuscaArea(event.target.value)} placeholder="Buscar macroárea ou microárea" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm" /></label><div className="flex rounded-lg border border-slate-200 p-1"><button type="button" aria-pressed={modoVisualizacao === "lista"} onClick={() => setModoVisualizacao("lista")} className={`inline-flex items-center gap-1 rounded px-3 py-1.5 text-xs font-semibold ${modoVisualizacao === "lista" ? "bg-blue-700 text-white" : "text-slate-600"}`}><List className="h-4 w-4" /> Lista</button><button type="button" aria-pressed={modoVisualizacao === "mapa"} onClick={() => setModoVisualizacao("mapa")} className={`inline-flex items-center gap-1 rounded px-3 py-1.5 text-xs font-semibold ${modoVisualizacao === "mapa" ? "bg-blue-700 text-white" : "text-slate-600"}`}><LayoutGrid className="h-4 w-4" /> Mapa geral</button></div></div>
+        <div className="grid gap-3 border-b border-slate-100 p-4 sm:grid-cols-3"><div className="rounded-xl bg-blue-50 p-3"><span className="text-xs text-slate-600">Macroáreas</span><strong className="mt-1 block text-xl text-slate-900">{resumoAreas.macroareas}</strong></div><div className="rounded-xl bg-cyan-50 p-3"><span className="text-xs text-slate-600">Microáreas</span><strong className="mt-1 block text-xl text-slate-900">{totalMicroareas}</strong></div><div className="rounded-xl bg-emerald-50 p-3"><span className="text-xs text-slate-600">Áreas ativas</span><strong className="mt-1 block text-xl text-slate-900">{totalAtivas}</strong></div></div>
+        <div className="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row"><label className="relative flex-1"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><input value={buscaArea} onChange={(event) => setBuscaArea(event.target.value)} placeholder="Buscar macroárea ou microárea" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm" /></label><div className="flex rounded-lg border border-slate-200 p-1"><button type="button" aria-pressed={modoVisualizacao === "lista"} onClick={() => setModoVisualizacao("lista")} className={`inline-flex items-center gap-1 rounded px-3 py-1.5 text-xs font-semibold ${modoVisualizacao === "lista" ? "bg-blue-700 text-white" : "text-slate-600"}`}><List className="h-4 w-4" /> Lista</button><button type="button" aria-pressed={modoVisualizacao === "mapa" && !macroareaMapaId} onClick={() => { setModoVisualizacao("mapa"); setMacroareaMapaId(null); }} className={`inline-flex items-center gap-1 rounded px-3 py-1.5 text-xs font-semibold ${modoVisualizacao === "mapa" && !macroareaMapaId ? "bg-blue-700 text-white" : "text-slate-600"}`}><Map className="h-4 w-4" /> Mapa geral</button></div></div>
         {carregando && !areasCarregadas ? (
           <SkeletonPage className="space-y-3 p-4" label="Carregando áreas de operação">{Array.from({ length: 3 }, (_, indice) => <SkeletonCard key={indice} lines={2} />)}</SkeletonPage>
         ) : falhaCargaAreas && !areasCarregadas ? null : macroareas.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">Nenhuma macroárea cadastrada.</div>
         ) : modoVisualizacao === "mapa" ? (
-          <div className="p-4"><MapaGeralAreasOperacao macroareas={macroareasFiltradas} /></div>
+          <div className="p-4"><MapaGeralAreasOperacao
+            key={macroareaMapaId || "geral"}
+            macroareas={macroareaMapaId ? macroareas.filter((macroarea) => macroarea.id === macroareaMapaId) : macroareasFiltradas}
+            macroareaFocadaId={macroareaMapaId}
+            aoSelecionarMacroarea={(id) => setMacroareaMapaId(id)}
+            aoRetornarGeral={() => setMacroareaMapaId(null)}
+          /></div>
         ) : macroareasFiltradas.length === 0 ? (
           <div className="p-8 text-center text-sm text-slate-500">Nenhuma área corresponde à busca.</div>
         ) : (
@@ -637,7 +702,7 @@ export default function AreasOperacao() {
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => setMacroareasExpandidas((atuais) => ({ ...atuais, [macroarea.id]: !atuais[macroarea.id] }))}
+                        onClick={() => alternarMacroareaExpandida(macroarea.id)}
                         className="rounded p-1 text-slate-500 hover:bg-slate-100"
                         aria-expanded={macroareasExpandidas[macroarea.id] === true}
                         aria-label={`${macroareasExpandidas[macroarea.id] === true ? "Recolher" : "Expandir"} microáreas de ${macroarea.nome}`}
@@ -650,18 +715,15 @@ export default function AreasOperacao() {
                     </div>
                     {macroarea.descricao && <p className="mt-1 text-sm text-slate-500">{macroarea.descricao}</p>}
                   </div>
-                  {podeGerenciar && <div className="flex gap-2">
-                    <button type="button" onClick={() => iniciarEdicaoMacroarea(macroarea)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Editar</button>
-                    <button type="button" disabled={salvando} onClick={() => alternarAtiva("macroarea", macroarea)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">{macroarea.ativa ? "Desativar" : "Ativar"}</button>
+                  {podeGerenciar && <div className="flex flex-wrap gap-2">
+                      <button type="button" onClick={() => iniciarEdicaoMacroarea(macroarea)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50">Editar</button>
+                      <button type="button" disabled={salvando} onClick={() => alternarAtiva("macroarea", macroarea)} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-50 disabled:opacity-50">{macroarea.ativa ? "Desativar" : "Ativar"}</button>
                   </div>}
                 </div>
 
                 {macroareasExpandidas[macroarea.id] === true && <div className="mt-4 rounded-xl bg-slate-50 p-4">
-                  <MapaContornoMacroarea
-                    macroarea={macroarea}
-                    podeGerenciar={podeGerenciar}
-                    aoAtualizarMicroarea={atualizarMicroareaNoEstado}
-                  />
+                  <div className="mb-3 flex flex-wrap justify-end gap-2"><button type="button" onClick={() => setMapasMacroareasAbertos((atuais) => ({ ...atuais, [macroarea.id]: !atuais[macroarea.id] }))} className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800"><Map className="h-3.5 w-3.5" />{mapasMacroareasAbertos[macroarea.id] ? "Ocultar mapa" : "Visualizar mapa"}</button></div>
+                  {mapasMacroareasAbertos[macroarea.id] && <div className="mb-4 rounded-xl border border-slate-200 bg-white p-3"><MapaContornoMacroarea macroarea={macroarea} podeGerenciar={podeGerenciar} aoAtualizarMicroarea={atualizarMicroareaNoEstado} /></div>}
                   <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Microáreas / bairros</h4>
                   {(macroarea.microareas_operacao || []).length === 0 ? (
                     <p className="mt-2 text-sm text-slate-400">Nenhuma microárea cadastrada.</p>
@@ -673,6 +735,7 @@ export default function AreasOperacao() {
                           {podeGerenciar && <div className="flex gap-2">
                             <button type="button" onClick={() => setMicroareaEditando({ id: microarea.id, macroareaId: macroarea.id, nome: microarea.nome, google_maps_url: microarea.google_maps_url || "", latitude: microarea.latitude ?? "", longitude: microarea.longitude ?? "", comentario: microarea.comentario || "" })} className="text-xs font-semibold text-slate-600">Editar</button>
                             <button type="button" disabled={salvando || !macroarea.ativa} onClick={() => alternarAtiva("microarea", microarea)} className="text-xs font-semibold text-slate-600 disabled:opacity-40">{microarea.ativa ? "Desativar" : "Ativar"}</button>
+
                           </div>}
                         </li>
                       ))}
