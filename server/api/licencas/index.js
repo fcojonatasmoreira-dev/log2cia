@@ -650,7 +650,9 @@ async function executarMutacao(req, res, db, usuario) {
   if (acao === "editar_registro" || acao === "anexo_reservar" || acao === "laudo_reservar") dados.modo_acesso = usuario.modo_acesso;
   const rpc = usaV4 ? "licencas_operar_v4" : "licencas_operar_v3";
   const rpcAcao = acao === "laudo_reservar" ? "laudo_reservar" : acao === "anexo_reservar" ? "anexo_reservar" : acaoRpc;
-  const { data: resultado, error } = await db.rpc(rpc, { p_acao: rpcAcao, p_ator_id: usuario.id, p_dados: dados });
+  const dadosRpc = acao === "editar_registro" ? { ...dados } : dados;
+  if (acao === "editar_registro") delete dadosRpc.acao;
+  const { data: resultado, error } = await db.rpc(rpc, { p_acao: rpcAcao, p_ator_id: usuario.id, p_dados: dadosRpc });
   if (error) {
     if (error.code === "42883") return respostaPrivada(res, 503, { error: usaV4
       ? "A atualização manual de edição e laudos ainda não foi aplicada. Nenhuma alteração foi registrada."
