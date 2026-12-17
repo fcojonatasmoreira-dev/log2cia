@@ -43,6 +43,21 @@ test("valida declaração com chegada e saída sem gerar período de afastamento
   assert.throws(() => validarComparecimento({ data: "2026-12-08", chegada: "10:00", observacao: "CID-10 Z00" }), /CID/);
 });
 
+test("normaliza horários PostgreSQL com segundos e preserva precisão ao editar um único campo", () => {
+  assert.deepEqual(validarComparecimento({
+    data: "2026-12-08", chegada: "08:15:00", saida: "09:20:00",
+  }), {
+    data_comparecimento: "2026-12-08", horario_chegada: "08:15", horario_saida: "09:20",
+    estabelecimento: null, profissional: null, registro_profissional: null, observacao_administrativa: null,
+  });
+  assert.equal(validarComparecimento({
+    data: "2026-12-08", chegada: "08:15:01.250000", saida: "09:20:00",
+  }).horario_chegada, "08:15:01.25");
+  assert.throws(() => validarComparecimento({
+    data: "2026-12-08", chegada: "08:15:01.250000", saida: "08:15:01.25",
+  }), /posterior/);
+});
+
 test("limita anexos por tamanho e exige extensão, MIME e assinatura coerentes", () => {
   assert.equal(validarAnexoMedico({ nome: "atestado.pdf", mime: "application/pdf", tamanho: 5 * 1024 * 1024, assinatura: new TextEncoder().encode("%PDF-1.7") }).extensao, "pdf");
   assert.throws(() => validarAnexoMedico({ nome: "atestado.pdf", mime: "application/pdf", tamanho: 5 * 1024 * 1024 + 1, assinatura: new TextEncoder().encode("%PDF-") }), /5 MB/);

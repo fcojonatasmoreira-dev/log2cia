@@ -94,18 +94,36 @@ export function validarComparecimento({ data, chegada = "", saida = "", estabele
   const nomeProfissional = texto(profissional);
   const registro = texto(registroProfissional);
   const nota = texto(observacao);
-  const horaValida = (valor) => !valor || /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(valor);
-  if (!horaValida(chegada) || !horaValida(saida)) throw new TypeError("Informe horários válidos.");
-  if (!chegada && !saida) throw new TypeError("Informe o horário de chegada, de saída ou ambos.");
-  if (chegada && saida && saida <= chegada) throw new TypeError("O horário de saída deve ser posterior ao horário de chegada.");
+  const normalizarHora = (valor) => {
+    if (!valor) return null;
+    if (typeof valor !== "string") throw new TypeError("Informe horários válidos.");
+    const partes = valor.match(/^((?:[01]\d|2[0-3])):([0-5]\d)(?::([0-5]\d)(?:\.(\d{1,6}))?)?$/);
+    if (!partes) throw new TypeError("Informe horários válidos.");
+    const [, hora, minuto, segundo = "00", fracao = ""] = partes;
+    const fracaoSignificativa = fracao.replace(/0+$/, "");
+    if (segundo === "00" && !fracaoSignificativa) return `${hora}:${minuto}`;
+    return `${hora}:${minuto}:${segundo}${fracaoSignificativa ? `.${fracaoSignificativa}` : ""}`;
+  };
+  const chegadaNormalizada = normalizarHora(chegada);
+  const saidaNormalizada = normalizarHora(saida);
+  if (!chegadaNormalizada && !saidaNormalizada) throw new TypeError("Informe o horário de chegada, de saída ou ambos.");
+  const microssegundos = (valor) => {
+    if (!valor) return null;
+    const [horario, fracao = ""] = valor.split(".");
+    const [hora, minuto, segundo = "00"] = horario.split(":").map(Number);
+    return ((hora * 60 + minuto) * 60 + segundo) * 1_000_000 + Number((fracao + "000000").slice(0, 6));
+  };
+  if (chegadaNormalizada && saidaNormalizada && microssegundos(saidaNormalizada) <= microssegundos(chegadaNormalizada)) {
+    throw new TypeError("O horário de saída deve ser posterior ao horário de chegada.");
+  }
   if (local.length > 180 || nomeProfissional.length > 180 || registro.length > 24 || nota.length > 1000) {
     throw new TypeError("Os dados administrativos excedem o limite permitido.");
   }
   if (contemMarcadorClinicoExplicito(nota)) throw new TypeError("Não registre CID ou diagnóstico na observação administrativa.");
   return {
     data_comparecimento: data,
-    horario_chegada: chegada || null,
-    horario_saida: saida || null,
+    horario_chegada: chegadaNormalizada,
+    horario_saida: saidaNormalizada,
     estabelecimento: local || null,
     profissional: nomeProfissional || null,
     registro_profissional: registro || null,
