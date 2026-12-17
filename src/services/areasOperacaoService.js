@@ -28,3 +28,26 @@ export async function atualizarAreaOperacao(id, dados) {
     body: JSON.stringify(dados),
   });
 }
+
+export async function prepararImportacaoAreaOperacao(arquivo) {
+  return request(API, {
+    method: "POST",
+    body: JSON.stringify({
+      acao: "preparar_importacao_geografica",
+      nome_arquivo: arquivo.nome_arquivo,
+      conteudo_base64: arquivo.conteudo_base64,
+    }),
+  });
+}
+
+export async function salvarImportacaoAreaOperacao(arquivo, feicoes) {
+  return request(API, {
+    method: "POST",
+    body: JSON.stringify({
+      acao: "salvar_importacao_geografica",
+      nome_arquivo: arquivo.nome_arquivo,
+      conteudo_base64: arquivo.conteudo_base64,
+      feicoes,
+    }),
+  });
+}
