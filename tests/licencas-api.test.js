@@ -1034,6 +1034,53 @@ test("correção administrativa envia somente campos autorizados, ator da sessã
   assert.equal(outraAcao.rpcCalls[0].__rpc_name, "licencas_operar_v3");
 });
 
+test("edição de Declaração de Comparecimento preserva horários PostgreSQL ao corrigir apenas data ou um horário", async () => {
+  const registroId = "00000000-0000-4000-8000-000000000001";
+  const payload = {
+    acao: "editar_registro", registro_id: registroId,
+    data_comparecimento: "2026-12-17", horario_chegada: "08:15:00", horario_saida: "09:20:00",
+    estabelecimento: "Unidade sintética", profissional: "Profissional sintético",
+    registro_profissional: "12345/CE", observacao_administrativa: "Correção administrativa sintética.",
+  };
+  const alteracaoData = await mutacao("p1", "administrativo", structuredClone(payload), { tipoDocumental: "DECLARACAO_COMPARECIMENTO" });
+  assert.equal(alteracaoData.res.statusCode, 200, alteracaoData.res.body?.error || "");
+  assert.equal(alteracaoData.rpcCalls[0].__rpc_name, "licencas_operar_v4");
+  assert.equal(alteracaoData.rpcCalls[0].p_ator_id, "00000000-0000-4000-8000-000000000010");
+  assert.equal(alteracaoData.rpcCalls[0].p_dados.data_comparecimento, "2026-12-17");
+  assert.equal(alteracaoData.rpcCalls[0].p_dados.horario_chegada, "08:15");
+  assert.equal(alteracaoData.rpcCalls[0].p_dados.horario_saida, "09:20");
+  assert.equal(alteracaoData.rpcCalls[0].p_dados.estabelecimento, "Unidade sintética");
+
+  const alteracaoHorario = await mutacao("master", "administrativo", {
+    ...payload, data_comparecimento: "2026-12-16", horario_chegada: "08:30:00",
+  }, { tipoDocumental: "DECLARACAO_COMPARECIMENTO" });
+  assert.equal(alteracaoHorario.res.statusCode, 200, alteracaoHorario.res.body?.error || "");
+  assert.equal(alteracaoHorario.rpcCalls[0].p_dados.data_comparecimento, "2026-12-16");
+  assert.equal(alteracaoHorario.rpcCalls[0].p_dados.horario_chegada, "08:30");
+  assert.equal(alteracaoHorario.rpcCalls[0].p_dados.horario_saida, "09:20");
+  assert.equal(alteracaoHorario.rpcCalls[0].p_dados.profissional, "Profissional sintético");
+});
+
+test("edição de atestado e LTS preserva validação temporal e encaminha valores completos à RPC v4", async () => {
+  const registroId = "00000000-0000-4000-8000-000000000001";
+  for (const { categoria, data_fim, retorno_previsto } of [
+    { categoria: "ATESTADO", data_fim: "2026-12-02", retorno_previsto: "2026-12-03" },
+    { categoria: "LTS", data_fim: "2026-12-05", retorno_previsto: "2026-12-06" },
+  ]) {
+    const resultado = await mutacao("p1", "administrativo", {
+      acao: "editar_registro", registro_id: registroId,
+      data_emissao: "2026-11-30", data_inicio: "2026-12-01", data_fim,
+      retorno_previsto, observacao_administrativa: "Ajuste sintético de data.",
+    }, { categoria });
+    assert.equal(resultado.res.statusCode, 200, `${categoria}: ${resultado.res.body?.error || ""}`);
+    assert.equal(resultado.rpcCalls[0].__rpc_name, "licencas_operar_v4");
+    assert.equal(resultado.rpcCalls[0].p_dados.data_emissao, "2026-11-30");
+    assert.equal(resultado.rpcCalls[0].p_dados.data_inicio, "2026-12-01");
+    assert.equal(resultado.rpcCalls[0].p_dados.data_fim, data_fim);
+    assert.equal(resultado.rpcCalls[0].p_dados.retorno_previsto, retorno_previsto);
+  }
+});
+
 test("edição nega perfis sem autorização, estados concluídos, campos clínicos e categorias incompatíveis", async () => {
   const payload = {
     acao: "editar_registro", registro_id: "00000000-0000-4000-8000-000000000001",
