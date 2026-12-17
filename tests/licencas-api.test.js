@@ -1061,6 +1061,35 @@ test("edição de Declaração de Comparecimento preserva horários PostgreSQL a
   assert.equal(alteracaoHorario.rpcCalls[0].p_dados.profissional, "Profissional sintético");
 });
 
+test("edição de comparecimento encaminha payload compatível com a whitelist da RPC v4", async () => {
+  const resultado = await mutacao("p1", "administrativo", {
+    acao: "editar_registro",
+    registro_id: "00000000-0000-4000-8000-000000000001",
+    data_comparecimento: "2026-12-02",
+    horario_chegada: "12:54",
+    horario_saida: "14:32",
+    estabelecimento: "",
+    profissional: "",
+    registro_profissional: "",
+    observacao_administrativa: "",
+  }, { tipoDocumental: "DECLARACAO_COMPARECIMENTO" });
+
+  assert.equal(resultado.res.statusCode, 200, resultado.res.body?.error || "");
+  assert.equal(resultado.rpcCalls[0].__rpc_name, "licencas_operar_v4");
+  assert.equal(resultado.rpcCalls[0].p_acao, "editar_registro");
+  assert.deepEqual(resultado.rpcCalls[0].p_dados, {
+    registro_id: "00000000-0000-4000-8000-000000000001",
+    data_comparecimento: "2026-12-02",
+    horario_chegada: "12:54",
+    horario_saida: "14:32",
+    estabelecimento: null,
+    profissional: null,
+    registro_profissional: null,
+    observacao_administrativa: null,
+    modo_acesso: "administrativo",
+  });
+});
+
 test("edição de atestado e LTS preserva validação temporal e encaminha valores completos à RPC v4", async () => {
   const registroId = "00000000-0000-4000-8000-000000000001";
   for (const { categoria, data_fim, retorno_previsto } of [
