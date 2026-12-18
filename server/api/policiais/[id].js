@@ -2,6 +2,20 @@ import { supabaseAdmin, usuarioAutenticado, normalizarRole, respostaErro, semSen
 
 const CAMPOS = ["nome_completo", "nome_guerra", "matricula", "posto_graduacao", "numeral", "role", "unidade", "status", "drso_escalante"];
 const ROLES_VALIDOS = ["master", "p4", "armeiro", "oficial", "p1", "p1_escalante_servico_ordinario", "policial", "permanente", "permanente da guarda"];
+const POSTOS_SEM_NUMERAL = new Set([
+  "SUBTENENTE", "ASPIRANTE", "2 TENENTE", "1 TENENTE", "CAPITAO",
+  "MAJOR", "TENENTE CORONEL", "CORONEL",
+]);
+
+function postoSemNumeral(posto) {
+  return POSTOS_SEM_NUMERAL.has(String(posto || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .replace(/[º°]/g, "")
+    .replace(/\s+/g, " ")
+    .trim());
+}
 
 export default async function handler(req, res) {
   try {
@@ -15,7 +29,7 @@ export default async function handler(req, res) {
 
     if (req.method === "PATCH" || req.method === "PUT") {
       if (!ehMaster && role !== "p4") return respostaErro(res, 403, "Sem permissão para editar policiais.");
-      const { data: alvo, error: alvoError } = await db.from("policiais").select("id, role, drso_escalante").eq("id", id).maybeSingle();
+      const { data: alvo, error: alvoError } = await db.from("policiais").select("id, role, posto_graduacao, drso_escalante").eq("id", id).maybeSingle();
       if (alvoError) throw alvoError;
       if (!alvo) return respostaErro(res, 404, "Policial não encontrado.");
       const roleAlvo = normalizarRole(alvo);
@@ -29,10 +43,16 @@ export default async function handler(req, res) {
         return respostaErro(res, 409, "Alterações de perfil devem ser feitas pela gestão de usuários do Painel Master.");
       }
       if (Object.prototype.hasOwnProperty.call(body, "drso_escalante") && typeof body.drso_escalante !== "boolean") return respostaErro(res, 400, "Dados de atualização inválidos.");
+      const postoEfetivo = Object.prototype.hasOwnProperty.call(body, "posto_graduacao")
+        ? body.posto_graduacao
+        : alvo.posto_graduacao;
+      const semNumeral = postoSemNumeral(postoEfetivo);
       for (const campo of CAMPOS) {
         if (["drso_escalante"].includes(campo) || !Object.prototype.hasOwnProperty.call(body, campo)) continue;
+        if (campo === "numeral" && body[campo] === null && semNumeral) continue;
         if (typeof body[campo] !== "string") return respostaErro(res, 400, "Dados de atualização inválidos.");
         if (campo === "role" && ehMaster && !ROLES_VALIDOS.includes(body[campo].trim().toLowerCase())) return respostaErro(res, 400, "Perfil inválido.");
+        if (campo === "numeral" && semNumeral && body[campo].trim() !== "") return respostaErro(res, 400, "Graduação selecionada não utiliza numeral.");
       }
       const dados = {};
       for (const campo of CAMPOS) {
@@ -42,6 +62,10 @@ export default async function handler(req, res) {
           dados[campo] = typeof body[campo] === "string" ? body[campo].trim() : body[campo];
         }
       }
+      if (Object.prototype.hasOwnProperty.call(body, "posto_graduacao") && semNumeral && !Object.prototype.hasOwnProperty.call(body, "numeral")) {
+        dados.numeral = null;
+      }
+      if (semNumeral && typeof dados.numeral === "string" && dados.numeral.trim() === "") dados.numeral = null;
       if (!ehMaster) delete dados.role;
       if (Object.keys(dados).length === 0) return respostaErro(res, 400, "Nenhum campo permitido para atualização.");
       const camposResposta = "id, nome_completo, nome_guerra, matricula, posto_graduacao, numeral, role, unidade, status" + (ehMaster ? ", drso_escalante" : "");
