@@ -29,6 +29,13 @@ export async function atualizarAreaOperacao(id, dados) {
   });
 }
 
+export async function excluirAreaOperacao(tipo, id) {
+  return request(API, {
+    method: "POST",
+    body: JSON.stringify({ acao: "excluir_area", tipo, id, confirmado: true }),
+  });
+}
+
 export async function prepararImportacaoAreaOperacao(arquivo) {
   return request(API, {
     method: "POST",

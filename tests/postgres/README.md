@@ -1,5 +1,29 @@
 # Teste local das migrations em PostgreSQL 17.6
 
+## Eventos × Áreas de Operação e exclusão segura
+
+`run-areas-operacao-exclusao.sh` aplica primeiro a migration de indicação de
+macroárea em Eventos e depois a migration de exclusão segura. A fixture usa
+somente dados sintéticos e configura `viaturas(macroarea_id)` com `ON DELETE
+SET NULL`, como no caso que motivou a correção. O teste prova que uma área livre
+pode ser excluída, que qualquer referência existente em microáreas, Viaturas,
+DRSO, Eventos, histórico ou outra FK bloqueia a exclusão, e que a linha da
+Viatura não é alterada. Também testa corridas de inserção para Viaturas e
+Eventos, a recusa de snapshot `REPEATABLE READ`, a preservação dos grants
+históricos da `service_role` com bloqueio do `DELETE` direto pelo trigger
+interno, bloqueio de `TRUNCATE` mesmo com `CASCADE`, RLS e ACLs das RPCs. O arquivo
+`supabase/manual/20261217_eventos_areas_exclusao_preflight.sql` é o preflight
+catalog-only read-only para a sequência em produção.
+
+Execute em container PostgreSQL 17.6 novo, com `--network=none`, sem portas
+publicadas e `PGDATA=/dev/shm/pgdata` em tmpfs:
+
+```bash
+bash tests/postgres/run-areas-operacao-exclusao.sh NOME_DO_CONTAINER
+```
+
+Não reutilize o banco descartável depois de uma execução.
+
 Os arquivos deste diretório contêm somente schema e IDs fictícios. O runner
 exige um container já iniciado, verifica imagem/versão/porta loopback e recusa
 autenticação TCP `trust`. Não inicia nem remove containers. Rode apenas em um
