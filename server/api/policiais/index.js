@@ -24,6 +24,7 @@ export function autorizarLeituraPoliciais(usuario, uso) {
     licencas: ["p1", "oficial"],
     permutas: ["policial", "p1", "p1_escalante_servico_ordinario", "oficial"],
     "permutas-calendario": ["p1", "p1_escalante_servico_ordinario", "oficial"],
+    "entrada-servico": ["policial", "p4", "oficial"],
     ativos: PERFIS_SISTEMA.filter((perfil) => perfil !== "master"),
   };
   return (permitidos[uso] || []).includes(role);
@@ -65,6 +66,21 @@ export default async function handler(req, res) {
       const uso = String(req.query?.uso || "gestao");
       if (uso === "permutas" && usuario.modo_acesso !== "policial") {
         return respostaErro(res, 403, "A seleção de substituto está disponível somente no modo Policial.");
+      }
+      if (uso === "entrada-servico") {
+        if (!["policial", "p4", "oficial", "master"].includes(role)) {
+          return respostaErro(res, 403, "A busca de integrantes exige uma sessão autorizada de serviço.");
+        }
+        const termo = typeof req.query?.q === "string" ? req.query.q.trim() : "";
+        if (termo.length < 2 || termo.length > 80) return res.status(200).json({ policiais: [] });
+        const { data, error } = await db.from("policiais")
+          .select("id,nome_guerra,matricula,numeral,posto_graduacao,status")
+          .eq("status", "EM ATIVIDADE");
+        if (error) throw error;
+        const normalizar = (valor) => String(valor || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR");
+        const busca = normalizar(termo);
+        const policiais = (data || []).filter((p) => [p.nome_guerra, p.matricula, p.numeral].some((v) => normalizar(v).includes(busca))).slice(0, 30);
+        return res.status(200).json({ policiais });
       }
       if (uso === "licencas" && usuario.modo_acesso !== "administrativo") {
         return respostaErro(res, 403, "A consulta administrativa de efetivo exige o modo Administrativo.");

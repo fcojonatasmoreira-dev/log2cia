@@ -25,7 +25,7 @@ export function modulosDashboard(usuario) {
     { titulo: "Licenças e Atestados", descricao: "Afastamentos e documentos médicos", caminho: "/licencas-atestados", icone: "health", cor: "blue", mostrar: podeAcessarModuloLicencas(usuario) },
     { titulo: "Acervo / Inventário", descricao: "Bens e materiais", caminho: "/inventario", icone: "inventory", cor: "amber", mostrar: !policial && (master || isP4 || isArmeiro || isOficial) },
     { titulo: "Viaturas", descricao: "Gestão da frota", caminho: "/viaturas", icone: "car", cor: "blue", mostrar: !policial && (master || isP4 || isOficial) },
-    { titulo: "Check-in Viaturas", descricao: "Entradas e saídas", caminho: "/checkin-viaturas", icone: "carCheck", cor: "blue", mostrar: policial || role === "policial" || master || isP4 || isOficial },
+    { titulo: "Entrada e Saída de Serviço", descricao: "Guarnição, viaturas e histórico", caminho: "/checkin-viaturas", icone: "carCheck", cor: "blue", mostrar: policial || role === "policial" || master || isP4 || isOficial },
     { titulo: "Policiais", descricao: "Cadastro e efetivo", caminho: "/policiais", icone: "users", cor: "blue", mostrar: !policial && (master || isP4 || isArmeiro || isOficial) },
     { titulo: "Ofícios", descricao: "Internos e externos", caminho: "/oficios", icone: "file", cor: "sky", mostrar: !policial && (master || isP4 || isP1 || isOficial) },
     { titulo: "Eventos", descricao: "Solicitações e apoio", caminho: "/eventos", icone: "event", cor: "purple", mostrar: !policial && (master || isP1 || isOficial) },

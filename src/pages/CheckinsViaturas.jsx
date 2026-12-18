@@ -3,9 +3,11 @@ import { AlertTriangle, ChevronDown, LogIn, LogOut, RefreshCw, X } from "lucide-
 import { carregarControleViaturas, carregarHistoricoOcorrenciasViatura, registrarMovimentacao } from "../services/checkinsViaturasService";
 import ResumoChecklistViatura from "../components/viaturas/ResumoChecklistViatura";
 import BotaoCompartilharChecklist from "../components/viaturas/BotaoCompartilharChecklist";
+import PainelEntradaSaidaServico from "../components/viaturas/PainelEntradaSaidaServico";
+import { buscarPoliciaisEntradaServico } from "../services/policiaisService";
 import { SkeletonCard, SkeletonTable } from "../components/ui/Skeleton";
 
-const ENTRADAS = [["inicio_servico", "Entrada de serviço"], ["retirada_oficina", "Retirada da oficina"], ["recebimento_opm", "Recebimento de outra OPM"], ["viatura_nova", "Recebimento de viatura nova"], ["outras_situacoes", "Outras situações"]];
+const ENTRADAS = [["retirada_oficina", "Retirada da oficina"], ["recebimento_opm", "Recebimento de outra OPM"], ["viatura_nova", "Recebimento de viatura nova"], ["outras_situacoes", "Outras situações"]];
 const SAIDAS = [["fim_servico", "Fim de serviço"], ["encaminhamento_oficina", "Encaminhamento à oficina"], ["devolucao_opm", "Devolução à OPM de origem"], ["baixa_definitiva", "Baixa definitiva"], ["outras_situacoes", "Outras situações"]];
 const OCORRENCIAS = [["avaria", "Avaria"], ["acidente", "Acidente"], ["pane", "Pane"], ["abastecimento", "Abastecimento"], ["outro", "Outro"]];
 const AR_CONDICIONADO = [["funcionando", "Funcionando"], ["ventilador_sem_gas", "Ventilador funciona, mas não tem gás"], ["ventilador_nao_funciona", "Ventilador não funciona"], ["sem_alteracoes", "Sem alterações"], ["outro", "Outro"]];
@@ -187,6 +189,16 @@ export default function CheckinsViaturas({ user }) {
     setCarregando(true); setErro("");
     await carregar();
   }
+  async function registrarEntradaServico(dadosServico) {
+    await registrarMovimentacao({ acao: "servico_entrada", ...dadosServico, quilometragem: Number(dadosServico.quilometragem) });
+    setCarregando(true);
+    await carregar();
+  }
+  async function encerrarServico(checkinId, dadosServico) {
+    await registrarMovimentacao({ acao: "servico_saida", checkin_id: checkinId, quilometragem: Number(dadosServico.quilometragem), observacoes: dadosServico.observacoes });
+    setCarregando(true);
+    await carregar();
+  }
   const resumoOperacional = acao === "checkin" && alvo && <section className="space-y-3 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm">
     <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="font-bold text-slate-900">Resumo operacional · {viaturaResumo?.identificacao || "Viatura"}</h3><p className="text-xs text-slate-600">Quilometragem oficial: <strong>{kmAtualResumo == null ? "Não registrada" : `${kmAtualResumo} km`}</strong></p><p className="text-xs text-slate-600">Próxima troca de óleo: <strong>{kmProximaTroca == null ? "Dado não disponível" : `${kmProximaTroca} km`}</strong></p></div><button type="button" onClick={atualizarResumoOperacional} disabled={carregando || carregandoHistorico} className="rounded border border-blue-200 bg-white px-2 py-1 text-xs font-semibold text-blue-800 disabled:opacity-50">Atualizar resumo</button></div>
     {kmRestanteOleo != null && kmRestanteOleo < 500 && <p role="status" className="rounded-md border border-red-300 bg-red-50 p-2 font-semibold text-red-800">{kmRestanteOleo <= 0 ? `A troca de óleo está vencida em ${Math.abs(kmRestanteOleo)} km. Avise o P4 para atualizar a previsão após a manutenção.` : `A troca de óleo está próxima: restam ${kmRestanteOleo} km. Avise o P4 para programar a manutenção.`}</p>}
@@ -201,8 +213,9 @@ export default function CheckinsViaturas({ user }) {
   </form></>;
 
   return <main className="mx-auto max-w-7xl space-y-5 p-4 md:p-6">
-    <header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-bold text-slate-900">Check-in e Check-out de Viaturas</h1><p className="text-sm text-slate-600">Movimentações, disponibilidade e ocorrências da frota.</p></div><div className="flex gap-2">{!ehPolicial && <button onClick={() => { abrirAcao("checkin"); setAcoesAbertas(true); }} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white">Ações da viatura</button>}<button onClick={() => { setCarregando(true); setErro(""); carregar(); }} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"><RefreshCw size={16}/> Atualizar</button></div></header>
+    <header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="text-2xl font-bold text-slate-900">Entrada e Saída de Serviço</h1><p className="text-sm text-slate-600">Guarnição, viatura, área de atuação e histórico de serviço.</p></div><div className="flex gap-2">{!ehPolicial && <button onClick={() => { abrirAcao("checkin"); setAcoesAbertas(true); }} className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-semibold text-white">Outras ações da viatura</button>}<button onClick={() => { setCarregando(true); setErro(""); carregar(); }} className="inline-flex items-center gap-2 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"><RefreshCw size={16}/> Atualizar</button></div></header>
     {erro && <div role="alert" className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{erro}</div>}{sucesso && <div role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">{sucesso}</div>}
+    <PainelEntradaSaidaServico registros={dados.checkins} viaturas={dados.viaturas} macroareas={dados.macroareas || []} usuario={dados.usuario || user} buscarPoliciais={buscarPoliciaisEntradaServico} aoRegistrar={registrarEntradaServico} aoEncerrar={encerrarServico} carregando={carregando}/>
     {ehPolicial && <section>{formulario}</section>}
     {ehPolicial && carregando && !dadosCarregados && <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm" aria-label="Carregando suas movimentações"><h2 className="mb-3 font-semibold text-slate-900">Minhas movimentações</h2><div className="space-y-2"><SkeletonCard lines={2}/><SkeletonCard lines={2}/></div></section>}{ehPolicial && minhasMovimentacoes.length > 0 && <details className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm"><summary className="cursor-pointer font-semibold text-slate-900">Minhas movimentações · compartilhar checklist completo</summary><div className="mt-3 space-y-2">{minhasMovimentacoes.map((movimento) => <div key={movimento.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 p-3"><p className="text-sm text-slate-700">{movimento.viatura?.identificacao || "Viatura"} · {movimento.viatura?.placa || "—"} · {dataHora(movimento.data_hora_inicio)} · {movimento.ativo ? "Em serviço" : "Encerrada"}</p><BotaoCompartilharChecklist checkinId={movimento.id}/></div>)}</div></details>}
     {!ehPolicial && (

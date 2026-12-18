@@ -33,6 +33,12 @@ export function getPoliciaisPermutasCalendario() {
   return getPoliciais({ uso: "permutas-calendario" });
 }
 
+export async function buscarPoliciaisEntradaServico(termo) {
+  const query = new URLSearchParams({ uso: "entrada-servico", q: termo });
+  const { policiais } = await request(`${API}?${query}`);
+  return policiais;
+}
+
 export async function getContagemPoliciaisAtivos() {
   const { count } = await request(`${API}?uso=ativos`);
   return count;
