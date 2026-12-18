@@ -134,6 +134,17 @@ async function policialResponsavelPeloCheckin(db, usuarioId, checkinId) {
   return Boolean(data);
 }
 
+async function consultarTodasPaginas(criarConsulta, tamanhoPagina = 500) {
+  const todos = [];
+  for (let inicio = 0; ; inicio += tamanhoPagina) {
+    const { data, error } = await criarConsulta().range(inicio, inicio + tamanhoPagina - 1);
+    if (error) return { data: null, error };
+    const pagina = data || [];
+    todos.push(...pagina);
+    if (pagina.length < tamanhoPagina) return { data: todos, error: null };
+  }
+}
+
 async function anexarAcompanhamentosOcorrencias(db, ocorrencias) {
   const idsOcorrencias = [...new Set((ocorrencias || []).map((item) => item.id).filter(Boolean))];
   if (!idsOcorrencias.length) return new Map();
@@ -261,11 +272,19 @@ async function processarLinkChecklist(req, res, db, usuario, role) {
   const etapa = texto(req.body?.etapa);
   if (!UUID_VALIDO.test(checkinId) || !["entrada", "saida", "completo"].includes(etapa)) return respostaErro(res, 400, "Informe uma movimentação válida para compartilhar o checklist.");
   const { data: checkin, error } = await db.from("viatura_checkins")
-    .select("id, iniciado_por, data_hora_inicio, data_hora_fim, checklist_entrada, checklist_saida")
+    .select("id, tipo_entrada, responsavel_id, iniciado_por, data_hora_inicio, data_hora_fim, checklist_entrada, checklist_saida")
     .eq("id", checkinId).maybeSingle();
   if (error) throw error;
   if (!checkin) return respostaErro(res, 404, "Movimentação não encontrada.");
-  const podeCompartilhar = PERFIS_GESTAO.includes(role) || (role === "policial" && checkin.iniciado_por === usuario.id);
+  let policialParticipou = checkin.iniciado_por === usuario.id;
+  if (role === "policial" && checkin.tipo_entrada === "inicio_servico") {
+    const { data: participacao, error: erroParticipacao } = await db.from("viatura_checkin_efetivo")
+      .select("checkin_id").eq("checkin_id", checkin.id).eq("policial_id", usuario.id).maybeSingle();
+    if (erroParticipacao && ["42P01", "PGRST205"].includes(erroParticipacao.code)) return respostaErro(res, 503, "A consulta segura por participação ainda não está disponível.");
+    if (erroParticipacao) throw erroParticipacao;
+    policialParticipou = checkin.responsavel_id === usuario.id || Boolean(participacao);
+  }
+  const podeCompartilhar = PERFIS_GESTAO.includes(role) || (role === "policial" && policialParticipou);
   if (!podeCompartilhar) return respostaErro(res, 403, "Você só pode compartilhar a movimentação que iniciou.");
   if (etapa === "completo" && (!checkin.data_hora_inicio || !checkin.checklist_entrada)) return respostaErro(res, 409, "O checklist de entrada ainda não está disponível.");
   if (etapa === "entrada" && (!checkin.data_hora_inicio || !checkin.checklist_entrada)) return respostaErro(res, 409, "O checklist de entrada ainda não está disponível.");
@@ -591,20 +610,50 @@ async function processarCheckins(req, res, db, usuario, role) {
   if (!PERFIS_CHECKIN.includes(role)) return respostaErro(res, 403, "Sem permissão para acessar o controle de viaturas.");
   if (req.method === "GET") {
     if (req.query?.historico_viatura_id) return await processarHistoricoOcorrenciasViatura(req, res, db, usuario, role);
+    const checkinIdFiltro = texto(req.query?.checkin_id);
+    if (checkinIdFiltro && !UUID_VALIDO.test(checkinIdFiltro)) return respostaErro(res, 400, "Identificador do serviço inválido.");
     const carregarCheckinsVisiveis = async () => {
-      if (role === "policial") return db.from("viatura_checkins").select("*").eq("responsavel_id", usuario.id).order("data_hora_inicio", { ascending: false }).limit(100);
+      if (role === "policial") {
+        const [{ data: participacoes, error: erroParticipacoes }, { data: servicosComandados, error: erroComandados }] = await Promise.all([
+          consultarTodasPaginas(() => db.from("viatura_checkin_efetivo").select("checkin_id").eq("policial_id", usuario.id).order("checkin_id", { ascending: true })),
+          consultarTodasPaginas(() => db.from("viatura_checkins").select("id").eq("responsavel_id", usuario.id).order("id", { ascending: true })),
+        ]);
+        if (erroParticipacoes) {
+          if (["42P01", "PGRST205"].includes(erroParticipacoes.code)) return { data: null, error: { code: "CHECKIN_PARTICIPANTS_SCHEMA_MISSING" } };
+          return { data: null, error: erroParticipacoes };
+        }
+        if (erroComandados) return { data: null, error: erroComandados };
+        const idsAutorizados = [...new Set([...(participacoes || []).map((item) => item.checkin_id), ...(servicosComandados || []).map((item) => item.id)].filter(Boolean))];
+        if (checkinIdFiltro && !idsAutorizados.includes(checkinIdFiltro)) return { data: [], error: null, naoEncontrado: true };
+        const idsConsultados = checkinIdFiltro ? [checkinIdFiltro] : idsAutorizados;
+        const resultados = [];
+        for (let inicio = 0; inicio < idsConsultados.length; inicio += 100) {
+          const lote = idsConsultados.slice(inicio, inicio + 100);
+          const { data, error } = await consultarTodasPaginas(() => db.from("viatura_checkins").select("*").in("id", lote).order("data_hora_inicio", { ascending: false }).order("id", { ascending: true }));
+          if (error) return { data: null, error };
+          resultados.push(...(data || []));
+        }
+        return { data: resultados, error: null };
+      }
+      if (checkinIdFiltro) {
+        return db.from("viatura_checkins").select("*").eq("id", checkinIdFiltro).limit(1);
+      }
       const [{ data: ativos, error: erroAtivos }, { data: encerrados, error: erroEncerrados }] = await Promise.all([
-        db.from("viatura_checkins").select("*").eq("ativo", true).order("data_hora_inicio", { ascending: false }),
-        db.from("viatura_checkins").select("*").eq("ativo", false).order("data_hora_inicio", { ascending: false }).limit(100),
+        consultarTodasPaginas(() => db.from("viatura_checkins").select("*").eq("ativo", true).order("data_hora_inicio", { ascending: false }).order("id", { ascending: true })),
+        consultarTodasPaginas(() => db.from("viatura_checkins").select("*").eq("ativo", false).order("data_hora_inicio", { ascending: false }).order("id", { ascending: true })),
       ]);
       return { data: [...(ativos || []), ...(encerrados || [])], error: erroAtivos || erroEncerrados };
     };
-    const [{ data: viaturasOriginais, error: erroViaturas }, { data: checkins, error: erroCheckins }] = await Promise.all([
+    const [{ data: viaturasOriginais, error: erroViaturas }, { data: checkins, error: erroCheckins }, { data: areasData, error: erroAreas }] = await Promise.all([
       db.from("viaturas").select("id, identificacao, placa, modelo, situacao, ativo, quilometragem_atual, km_proxima_troca_oleo").order("identificacao"),
       carregarCheckinsVisiveis(),
+      db.from("macroareas_operacao").select("id,nome,ativa").order("nome"),
     ]);
     if (erroViaturas) throw erroViaturas;
+    if (erroCheckins?.code === "CHECKIN_PARTICIPANTS_SCHEMA_MISSING") return respostaErro(res, 503, "A consulta segura por participação ainda não está disponível. A estrutura da composição do serviço precisa ser aplicada.");
     if (erroCheckins) throw erroCheckins;
+    if (erroAreas) throw erroAreas;
+    if (checkinIdFiltro && !checkins?.length) return respostaErro(res, 404, "Serviço não encontrado.");
     let viaturas = viaturasOriginais || [];
     if (role === "policial") {
       const { data: ocupacoes, error } = await db.from("viatura_checkins").select("viatura_id, responsavel_id").eq("ativo", true);
@@ -621,7 +670,14 @@ async function processarCheckins(req, res, db, usuario, role) {
     viaturas = await anexarSituacaoExibida(db, viaturas);
     const { data: ocorrencias, error: erroOcorrencias } = await consultaOcorrencias;
     if (erroOcorrencias) throw erroOcorrencias;
-    const idsPoliciais = [...new Set([...(checkins || []).flatMap((item) => [item.responsavel_id, item.responsavel_saida_id]), ...(ocorrencias || []).map((item) => item.registrada_por)].filter(Boolean))];
+    let efetivo = [];
+    if ((checkins || []).length) {
+      const { data, error } = await db.from("viatura_checkin_efetivo").select("checkin_id,policial_id,funcoes,ativo")
+        .in("checkin_id", checkins.map((item) => item.id));
+      if (error && !["42P01", "PGRST205"].includes(error.code)) throw error;
+      efetivo = data || [];
+    }
+    const idsPoliciais = [...new Set([...(checkins || []).flatMap((item) => [item.responsavel_id, item.responsavel_saida_id, item.motorista_id]), ...efetivo.map((item) => item.policial_id), ...(ocorrencias || []).map((item) => item.registrada_por)].filter(Boolean))];
     const { data: policiais, error: erroPoliciais } = idsPoliciais.length
       ? await db.from("policiais").select("id, nome_guerra, nome_completo, posto_graduacao, numeral, matricula, unidade, status").in("id", idsPoliciais)
       : { data: [], error: null };
@@ -632,13 +688,21 @@ async function processarCheckins(req, res, db, usuario, role) {
     ];
     const fotosAssinadas = await assinarFotos(db, caminhosFotos);
     const pessoas = new Map((policiais || []).map((policial) => [policial.id, policial]));
+    const areas = new Map((areasData || []).map((area) => [area.id, area]));
+    const efetivoPorCheckin = new Map();
+    for (const item of efetivo) {
+      const lista = efetivoPorCheckin.get(item.checkin_id) || [];
+      if (item.ativo && !item.funcoes?.includes("comandante") && !item.funcoes?.includes("motorista")) lista.push(pessoas.get(item.policial_id));
+      efetivoPorCheckin.set(item.checkin_id, lista);
+    }
     const viaturasPorId = new Map((viaturasOriginais || []).map(({ id, identificacao, placa }) => [id, { id, identificacao, placa }]));
     for (const viatura of viaturas || []) viaturasPorId.set(viatura.id, viatura);
     const acompanhamentos = await anexarAcompanhamentosOcorrencias(db, ocorrencias || []);
     return res.status(200).json({
       viaturas: viaturas || [],
       usuario: { id: usuario.id, nome_guerra: usuario.nome_guerra, nome_completo: usuario.nome_completo, posto_graduacao: usuario.posto_graduacao, numeral: usuario.numeral, matricula: usuario.matricula, unidade: usuario.unidade, role },
-      checkins: (checkins || []).map((item) => ({ ...item, viatura: viaturasPorId.get(item.viatura_id), responsavel: pessoas.get(item.responsavel_id), responsavel_saida: pessoas.get(item.responsavel_saida_id), fotos_entrada_urls: (item.fotos_entrada || []).map((path) => fotosAssinadas.get(path)).filter(Boolean), fotos_saida_urls: (item.fotos_saida || []).map((path) => fotosAssinadas.get(path)).filter(Boolean) })),
+      macroareas: areasData || [],
+      checkins: (checkins || []).map((item) => ({ ...item, viatura: viaturasPorId.get(item.viatura_id), responsavel: pessoas.get(item.responsavel_id), responsavel_saida: pessoas.get(item.responsavel_saida_id), motorista: pessoas.get(item.motorista_id), macroarea: areas.get(item.macroarea_id), integrantes: (efetivoPorCheckin.get(item.id) || []).filter(Boolean), fotos_entrada_urls: (item.fotos_entrada || []).map((path) => fotosAssinadas.get(path)).filter(Boolean), fotos_saida_urls: (item.fotos_saida || []).map((path) => fotosAssinadas.get(path)).filter(Boolean) })),
       ocorrencias: (ocorrencias || []).map((item) => ({ ...item, viatura: viaturasPorId.get(item.viatura_id), policial: pessoas.get(item.registrada_por), fotos_urls: (item.fotos || []).map((path) => fotosAssinadas.get(path)).filter(Boolean), acompanhamentos: acompanhamentos.get(item.id) || [] })),
     });
   }
@@ -654,6 +718,7 @@ async function processarCheckins(req, res, db, usuario, role) {
   let resultado;
   if (acao === "checkin") {
     if (!TIPOS_ENTRADA.includes(body.tipo)) return respostaErro(res, 400, "Tipo de entrada inválido.");
+    if (body.tipo === "inicio_servico") return respostaErro(res, 400, "Use o formulário Entrada e Saída de Serviço para registrar a guarnição.");
     const tipoDetalhe = texto(body.tipo_detalhe);
     if (body.tipo === "outras_situacoes" && tipoDetalhe.length > 300) return respostaErro(res, 400, "A finalidade específica do check-in deve ter até 300 caracteres.");
     if (!UUID_VALIDO.test(body.viatura_id || "")) return respostaErro(res, 400, "Selecione uma viatura.");
@@ -670,12 +735,45 @@ async function processarCheckins(req, res, db, usuario, role) {
     if (body.tipo === "outras_situacoes" && tipoDetalhe.length > 300) return respostaErro(res, 400, "A finalidade específica do check-out deve ter até 300 caracteres.");
     if (body.tipo === "baixa_definitiva" && !["master", "p4"].includes(role)) return respostaErro(res, 403, "Somente Master e P4 podem registrar baixa definitiva.");
     if (!UUID_VALIDO.test(body.checkin_id || "")) return respostaErro(res, 400, "Check-in inválido.");
+    const { data: checkinAlvo, error: erroCheckinAlvo } = await db.from("viatura_checkins").select("id,tipo_entrada,responsavel_id,ativo").eq("id", body.checkin_id).maybeSingle();
+    if (erroCheckinAlvo) throw erroCheckinAlvo;
+    if (!checkinAlvo?.ativo) return respostaErro(res, 404, "Check-in ativo não encontrado.");
+    if (checkinAlvo.tipo_entrada === "inicio_servico") return respostaErro(res, 403, "Somente o comandante responsável pode encerrar este serviço pelo fluxo Entrada e Saída de Serviço.");
     if (role === "policial" && !(await policialResponsavelPeloCheckin(db, usuario.id, body.checkin_id))) return respostaErro(res, 403, "Você só pode encerrar um check-in sob sua responsabilidade.");
     const observacoes = texto(body.observacoes);
     if (observacoes.length > 3000) return respostaErro(res, 400, "As observações do check-out devem ter até 3000 caracteres.");
     const checklist = body.tipo === "outras_situacoes" ? { tipo_saida_detalhe: tipoDetalhe } : {};
     const pathFotos = [];
     const { data, error } = await db.rpc("viatura_checkout_fechar", { p_checkin_id: body.checkin_id, p_responsavel_id: usuario.id, p_usuario_id: usuario.id, p_km: km, p_tipo: body.tipo, p_checklist: checklist, p_observacoes: observacoes || null, p_fotos: pathFotos });
+    if (error) throw error;
+    resultado = data;
+  } else if (acao === "servico_entrada") {
+    const motoristaId = body.motorista_id;
+    const integrantesIds = body.integrantes_ids;
+    const dataInicio = body.data_hora_inicio;
+    const macroareaId = body.macroarea_id;
+    const observacoes = body.observacoes == null ? "" : body.observacoes;
+    if (!UUID_VALIDO.test(body.viatura_id || "") || !UUID_VALIDO.test(motoristaId || "") || !UUID_VALIDO.test(macroareaId || "")
+      || !Array.isArray(integrantesIds) || integrantesIds.some((id) => !UUID_VALIDO.test(id))
+      || new Set(integrantesIds).size !== integrantesIds.length || integrantesIds.includes(usuario.id) || integrantesIds.includes(motoristaId) || motoristaId === usuario.id
+      || typeof dataInicio !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/i.test(dataInicio) || !Number.isFinite(Date.parse(dataInicio)) || typeof observacoes !== "string" || observacoes.length > 3000) {
+      return respostaErro(res, 400, "Dados da entrada de serviço inválidos.");
+    }
+    const { data, error } = await db.rpc("viatura_servico_entrada_v1", {
+      p_viatura_id: body.viatura_id, p_comandante_id: usuario.id, p_motorista_id: motoristaId,
+      p_integrantes_ids: integrantesIds, p_macroarea_id: macroareaId, p_data_hora_inicio: dataInicio,
+      p_km_inicial: km, p_observacoes: observacoes || null,
+    });
+    if (error) throw error;
+    resultado = data;
+  } else if (acao === "servico_saida") {
+    if (!UUID_VALIDO.test(body.checkin_id || "") || typeof body.observacoes !== "string" || body.observacoes.length > 3000) {
+      return respostaErro(res, 400, "Dados de encerramento do serviço inválidos.");
+    }
+    const { data, error } = await db.rpc("viatura_servico_saida_v1", {
+      p_checkin_id: body.checkin_id, p_comandante_id: usuario.id, p_km_final: km,
+      p_observacoes: body.observacoes || null,
+    });
     if (error) throw error;
     resultado = data;
   } else if (acao === "ocorrencia") {
@@ -1445,6 +1543,9 @@ export default async function handler(req, res) {
       .status(405)
       .json({ error: "Método não permitido." });
   } catch (error) {
+    if (error.code === "23505" && error.constraint === "viatura_checkin_efetivo_policial_ativo_uidx") {
+      return respostaErro(res, 409, "Um dos policiais selecionados já integra outro serviço ativo.");
+    }
     console.error("Erro na API de viaturas:", error.message);
     if (error.code === "P0001") return res.status(409).json({ error: error.message });
     if (error.code === "23505") return respostaErro(res, 409, "A viatura já possui check-in ativo.");
