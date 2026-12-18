@@ -377,6 +377,14 @@ async function processarEventos(req, res) {
       ? await db.from("solicitacao_evento_interacoes").select("*").in("evento_id", ids).order("created_at", { ascending: true })
       : { data: [], error: null };
     if (erroInteracoes) throw erroInteracoes;
+    const { data: historicoAreas, error: erroHistoricoAreas } = ids.length
+      ? await db.from("solicitacao_evento_areas_historico")
+        .select("id,evento_id,macroarea_id,macroarea_nome,registrado_por,created_at")
+        .in("evento_id", ids)
+        .order("created_at", { ascending: true })
+        .order("id", { ascending: true })
+      : { data: [], error: null };
+    if (erroHistoricoAreas) throw erroHistoricoAreas;
     const idsEstantes = [...new Set((eventos || []).map((item) => item.estante_id).filter(Boolean))];
     const { data: estantes, error: erroEstantes } = idsEstantes.length
       ? await db.from("arquivos_estantes").select("id,nome").in("id", idsEstantes)
@@ -388,7 +396,10 @@ async function processarEventos(req, res) {
     if (erroOficiosRegistrados) throw erroOficiosRegistrados;
     const visiveis = (interacoes || []).filter((item) => item.tipo !== "comentario"
       || (item.destinatario === "p1" && (role === "master" || role === "p1" || item.registrado_por === usuario.id)));
-    const idsAutores = [...new Set(visiveis.map((item) => item.registrado_por).filter(Boolean))];
+    const idsAutores = [...new Set([
+      ...visiveis.map((item) => item.registrado_por),
+      ...(historicoAreas || []).map((item) => item.registrado_por),
+    ].filter(Boolean))];
     const { data: policiais, error: erroPoliciais } = idsAutores.length
       ? await db.from("policiais").select("id, nome_guerra, nome_completo, posto_graduacao, numeral").in("id", idsAutores)
       : { data: [], error: null };
@@ -400,6 +411,14 @@ async function processarEventos(req, res) {
     for (const item of visiveis) {
       if (!interacoesPorEvento.has(item.evento_id)) interacoesPorEvento.set(item.evento_id, []);
       interacoesPorEvento.get(item.evento_id).push({ ...item, policial: pessoas.get(item.registrado_por) || null });
+    }
+    const historicoAreasPorEvento = new Map();
+    for (const item of historicoAreas || []) {
+      if (!historicoAreasPorEvento.has(item.evento_id)) historicoAreasPorEvento.set(item.evento_id, []);
+      historicoAreasPorEvento.get(item.evento_id).push({
+        ...item,
+        policial: pessoas.get(item.registrado_por) || null,
+      });
     }
     const caminhos = [
       ...(eventos || []).flatMap((item) => [item.oficio_path, item.opo_pdf_path].filter(Boolean)),
@@ -417,6 +436,7 @@ async function processarEventos(req, res) {
       return {
         ...eventoSeguro,
         estante_nome: item.estante_id ? nomesEstantes.get(item.estante_id) || null : null,
+        historico_areas: historicoAreasPorEvento.get(item.id) || [],
         numero_oficio_registrado: oficioPorEvento.get(item.id) || null,
         oficio_url: urls.get(caminhoOficio) || null,
         anexos: (anexosEventos || []).filter((anexo) => anexo.evento_id === item.id).map((anexo) => ({
@@ -518,13 +538,35 @@ async function processarEventos(req, res) {
     }
     return respostaErro(res, 409, "Não foi possível reservar um número de Ofício para o evento devido a concorrência. Tente novamente.");
   }
-  if (req.method === "PATCH" && (body.acao === "equipe" || body.acao === "opo")) {
+  if (req.method === "PATCH" && ["equipe", "area", "opo"].includes(body.acao)) {
     if (role !== "master" && role !== "p1") return respostaErro(res, 403, "Somente o P1 autorizado pode atualizar estes dados.");
     const eventoId = texto(body.evento_id);
     if (!UUID_VALIDO.test(eventoId)) return respostaErro(res, 400, "Evento inválido.");
     const { data: existe, error: erroExiste } = await db.from("solicitacoes_eventos").select("id").eq("id", eventoId).maybeSingle();
     if (erroExiste) throw erroExiste;
     if (!existe) return respostaErro(res, 404, "Evento não encontrado.");
+    if (body.acao === "area") {
+      const macroareaId = texto(body.macroarea_id);
+      if (!UUID_VALIDO.test(macroareaId)) return respostaErro(res, 400, "Selecione uma macroárea válida.");
+      const { data: macroarea, error: erroMacroarea } = await db.from("macroareas_operacao")
+        .select("id")
+        .eq("id", macroareaId)
+        .eq("ativa", true)
+        .maybeSingle();
+      if (erroMacroarea) throw erroMacroarea;
+      if (!macroarea) return respostaErro(res, 400, "Selecione uma macroárea ativa.");
+      const { data, error } = await db.rpc("solicitacao_evento_definir_area", {
+        p_evento_id: eventoId,
+        p_usuario_id: usuario.id,
+        p_macroarea_id: macroareaId,
+      });
+      if (error) {
+        if (error.code === "P0001" && error.message === "MACROAREA_EVENTO_INATIVA") return respostaErro(res, 409, "A macroárea foi desativada durante a operação. Atualize a lista e tente novamente.");
+        throw error;
+      }
+      if (!data) return respostaErro(res, 404, "Evento não encontrado.");
+      return res.status(200).json({ evento: data });
+    }
     if (body.acao === "equipe") {
       const equipe = texto(body.equipe_responsavel);
       if (!equipe || equipe.length > 160) return respostaErro(res, 400, "Informe a equipe responsável (até 160 caracteres).");

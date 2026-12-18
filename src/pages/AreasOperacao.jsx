@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, List, LocateFixed, Map, MapPinned, Minus, Plus, RefreshCw, Save, Search, Upload } from "lucide-react";
+import { ChevronDown, ChevronRight, List, LocateFixed, Map, MapPinned, Minus, Plus, RefreshCw, Save, Search, Trash2, Upload } from "lucide-react";
 import {
   atualizarAreaOperacao,
   criarAreaOperacao,
+  excluirAreaOperacao,
   listarAreasOperacao,
 } from "../services/areasOperacaoService";
 import { SkeletonCard, SkeletonPage } from "../components/ui/Skeleton";
@@ -12,6 +13,9 @@ import { obterAnéisGeoJSON, obterCoordenadasGeoJSON } from "../utils/areasOpera
 import {
   reconciliarMacroarea,
   reconciliarMicroarea,
+  executarExclusaoConfirmada,
+  removerMacroarea,
+  removerMicroarea,
   resumirAreasOperacao,
 } from "../utils/areasOperacaoEstado";
 
@@ -622,6 +626,34 @@ export default function AreasOperacao() {
     }
   };
 
+  const excluirArea = async (tipo, area) => {
+    const rotulo = tipo === "macroarea" ? "macroárea" : "microárea";
+    if (!window.confirm(`Excluir definitivamente a ${rotulo} ${area.nome}? A exclusão será recusada se existir qualquer vínculo.`)) return;
+    setSalvando(true);
+    setErro("");
+    setSucesso("");
+    try {
+      await executarExclusaoConfirmada(
+        () => excluirAreaOperacao(tipo, area.id),
+        () => {
+          setMacroareas((atuais) => tipo === "macroarea"
+            ? removerMacroarea(atuais, area.id)
+            : removerMicroarea(atuais, area.id));
+          if (tipo === "macroarea") {
+            setMacroareasExpandidas((atuais) => { const restantes = { ...atuais }; delete restantes[area.id]; return restantes; });
+            setMapasMacroareasAbertos((atuais) => { const restantes = { ...atuais }; delete restantes[area.id]; return restantes; });
+            if (macroareaMapaId === area.id) setMacroareaMapaId(null);
+          }
+        },
+      );
+      setSucesso(`${tipo === "macroarea" ? "Macroárea" : "Microárea"} excluída.`);
+    } catch (e) {
+      setErro(e.message || `Não foi possível excluir a ${rotulo}.`);
+    } finally {
+      setSalvando(false);
+    }
+  };
+
   const atualizarMicroareaNoEstado = async (id, alteracoes) => {
     const resultado = await atualizarAreaOperacao(id, { tipo: "microarea", ...alteracoes });
     if (!resultado.area) throw new Error("A API não retornou a microárea atualizada.");
@@ -722,7 +754,7 @@ export default function AreasOperacao() {
                 </div>
 
                 {macroareasExpandidas[macroarea.id] === true && <div className="mt-4 rounded-xl bg-slate-50 p-4">
-                  <div className="mb-3 flex flex-wrap justify-end gap-2"><button type="button" onClick={() => setMapasMacroareasAbertos((atuais) => ({ ...atuais, [macroarea.id]: !atuais[macroarea.id] }))} className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800"><Map className="h-3.5 w-3.5" />{mapasMacroareasAbertos[macroarea.id] ? "Ocultar mapa" : "Visualizar mapa"}</button></div>
+                  <div className="mb-3 flex flex-wrap justify-end gap-2"><button type="button" onClick={() => setMapasMacroareasAbertos((atuais) => ({ ...atuais, [macroarea.id]: !atuais[macroarea.id] }))} className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-blue-800"><Map className="h-3.5 w-3.5" />{mapasMacroareasAbertos[macroarea.id] ? "Ocultar mapa" : "Visualizar mapa"}</button>{podeGerenciar && <button type="button" disabled={salvando} onClick={() => excluirArea("macroarea", macroarea)} className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-semibold text-rose-700 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" />Excluir macroárea</button>}</div>
                   {mapasMacroareasAbertos[macroarea.id] && <div className="mb-4 rounded-xl border border-slate-200 bg-white p-3"><MapaContornoMacroarea macroarea={macroarea} podeGerenciar={podeGerenciar} aoAtualizarMicroarea={atualizarMicroareaNoEstado} /></div>}
                   <h4 className="text-xs font-bold uppercase tracking-wide text-slate-500">Microáreas / bairros</h4>
                   {(macroarea.microareas_operacao || []).length === 0 ? (
@@ -735,7 +767,7 @@ export default function AreasOperacao() {
                           {podeGerenciar && <div className="flex gap-2">
                             <button type="button" onClick={() => setMicroareaEditando({ id: microarea.id, macroareaId: macroarea.id, nome: microarea.nome, google_maps_url: microarea.google_maps_url || "", latitude: microarea.latitude ?? "", longitude: microarea.longitude ?? "", comentario: microarea.comentario || "" })} className="text-xs font-semibold text-slate-600">Editar</button>
                             <button type="button" disabled={salvando || !macroarea.ativa} onClick={() => alternarAtiva("microarea", microarea)} className="text-xs font-semibold text-slate-600 disabled:opacity-40">{microarea.ativa ? "Desativar" : "Ativar"}</button>
-
+                            <button type="button" disabled={salvando} onClick={() => excluirArea("microarea", microarea)} className="inline-flex items-center gap-1 text-xs font-semibold text-rose-700 disabled:opacity-50"><Trash2 className="h-3.5 w-3.5" />Excluir</button>
                           </div>}
                         </li>
                       ))}

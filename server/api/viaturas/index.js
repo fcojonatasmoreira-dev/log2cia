@@ -903,6 +903,29 @@ async function processarAreasOperacao(req, res, db, role) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return respostaErro(res, 400, "Dados da área inválidos.");
   }
+  if (body.acao === "excluir_area") {
+    if (req.method !== "POST") return res.setHeader("Allow", "POST").status(405).json({ error: "Método não permitido." });
+    const tipo = texto(body.tipo).toLowerCase();
+    const id = texto(body.id);
+    if (!["macroarea", "microarea"].includes(tipo) || !UUID_VALIDO.test(id)) {
+      return respostaErro(res, 400, "Identificador ou tipo de área inválido.");
+    }
+    if (body.confirmado !== true) return respostaErro(res, 400, "Confirme explicitamente a exclusão da área.");
+    const { data, error } = await db.rpc("excluir_area_operacao_v1", {
+      p_tipo: tipo,
+      p_id: id,
+      p_confirmado: true,
+    });
+    if (error) {
+      if (["42883", "PGRST202"].includes(error.code)) return respostaErro(res, 503, "A exclusão segura ainda não está habilitada no banco.");
+      if (error.code === "23503") return respostaErro(res, 409, "A área possui vínculos associados e não pode ser excluída.");
+      throw error;
+    }
+    if (data?.motivo === "vinculada") return respostaErro(res, 409, "A área possui vínculos associados e não pode ser excluída.");
+    if (data?.motivo === "nao_encontrada") return respostaErro(res, 404, "Área não encontrada.");
+    if (data?.excluida !== true) return respostaErro(res, 409, "Não foi possível confirmar a exclusão segura da área.");
+    return res.status(200).json({ excluida: true, tipo, id });
+  }
   if (["preparar_importacao_geografica", "salvar_importacao_geografica"].includes(body.acao)) {
     return processarImportacaoGeografica(req, res, db, body);
   }
