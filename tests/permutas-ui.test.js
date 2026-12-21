@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../src/utils/permutasUi.js";
 
 const fontePermutas = readFileSync(new URL("../src/pages/Permutas.jsx", import.meta.url), "utf8");
+const fonteDispensasEscala = readFileSync(new URL("../src/components/DispensasAutorizadasEscala.jsx", import.meta.url), "utf8");
 
 test("identificação da Permuta usa somente posto, numeral e nome cadastrado", () => {
   assert.equal(formatarIdentificacaoPermuta({ posto_graduacao: "SD", numeral: "36854", nome_guerra: "SILVA NETO" }), "SD 36854 SILVA NETO");
@@ -164,6 +165,17 @@ test("cards do Controle de Escala iniciam recolhidos e mantêm ações nos detal
   for (const acao of ["Marcar como aplicada", "Reabrir", "Concluir revisão"]) {
     assert.ok(fontePermutas.includes(acao), `ação do Controle de Escala ausente: ${acao}`);
   }
+});
+
+test("Controle de Escala apresenta dispensas autorizadas com busca, detalhes recolhidos e alerta de conflito", () => {
+  assert.ok(fontePermutas.includes("<DispensasAutorizadasEscala dispensas={dispensasEscalaArmazenadas}"));
+  assert.ok(fontePermutas.includes("Indisponibilidade por dispensa autorizada"));
+  assert.ok(fontePermutas.includes("A escala não foi alterada automaticamente."));
+  assert.ok(fonteDispensasEscala.includes("Dispensas de serviço autorizadas"));
+  assert.ok(fonteDispensasEscala.includes('placeholder="Nome de guerra, matrícula ou numeral"'));
+  assert.ok(fonteDispensasEscala.includes("aria-expanded={expandida}"));
+  assert.ok(fonteDispensasEscala.includes("setExpandidas((atual)"));
+  assert.ok(fontePermutas.includes("dataHojeFortaleza()"));
 });
 
 test("somente Oficial e Master podem decidir, e apenas enquanto aguardando análise", () => {

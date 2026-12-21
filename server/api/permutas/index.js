@@ -1,6 +1,7 @@
 import { respostaErro, supabaseAdmin, usuarioAutenticado } from "../_server.js";
 import { permissoesPermuta, validarServicoInformado } from "./rules.js";
 import { ehPostoOficial } from "../../../src/utils/hierarquiaPolicial.js";
+import { dataHojeFortaleza, dispensaSobrepoePeriodo, periodoDispensasEscala, somarDiasIso } from "../../../src/utils/bancoHorasDispensasEscala.js";
 
 const UUID_VALIDO = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const DATA_VALIDA = /^\d{4}-\d{2}-\d{2}$/;
@@ -128,6 +129,45 @@ async function buscarPoliciaisRelacionados(db, idsPoliciais) {
   return registros;
 }
 
+async function listarDispensasAutorizadasUnidade(db, usuario, permissoes, dataInicio, dataFim) {
+  const policiaisUnidade = await buscarTodasPaginas((de, ate) => db.from("policiais")
+    .select("id,nome_guerra,posto_graduacao,matricula,numeral")
+    .eq("unidade", usuario.unidade).range(de, ate));
+  const policialPorId = new Map(policiaisUnidade.map((policial) => [policial.id, policial]));
+  const idsPoliciais = policiaisUnidade.map((policial) => policial.id);
+  if (!idsPoliciais.length) return [];
+
+  const inicioBusca = somarDiasIso(dataInicio, -1);
+  const camposSolicitacao = "id,policial_id,tipo,status,data_servico,turno,turno_descricao,horas_solicitadas,origem_dispensa,analisada_por,analisada_em"
+    + (permissoes.decidir ? ",parecer" : "");
+  const registros = [];
+  for (let inicioIds = 0; inicioIds < idsPoliciais.length; inicioIds += TAMANHO_LOTE_IDS) {
+    const lote = idsPoliciais.slice(inicioIds, inicioIds + TAMANHO_LOTE_IDS);
+    registros.push(...await buscarTodasPaginas((de, ate) => db.from("banco_horas_solicitacoes")
+      .select(camposSolicitacao)
+      .eq("tipo", "dispensa").eq("status", "deferida")
+      .in("policial_id", lote).gte("data_servico", inicioBusca).lte("data_servico", dataFim)
+      .order("data_servico", { ascending: true }).order("id", { ascending: true })
+      .range(de, ate)));
+  }
+
+  return registros.filter((item) => item.tipo === "dispensa" && item.status === "deferida" && dispensaSobrepoePeriodo(item, dataInicio, dataFim))
+    .map((item) => ({
+      id: item.id,
+      policial: policialPorId.get(item.policial_id) || null,
+      data_servico: item.data_servico,
+      turno: item.turno,
+      turno_descricao: item.turno_descricao || null,
+      horas_solicitadas: item.horas_solicitadas,
+      origem_dispensa: item.origem_dispensa || null,
+      status: item.status,
+      analisada_em: item.analisada_em || null,
+      responsavel: policialPorId.get(item.analisada_por) || null,
+      ...(permissoes.decidir ? { parecer: item.parecer || null } : {}),
+    }))
+    .sort((a, b) => a.data_servico.localeCompare(b.data_servico) || String(a.turno || "").localeCompare(String(b.turno || "")) || a.id.localeCompare(b.id));
+}
+
 async function listarCalendariosMini(db, usuario, res, query = {}) {
   const permissoes = permissoesPermuta(usuario);
   const textoIds = texto(query.policiais_ids);
@@ -203,9 +243,12 @@ async function listarCalendariosMini(db, usuario, res, query = {}) {
 async function listarControleEscala(db, usuario, res, query = {}) {
   const permissoes = permissoesPermuta(usuario);
   if (!permissoes.consultar_geral) return respostaErro(res, 403, "Seu perfil não pode consultar o Controle de Escala.");
+  if (!texto(usuario.unidade)) return respostaErro(res, 403, "A unidade da sessão não está definida para consultar dispensas.");
   const inicio = texto(query.data_inicio);
   const fim = texto(query.data_fim);
   const data = texto(query.data);
+  const inicioDispensas = texto(query.dispensas_data_inicio);
+  const fimDispensas = texto(query.dispensas_data_fim);
   const situacao = texto(query.situacao);
   const tipo = texto(query.tipo);
   const policialId = texto(query.policial_id);
@@ -218,17 +261,28 @@ async function listarControleEscala(db, usuario, res, query = {}) {
     || (Date.parse(`${dataFim}T00:00:00Z`) - Date.parse(`${dataInicio}T00:00:00Z`)) / 86400000 > 44)) {
     return respostaErro(res, 400, "Período inválido. O intervalo máximo é de 45 dias.");
   }
+  if (Boolean(inicioDispensas) !== Boolean(fimDispensas) || (inicioDispensas && (!dataIsoValida(inicioDispensas)
+    || !dataIsoValida(fimDispensas) || inicioDispensas > fimDispensas
+    || (Date.parse(`${fimDispensas}T00:00:00Z`) - Date.parse(`${inicioDispensas}T00:00:00Z`)) / 86400000 > 44))) {
+    return respostaErro(res, 400, "Período de dispensas inválido. O intervalo máximo é de 45 dias.");
+  }
   if (situacao && !["PENDENTE_NA_ESCALA", "APLICADA_NA_ESCALA", "REVISAO_NECESSARIA"].includes(situacao)) return respostaErro(res, 400, "Situação operacional inválida.");
   if (tipo && !["SUBSTITUICAO_SIMPLES", "TROCA_RECIPROCA"].includes(tipo)) return respostaErro(res, 400, "Tipo de permuta inválido.");
   if (policialId && !UUID_VALIDO.test(policialId)) return respostaErro(res, 400, "Filtro de policial inválido.");
   if (permutaId && !UUID_VALIDO.test(permutaId)) return respostaErro(res, 400, "Identificador da permuta inválido.");
+  const periodoDispensas = inicioDispensas && fimDispensas
+    ? { inicio: inicioDispensas, fim: fimDispensas }
+    : dataInicio && dataFim
+      ? { inicio: dataInicio, fim: dataFim }
+    : periodoDispensasEscala("7", dataHojeFortaleza());
+  const dispensasAutorizadas = await listarDispensasAutorizadasUnidade(db, usuario, permissoes, periodoDispensas.inicio, periodoDispensas.fim);
   const escalas = await buscarTodasPaginas((de, ate) => {
     let consulta = db.from("permutas_servico_escala").select("*").order("atualizada_em", { ascending: false }).order("id").range(de, ate);
     if (situacao) consulta = consulta.eq("situacao", situacao);
     return consulta;
   });
   const escalaIds = escalas.map((item) => item.id);
-  if (!escalaIds.length) return res.status(200).json({ servicos: [], indicadores: { pendentes: 0, aplicados: 0, revisao: 0, total: 0 } });
+  if (!escalaIds.length) return res.status(200).json({ servicos: [], dispensas_autorizadas: dispensasAutorizadas, indicadores: { pendentes: 0, aplicados: 0, revisao: 0, total: 0, dispensas_autorizadas: dispensasAutorizadas.length } });
   const [manifestacoes, historicoResult] = await Promise.all([
     buscarPorIdsPaginados(db, "permutas_servico_manifestacoes", "id", escalas.map((item) => item.manifestacao_id)),
     buscarPorIdsPaginados(db, "permutas_servico_escala_historico", "escala_id", escalaIds),
@@ -297,7 +351,7 @@ async function listarControleEscala(db, usuario, res, query = {}) {
     revisao: servicos.filter((item) => item.situacao === "REVISAO_NECESSARIA" && !item.revisao_concluida_em).length,
     total: servicos.length,
   };
-  return res.status(200).json({ servicos, indicadores });
+  return res.status(200).json({ servicos, dispensas_autorizadas: dispensasAutorizadas, indicadores: { ...indicadores, dispensas_autorizadas: dispensasAutorizadas.length } });
 }
 
 async function listar(db, usuario, res, query = {}) {

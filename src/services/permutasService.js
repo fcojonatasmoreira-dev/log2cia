@@ -47,7 +47,7 @@ export async function listarCalendariosMini(policialIds, data_inicio, data_fim) 
 
 export function listarControleEscala(filtros = {}) {
   const query = new URLSearchParams({ controle_escala: "1" });
-  for (const campo of ["data", "data_inicio", "data_fim", "situacao", "policial_id", "tipo", "turno", "permuta_id"]) {
+  for (const campo of ["data", "data_inicio", "data_fim", "dispensas_data_inicio", "dispensas_data_fim", "situacao", "policial_id", "tipo", "turno", "permuta_id"]) {
     if (filtros[campo]) query.set(campo, filtros[campo]);
   }
   return request({}, `${API}?${query}`);

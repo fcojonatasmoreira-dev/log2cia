@@ -6,8 +6,10 @@ import { listarDispensasDeferidasCalendario } from "../services/bancoHorasServic
 import { getPoliciaisPermutas, getPoliciaisPermutasCalendario } from "../services/policiaisService";
 import { calcularIndicadoresCalendario, criarEventosCalendarioCompleto, dataLocalHoje, deslocarData, deslocarReferenciaCalendario, filtrarPermutasDeferidas, obterDiasCalendario } from "../utils/permutasCalendar";
 import { agruparServicosControleEscala, obterPeriodoControleEscala, separarServicosControleEscala } from "../utils/permutasEscala";
+import { dataHojeFortaleza, dispensaConflitaServico } from "../utils/bancoHorasDispensasEscala.js";
 import { filtrarPoliciaisPorBusca, filtrarPoliciaisSubstitutos, formatarIdentificacaoPolicial } from "../utils/hierarquiaPolicial";
 import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala as podeOperarControleEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../utils/permutasUi";
+import DispensasAutorizadasEscala from "../components/DispensasAutorizadasEscala";
 import FilterPanel from "../components/ui/FilterPanel";
 import { Skeleton, SkeletonCalendar, SkeletonCard } from "../components/ui/Skeleton";
 
@@ -354,9 +356,10 @@ export default function Permutas({ user }) {
   const [atualizacaoMiniCalendarios, setAtualizacaoMiniCalendarios] = useState(0);
   const [miniCalendariosAbertos, setMiniCalendariosAbertos] = useState({});
   const [servicosEscalaArmazenados, setServicosEscala] = useState([]);
+  const [dispensasEscalaArmazenadas, setDispensasEscala] = useState([]);
   const [indicadoresEscalaArmazenados, setIndicadoresEscala] = useState({ pendentes: 0, aplicados: 0, revisao: 0, total: 0 });
   const [contextoEscalaCarregado, setContextoEscalaCarregado] = useState("");
-  const [periodoEscala, setPeriodoEscala] = useState("amanha");
+  const [periodoEscala, setPeriodoEscala] = useState("7_dias");
   const [dataInicioEscala, setDataInicioEscala] = useState("");
   const [dataFimEscala, setDataFimEscala] = useState("");
   const [carregandoEscala, setCarregandoEscala] = useState(false);
@@ -372,7 +375,7 @@ export default function Permutas({ user }) {
 
   const [escalasExpandidas, setEscalasExpandidas] = useState({});
   const versaoControleEscala = useRef(0);
-  const intervaloEscala = useMemo(() => obterPeriodoControleEscala(periodoEscala, dataLocalHoje(), dataInicioEscala, dataFimEscala), [periodoEscala, dataInicioEscala, dataFimEscala]);
+  const intervaloEscala = useMemo(() => obterPeriodoControleEscala(periodoEscala, dataHojeFortaleza(), dataInicioEscala, dataFimEscala), [periodoEscala, dataInicioEscala, dataFimEscala]);
   const listasEscala = useMemo(() => separarServicosControleEscala(servicosEscala, intervaloEscala), [servicosEscala, intervaloEscala]);
 
   const versaoConsultaLista = useRef(0);
@@ -480,10 +483,19 @@ export default function Permutas({ user }) {
     const temporizador = window.setTimeout(() => {
       setCarregandoEscala(true);
       setErroEscala("");
-      listarControleEscala({ permuta_id: controleEscalaSolicitado ? permutaDestinoId : "" })
+      if (intervaloEscala.erro) {
+        setServicosEscala([]);
+        setDispensasEscala([]);
+        setIndicadoresEscala({ pendentes: 0, aplicados: 0, revisao: 0, total: 0, dispensas_autorizadas: 0 });
+        setContextoEscalaCarregado(contextoPermutas);
+        setCarregandoEscala(false);
+        return;
+      }
+      listarControleEscala({ permuta_id: controleEscalaSolicitado ? permutaDestinoId : "", dispensas_data_inicio: intervaloEscala.inicio, dispensas_data_fim: intervaloEscala.fim })
         .then((resultado) => {
           if (ativo && versao === versaoControleEscala.current) {
             setServicosEscala(resultado.servicos || []);
+            setDispensasEscala(resultado.dispensas_autorizadas || []);
             setIndicadoresEscala(resultado.indicadores || { pendentes: 0, aplicados: 0, revisao: 0, total: 0 });
             setContextoEscalaCarregado(contextoPermutas);
           }
@@ -492,7 +504,7 @@ export default function Permutas({ user }) {
         .finally(() => { if (ativo && versao === versaoControleEscala.current) setCarregandoEscala(false); });
     }, 250);
     return () => { ativo = false; window.clearTimeout(temporizador); };
-  }, [podeConsultarGeral, visaoGeral, atualizacaoEscala, controleEscalaSolicitado, permutaDestinoId, contextoPermutas]);
+  }, [podeConsultarGeral, visaoGeral, atualizacaoEscala, controleEscalaSolicitado, permutaDestinoId, contextoPermutas, intervaloEscala.inicio, intervaloEscala.fim, intervaloEscala.erro]);
 
   const enviadas = useMemo(() => permutas.filter((item) => item.solicitante_id === usuarioId), [permutas, usuarioId]);
   const recebidas = useMemo(() => permutas.filter((item) => item.destinatario_id === usuarioId), [permutas, usuarioId]);
@@ -1176,6 +1188,9 @@ export default function Permutas({ user }) {
         const mensagensEscalante = decisoes.filter((evento) => evento.mensagem_escalante);
         const confirmacoes = new Map((item.permuta.confirmacoes || []).map((confirmacao) => [confirmacao.policial_id, confirmacao]));
         const participantes = [item.permuta.solicitante, item.permuta.destinatario].filter(Boolean);
+        const alertasDispensa = dispensasEscalaArmazenadas.filter((dispensa) =>
+          [item.manifestacao.policial_id, item.manifestacao.substituto_id].includes(dispensa.policial?.id)
+          && dispensaConflitaServico(dispensa, item));
         const escalaExpandida = Boolean(escalasExpandidas[item.id]);
         return <article key={item.id} className={`rounded-xl border bg-white p-3 shadow-sm ${item.permuta_id === permutaDestinoId ? "ring-2 ring-blue-500" : ""} ${item.situacao === "REVISAO_NECESSARIA" ? "border-rose-200" : item.situacao === "PENDENTE_NA_ESCALA" ? "border-amber-300 bg-amber-50/40" : "border-slate-200"}`}>
           <button
@@ -1198,8 +1213,10 @@ export default function Permutas({ user }) {
               </span>
             </span>
             <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${item.situacao === "REVISAO_NECESSARIA" ? "bg-rose-100 text-rose-800" : item.situacao === "PENDENTE_NA_ESCALA" ? "bg-amber-100 text-amber-900" : "bg-blue-100 text-blue-800"}`}>{estadoEscala}</span>
+            {alertasDispensa.length > 0 && <span className="shrink-0 rounded-full border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-800">Dispensa autorizada</span>}
           </button>
           {escalaExpandida && <div id={`detalhes-controle-escala-${item.id}`} className="mt-4 space-y-4 border-t border-slate-100 pt-4">
+          {alertasDispensa.length > 0 && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900"><p className="font-bold">Indisponibilidade por dispensa autorizada</p><ul className="mt-1 list-inside list-disc">{alertasDispensa.map((dispensa) => <li key={dispensa.id}>{formatarIdentificacaoPolicial(dispensa.policial)} · {dataBrasileira(dispensa.data_servico)} · Turno {dispensa.turno === "OUTRO" ? dispensa.turno_descricao || "Outros" : dispensa.turno}</li>)}</ul><p className="mt-1 text-xs">A escala não foi alterada automaticamente.</p></div>}
           <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_auto]">
             <div className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1393,17 +1410,17 @@ export default function Permutas({ user }) {
 
       {visaoGeral === "controle_escala" ? (
         <section className="space-y-4">
-          {!escalaDoContexto && !erroEscala ? <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-busy="true" aria-label="Carregando indicadores do Controle de Escala">{Array.from({ length: 4 }, (_, index) => <SkeletonCard key={`escala-indicador-${index}`} lines={1} />)}</div> : escalaDoContexto && <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-            {[["Pendentes", indicadoresEscala.pendentes, "border-amber-200 bg-amber-50 text-amber-900"], ["Aplicados", indicadoresEscala.aplicados, "border-blue-200 bg-blue-50 text-blue-900"], ["Revisão necessária", indicadoresEscala.revisao, "border-rose-200 bg-rose-50 text-rose-900"], ["Serviços acompanhados", indicadoresEscala.total, "border-slate-200 bg-white text-slate-900"]].map(([label, valor, estilo]) => <div key={label} className={`rounded-xl border p-3 ${estilo}`}><p className="text-xl font-bold">{valor}</p><p className="text-xs font-semibold">{label}</p></div>)}
+          {!escalaDoContexto && !erroEscala ? <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-busy="true" aria-label="Carregando indicadores do Controle de Escala">{Array.from({ length: 4 }, (_, index) => <SkeletonCard key={`escala-indicador-${index}`} lines={1} />)}</div> : escalaDoContexto && <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
+            {[["Pendentes", indicadoresEscala.pendentes, "border-amber-200 bg-amber-50 text-amber-900"], ["Aplicados", indicadoresEscala.aplicados, "border-blue-200 bg-blue-50 text-blue-900"], ["Revisão necessária", indicadoresEscala.revisao, "border-rose-200 bg-rose-50 text-rose-900"], ["Dispensas autorizadas", dispensasEscalaArmazenadas.length, "border-rose-200 bg-rose-50 text-rose-900"], ["Serviços acompanhados", indicadoresEscala.total, "border-slate-200 bg-white text-slate-900"]].map(([label, valor, estilo]) => <div key={label} className={`rounded-xl border p-3 ${estilo}`}><p className="text-xl font-bold">{valor}</p><p className="text-xs font-semibold">{label}</p></div>)}
           </div>}
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div><h2 className="text-sm font-bold text-slate-800">Serviços {intervaloEscala.inicio === intervaloEscala.fim ? `de ${dataBrasileira(intervaloEscala.inicio)}` : intervaloEscala.inicio ? `${dataBrasileira(intervaloEscala.inicio)} a ${dataBrasileira(intervaloEscala.fim)}` : "do período"}</h2><p className="mt-1 text-xs text-slate-500">O período rápido começa amanhã, conforme a data local. Pendências fora dele continuam disponíveis abaixo.</p></div>
+              <div><h2 className="text-sm font-bold text-slate-800">Serviços {intervaloEscala.inicio === intervaloEscala.fim ? `de ${dataBrasileira(intervaloEscala.inicio)}` : intervaloEscala.inicio ? `${dataBrasileira(intervaloEscala.inicio)} a ${dataBrasileira(intervaloEscala.fim)}` : "do período"}</h2><p className="mt-1 text-xs text-slate-500">O período rápido considera os próximos dias pelo fuso de Fortaleza. Pendências fora dele continuam disponíveis abaixo.</p></div>
               <button type="button" onClick={() => setAtualizacaoEscala((atual) => atual + 1)} disabled={carregandoEscala} className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${carregandoEscala ? "animate-spin" : ""}`} />Atualizar</button>
             </div>
-            <FilterPanel className="mt-3" activeCount={Number(periodoEscala !== "amanha") + Number(periodoEscala === "personalizado" && Boolean(dataInicioEscala || dataFimEscala))}>
+            <FilterPanel className="mt-3" activeCount={Number(periodoEscala !== "7_dias") + Number(periodoEscala === "personalizado" && Boolean(dataInicioEscala || dataFimEscala))}>
             <div className="flex flex-wrap gap-2" role="group" aria-label="Período do Controle de Escala">
-              {[["amanha", "Amanhã"], ["3_dias", "Próximos 3 dias"], ["7_dias", "Próximos 7 dias"], ["personalizado", "Período personalizado"]].map(([valor, label]) => <button key={valor} type="button" onClick={() => setPeriodoEscala(valor)} aria-pressed={periodoEscala === valor} className={`rounded-lg border px-3 py-2 text-xs font-semibold ${periodoEscala === valor ? "border-slate-800 bg-slate-800 text-white" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`}>{label}</button>)}
+              {[["7_dias", "Próximos 7 dias"], ["15_dias", "Próximos 15 dias"], ["30_dias", "Próximos 30 dias"], ["personalizado", "Período personalizado"]].map(([valor, label]) => <button key={valor} type="button" onClick={() => setPeriodoEscala(valor)} aria-pressed={periodoEscala === valor} className={`rounded-lg border px-3 py-2 text-xs font-semibold ${periodoEscala === valor ? "border-slate-800 bg-slate-800 text-white" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`}>{label}</button>)}
             </div>
             {periodoEscala === "personalizado" && <div className="mt-3 grid gap-2 sm:max-w-xl sm:grid-cols-2">
               <label className="grid gap-1 text-xs font-semibold text-slate-600">De<input type="date" value={dataInicioEscala} onChange={(evento) => setDataInicioEscala(evento.target.value)} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" /></label>
@@ -1411,6 +1428,7 @@ export default function Permutas({ user }) {
             </div>}
             </FilterPanel>
           </div>
+          <DispensasAutorizadasEscala dispensas={dispensasEscalaArmazenadas} carregando={!escalaDoContexto && !erroEscala} />
           {intervaloEscala.erro && periodoEscala === "personalizado" && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{intervaloEscala.erro}</div>}
           {erroEscala && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{erroEscala}</div>}
           {!escalaDoContexto && !erroEscala ? <div className="space-y-3" aria-busy="true" aria-label="Carregando serviços do Controle de Escala"><SkeletonCard lines={4} /><SkeletonCard lines={4} /><SkeletonCard lines={4} /></div> : erroEscala && !escalaDoContexto ? null : <div className="space-y-6">

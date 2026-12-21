@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import handler, { classificarErroConfirmacao } from "../server/api/permutas/index.js";
 import { criarSessao, lerSessao, trocarModoSessao } from "../server/api/auth/_session.js";
+import { dataHojeFortaleza, dispensaConflitaServico, dispensaSobrepoePeriodo, filtrarDispensasEscala, periodoDispensasEscala } from "../src/utils/bancoHorasDispensasEscala.js";
 
 const ATOR_ID = "11111111-1111-4111-8111-111111111111";
 const OUTRO_ID = "22222222-2222-4222-8222-222222222222";
@@ -141,7 +142,7 @@ test("ações pessoais e administrativas de Permutas obedecem ao modo assinado",
   assert.equal(policialDecidir.chamadas.some((item) => item.path.endsWith("permutas_servico_decidir_v2")), false);
 });
 
-async function executarListagem({ role = "oficial", query = {}, calendarioGrande = false, actorId = ATOR_ID, controleEscalaFixture = false } = {}) {
+async function executarListagem({ role = "oficial", query = {}, calendarioGrande = false, actorId = ATOR_ID, controleEscalaFixture = false, unidadePerfil = "15ª CIPM" } = {}) {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -174,7 +175,7 @@ async function executarListagem({ role = "oficial", query = {}, calendarioGrande
     if (range) faixas.push({ path: url.pathname, range });
     if (calendarioGrande) {
       if (url.pathname === "/rest/v1/policiais" && url.searchParams.get("select") === "*") {
-        return Response.json({ id: actorId, auth_version: 0, role, credencial_provisionada: true, primeiro_acesso: false });
+        return Response.json({ id: actorId, auth_version: 0, role, unidade: unidadePerfil, credencial_provisionada: true, primeiro_acesso: false });
       }
       if (url.pathname === "/rest/v1/permutas_servico_manifestacoes" && url.searchParams.get("select") === "permuta_id") {
         const inicio = paginasManifestacoesPeriodo++ * 1000;
@@ -194,7 +195,7 @@ async function executarListagem({ role = "oficial", query = {}, calendarioGrande
       return Response.json({ message: `Requisição inesperada: ${url.pathname}` }, { status: 404 });
     }
     if (url.pathname === "/rest/v1/policiais" && url.searchParams.get("select") === "*") {
-      return Response.json({ id: actorId, auth_version: 0, role, credencial_provisionada: true, primeiro_acesso: false });
+      return Response.json({ id: actorId, auth_version: 0, role, unidade: unidadePerfil, credencial_provisionada: true, primeiro_acesso: false });
     }
     if (controleEscalaFixture) {
       const permutaSimplesId = "55555555-5555-4555-8555-555555555555";
@@ -204,6 +205,12 @@ async function executarListagem({ role = "oficial", query = {}, calendarioGrande
         { id: "70000000-0000-4000-8000-000000000003", permuta_id: permutaSimplesId, manifestacao_id: "manifestacao-3", situacao: "PENDENTE_NA_ESCALA", atualizada_em: "2026-11-23T13:00:00Z", responsavel_id: null },
       ];
       if (url.pathname === "/rest/v1/permutas_servico_escala") return Response.json(escalas);
+      if (url.pathname === "/rest/v1/banco_horas_solicitacoes") return Response.json([
+        { id: "80000000-0000-4000-8000-000000000001", policial_id: ATOR_ID, tipo: "dispensa", status: "deferida", data_servico: "2026-11-25", turno: "A", turno_descricao: null, horas_solicitadas: 8, origem_dispensa: "banco_horas", analisada_por: QUARTO_ID, analisada_em: "2026-11-20T12:00:00Z", parecer: "Dispensa autorizada após análise." },
+        { id: "80000000-0000-4000-8000-000000000002", policial_id: OUTRO_ID, tipo: "dispensa", status: "deferida", data_servico: "2026-11-24", turno: "B", turno_descricao: null, horas_solicitadas: 12, origem_dispensa: "folga", analisada_por: null, analisada_em: null, parecer: "Parecer não deve ser divulgado ao P1." },
+        { id: "80000000-0000-4000-8000-000000000003", policial_id: TERCEIRO_ID, tipo: "dispensa", status: "pendente", data_servico: "2026-11-26", turno: "A", horas_solicitadas: 8, analisada_por: null, analisada_em: null, parecer: null },
+        { id: "80000000-0000-4000-8000-000000000004", policial_id: TERCEIRO_ID, tipo: "dispensa", status: "deferida", data_servico: "2026-12-01", turno: "C", horas_solicitadas: 8, analisada_por: null, analisada_em: "2026-11-20T12:00:00Z", parecer: null },
+      ]);
       if (url.pathname === "/rest/v1/permutas_servico_manifestacoes") return Response.json([
         { id: "manifestacao-1", permuta_id: PERMUTA_ID, policial_id: ATOR_ID, substituto_id: OUTRO_ID, data_servico: "2026-11-25", turno: "A", horario_inicio: "08:00", horario_fim: "16:00", descricao: "Serviço original do solicitante" },
         { id: "manifestacao-2", permuta_id: PERMUTA_ID, policial_id: OUTRO_ID, substituto_id: ATOR_ID, data_servico: "2026-11-28", turno: "B", horario_inicio: "18:00", horario_fim: "06:00", descricao: "Serviço original do destinatário" },
@@ -227,10 +234,10 @@ async function executarListagem({ role = "oficial", query = {}, calendarioGrande
         { id: 12, permuta_id: permutaSimplesId, ator_id: TERCEIRO_ID, tipo_evento: "DEFERIDA", estado_novo: "DEFERIDA", ocorrido_em: "2026-11-21T12:00:00Z", mensagem_escalante: null, mensagem_policial_1: "Mensagem simples privada", mensagem_policial_2: null },
       ]);
       if (url.pathname === "/rest/v1/policiais") return Response.json([
-        { id: ATOR_ID, nome_completo: "Nome A", nome_guerra: "ALFA", posto_graduacao: "Soldado", numeral: "11" },
-        { id: OUTRO_ID, nome_completo: "Nome B", nome_guerra: "BRAVO", posto_graduacao: "Cabo", numeral: "22" },
-        { id: TERCEIRO_ID, nome_completo: "Nome C", nome_guerra: "CHARLIE", posto_graduacao: "Tenente", numeral: "33" },
-        { id: QUARTO_ID, nome_completo: "Nome D", nome_guerra: "DELTA", posto_graduacao: "Sargento", numeral: "44" },
+        { id: ATOR_ID, nome_completo: "Nome A", nome_guerra: "ALFA", posto_graduacao: "Soldado", numeral: "11", matricula: "1111", unidade: "15ª CIPM" },
+        { id: OUTRO_ID, nome_completo: "Nome B", nome_guerra: "BRAVO", posto_graduacao: "Cabo", numeral: "22", matricula: "2222", unidade: "15ª CIPM" },
+        { id: TERCEIRO_ID, nome_completo: "Nome C", nome_guerra: "CHARLIE", posto_graduacao: "Tenente", numeral: "33", matricula: "4444", unidade: "15ª CIPM" },
+        { id: QUARTO_ID, nome_completo: "Nome D", nome_guerra: "DELTA", posto_graduacao: "Sargento", numeral: "44", matricula: "6666", unidade: "15ª CIPM" },
       ]);
     }
     if (url.pathname === "/rest/v1/permutas_servico") {
@@ -258,7 +265,7 @@ async function executarListagem({ role = "oficial", query = {}, calendarioGrande
       }]);
     }
     if (["/rest/v1/permutas_servico_escala", "/rest/v1/permutas_servico_escala_historico"].includes(url.pathname)) return Response.json([]);
-    if (["/rest/v1/permutas_servico_escala", "/rest/v1/permutas_servico_escala_historico"].includes(url.pathname)) return Response.json([]);
+    if (url.pathname === "/rest/v1/banco_horas_solicitacoes") return Response.json([]);
     if (url.pathname === "/rest/v1/policiais") {
       return Response.json([
         { id: ATOR_ID, nome_completo: "Nome A", nome_guerra: "ALFA", posto_graduacao: "Soldado", numeral: "11" },
@@ -796,6 +803,61 @@ test("P1, Oficial e Master consultam o Controle; policial comum recebe 403", asy
   const comum = await executarListagem({ role: "policial", query: { controle_escala: "1" } });
   assert.equal(comum.status, 403);
   assert.equal(comum.chamadas.some((url) => !url.pathname.endsWith("/policiais")), false);
+});
+
+test("Controle de Escala falha fechado se a unidade da sessão não estiver disponível", async () => {
+  const resultado = await executarListagem({ role: "p1", unidadePerfil: null, query: { controle_escala: "1" } });
+  assert.equal(resultado.status, 403);
+  assert.equal(resultado.chamadas.some((url) => url.pathname === "/rest/v1/banco_horas_solicitacoes"), false);
+});
+
+test("dispensas deferidas são consultadas na unidade, incluem a sobreposição do turno B e não expõem sigilo ao P1", async () => {
+  const query = { controle_escala: "1", dispensas_data_inicio: "2026-11-25", dispensas_data_fim: "2026-11-30" };
+  const p1 = await executarListagem({ role: "p1", query, controleEscalaFixture: true });
+  assert.equal(p1.status, 200);
+  assert.equal(p1.body.dispensas_autorizadas.length, 2);
+  assert.deepEqual(p1.body.dispensas_autorizadas.map((item) => [item.data_servico, item.turno]), [["2026-11-24", "B"], ["2026-11-25", "A"]]);
+  const primeira = p1.body.dispensas_autorizadas.find((item) => item.data_servico === "2026-11-25");
+  assert.equal(primeira.responsavel.nome_guerra, "DELTA");
+  assert.equal(Object.hasOwn(primeira, "parecer"), false);
+  assert.equal(JSON.stringify(p1.body).includes("Dispensa autorizada após análise"), false);
+  for (const campo of ["saldo_horas", "saldo_folgas", "movimentacoes", "anexos", "url_documento"]) {
+    assert.equal(Object.hasOwn(primeira, campo), false, `não expõe ${campo}`);
+  }
+  const consultaEfetivo = p1.chamadas.find((url) => url.pathname === "/rest/v1/policiais" && url.searchParams.get("select")?.includes("unidade") === false && url.searchParams.has("unidade"));
+  assert.equal(consultaEfetivo?.searchParams.get("unidade"), "eq.15ª CIPM");
+  const consultaDispensas = p1.chamadas.find((url) => url.pathname === "/rest/v1/banco_horas_solicitacoes");
+  assert.equal(consultaDispensas.searchParams.get("tipo"), "eq.dispensa");
+  assert.equal(consultaDispensas.searchParams.get("status"), "eq.deferida");
+  assert.equal(consultaDispensas.searchParams.get("select")?.includes("parecer"), false);
+  assert.deepEqual(consultaDispensas.searchParams.getAll("data_servico"), ["gte.2026-11-24", "lte.2026-11-30"]);
+});
+
+test("Oficial e Master podem ver parecer da decisão existente, sem inventar responsável ausente", async () => {
+  const query = { controle_escala: "1", dispensas_data_inicio: "2026-11-25", dispensas_data_fim: "2026-11-30" };
+  for (const role of ["oficial", "master"]) {
+    const resultado = await executarListagem({ role, query, controleEscalaFixture: true });
+    const consultaDispensas = resultado.chamadas.find((url) => url.pathname === "/rest/v1/banco_horas_solicitacoes");
+    assert.equal(consultaDispensas.searchParams.get("select")?.includes("parecer"), true);
+    const dispensa = resultado.body.dispensas_autorizadas.find((item) => item.data_servico === "2026-11-24");
+    assert.equal(Object.hasOwn(dispensa, "parecer"), true);
+    assert.equal(dispensa.responsavel, null);
+  }
+});
+
+test("períodos, busca sem acentos e indisponibilidade respeitam datas efetivas e turno", () => {
+  assert.deepEqual(periodoDispensasEscala("7", "2026-12-21"), { inicio: "2026-12-22", fim: "2026-12-28", erro: "" });
+  assert.deepEqual(periodoDispensasEscala("15", "2026-12-21"), { inicio: "2026-12-22", fim: "2027-01-05", erro: "" });
+  assert.deepEqual(periodoDispensasEscala("30", "2026-12-21"), { inicio: "2026-12-22", fim: "2027-01-20", erro: "" });
+  assert.deepEqual(periodoDispensasEscala("personalizado", "2026-12-21", "2026-12-24", "2026-12-26"), { inicio: "2026-12-24", fim: "2026-12-26", erro: "" });
+  assert.equal(dataHojeFortaleza(new Date("2026-12-21T02:00:00Z")), "2026-12-20");
+  assert.equal(dispensaSobrepoePeriodo({ data_servico: "2026-12-21", turno: "A" }, "2026-12-22", "2026-12-28"), false);
+  assert.equal(dispensaSobrepoePeriodo({ data_servico: "2026-12-21", turno: "B" }, "2026-12-22", "2026-12-28"), true);
+  assert.equal(filtrarDispensasEscala([{ policial: { nome_guerra: "Ávila", matricula: "1234", numeral: "09" } }], "avila").length, 1);
+  const servico = { manifestacao: { data_servico: "2026-12-22", turno: "A", horario_inicio: "08:00" } };
+  assert.equal(dispensaConflitaServico({ data_servico: "2026-12-22", turno: "A" }, servico), true);
+  assert.equal(dispensaConflitaServico({ data_servico: "2026-12-21", turno: "B" }, servico), false);
+  assert.equal(dispensaConflitaServico({ data_servico: "2026-12-21", turno: "B" }, { manifestacao: { ...servico.manifestacao, horario_inicio: "05:00" } }), true);
 });
 
 test("Controle de Escala associa corretamente os serviços e protege mensagens por perfil", async () => {
