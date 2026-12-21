@@ -21,7 +21,7 @@ function resposta() {
   };
 }
 
-async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInfo = {}, destinatarioInfo, sessaoValida = true, contaSuspensa = false, erroRpc, capturarLogs = false }) {
+async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInfo = {}, destinatarioInfo, sessaoValida = true, contaSuspensa = false, erroRpc, capturarLogs = false, dispensaAplicacao, aplicacaoJaConfirmada = false, policialSolicitacaoNaUnidade = true }) {
   const anterior = {
     fetch: globalThis.fetch,
     consoleWarn: console.warn,
@@ -38,12 +38,31 @@ async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInf
   globalThis.fetch = async (input, init = {}) => {
     const url = new URL(typeof input === "string" ? input : input.url);
     const metodo = (init.method || "GET").toUpperCase();
-    chamadas.push({ path: url.pathname, metodo, body: init.body ? JSON.parse(init.body) : null });
+    chamadas.push({ path: url.pathname, metodo, body: init.body ? JSON.parse(init.body) : null, query: Object.fromEntries(url.searchParams) });
     if (url.pathname === "/rest/v1/policiais") {
       if (url.searchParams.get("select") === "id,status,posto_graduacao") {
         return Response.json(destinatarioInfo || { id: OUTRO_ID, status: "EM ATIVIDADE", posto_graduacao: "Soldado" });
       }
-      return Response.json({ id: actorId, auth_version: 0, role, conta_suspensa: contaSuspensa, credencial_provisionada: true, primeiro_acesso: false });
+      if (url.searchParams.get("select") === "id" && url.searchParams.has("unidade")) {
+        return Response.json(policialSolicitacaoNaUnidade ? { id: dispensaAplicacao?.policial_id || ATOR_ID } : null);
+      }
+      return Response.json({ id: actorId, auth_version: 0, role, unidade: "15ª CIPM", conta_suspensa: contaSuspensa, credencial_provisionada: true, primeiro_acesso: false });
+    }
+    if (url.pathname === "/rest/v1/banco_horas_solicitacoes") {
+      if (metodo === "PATCH") return aplicacaoJaConfirmada ? Response.json(null) : Response.json({
+        id: dispensaAplicacao?.id || "80000000-0000-4000-8000-000000000001",
+        status: dispensaAplicacao?.status || "deferida",
+        analisada_por: dispensaAplicacao?.analisada_por || QUARTO_ID,
+        analisada_em: dispensaAplicacao?.analisada_em || "2026-11-20T12:00:00Z",
+        aplicacao_escala_status: "APLICADA_NA_ESCALA",
+        aplicacao_escala_por: actorId,
+        aplicacao_escala_em: JSON.parse(init.body).aplicacao_escala_em,
+      });
+      return Response.json(dispensaAplicacao || {
+        id: "80000000-0000-4000-8000-000000000001", policial_id: ATOR_ID,
+        tipo: "dispensa", status: "deferida", analisada_por: QUARTO_ID,
+        analisada_em: "2026-11-20T12:00:00Z", aplicacao_escala_status: "PENDENTE_NA_ESCALA",
+      });
     }
     if (url.pathname === "/rest/v1/permutas_servico") {
       return Response.json({ id: PERMUTA_ID, tipo: "SUBSTITUICAO_SIMPLES", solicitante_id: OUTRO_ID, destinatario_id: ATOR_ID, status: "AGUARDANDO_CONFIRMACAO", ...permutaInfo });
@@ -206,7 +225,7 @@ async function executarListagem({ role = "oficial", query = {}, calendarioGrande
       ];
       if (url.pathname === "/rest/v1/permutas_servico_escala") return Response.json(escalas);
       if (url.pathname === "/rest/v1/banco_horas_solicitacoes") return Response.json([
-        { id: "80000000-0000-4000-8000-000000000001", policial_id: ATOR_ID, tipo: "dispensa", status: "deferida", data_servico: "2026-11-25", turno: "A", turno_descricao: null, horas_solicitadas: 8, origem_dispensa: "banco_horas", analisada_por: QUARTO_ID, analisada_em: "2026-11-20T12:00:00Z", parecer: "Dispensa autorizada após análise." },
+        { id: "80000000-0000-4000-8000-000000000001", policial_id: ATOR_ID, tipo: "dispensa", status: "deferida", data_servico: "2026-11-25", turno: "A", turno_descricao: null, horas_solicitadas: 8, origem_dispensa: "banco_horas", analisada_por: QUARTO_ID, analisada_em: "2026-11-20T12:00:00Z", aplicacao_escala_status: "APLICADA_NA_ESCALA", aplicacao_escala_por: TERCEIRO_ID, aplicacao_escala_em: "2026-11-22T10:00:00Z", parecer: "Dispensa autorizada após análise." },
         { id: "80000000-0000-4000-8000-000000000002", policial_id: OUTRO_ID, tipo: "dispensa", status: "deferida", data_servico: "2026-11-24", turno: "B", turno_descricao: null, horas_solicitadas: 12, origem_dispensa: "folga", analisada_por: null, analisada_em: null, parecer: "Parecer não deve ser divulgado ao P1." },
         { id: "80000000-0000-4000-8000-000000000003", policial_id: TERCEIRO_ID, tipo: "dispensa", status: "pendente", data_servico: "2026-11-26", turno: "A", horas_solicitadas: 8, analisada_por: null, analisada_em: null, parecer: null },
         { id: "80000000-0000-4000-8000-000000000004", policial_id: TERCEIRO_ID, tipo: "dispensa", status: "deferida", data_servico: "2026-12-01", turno: "C", horas_solicitadas: 8, analisada_por: null, analisada_em: "2026-11-20T12:00:00Z", parecer: null },
@@ -794,6 +813,51 @@ test("Controle de Escala deriva o responsável da sessão e encaminha a operaç�
   assert.deepEqual(chamada.body, { p_escala_id: PERMUTA_ID, p_ator_id: ATOR_ID, p_acao: "APLICAR" });
 });
 
+test("P1 confirma uma dispensa da própria unidade sem substituir o Oficial que autorizou", async () => {
+  const solicitacaoId = "80000000-0000-4000-8000-000000000001";
+  const resultado = await executar({ role: "p1", body: { acao: "controle_escala", operacao: "APLICAR_DISPENSA", solicitacao_id: solicitacaoId, ator_id: OUTRO_ID } });
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.solicitacao_id, solicitacaoId);
+  assert.equal(resultado.body.autorizada_por, QUARTO_ID);
+  assert.equal(resultado.body.aplicacao_escala_por, ATOR_ID);
+  assert.equal(resultado.body.aplicacao_escala_status, "APLICADA_NA_ESCALA");
+  const patch = resultado.chamadas.find((item) => item.path === "/rest/v1/banco_horas_solicitacoes" && item.metodo === "PATCH");
+  assert.deepEqual(patch.body, {
+    aplicacao_escala_status: "APLICADA_NA_ESCALA",
+    aplicacao_escala_por: ATOR_ID,
+    aplicacao_escala_em: resultado.body.aplicacao_escala_em,
+  });
+  assert.equal(patch.query.aplicacao_escala_status, "eq.PENDENTE_NA_ESCALA");
+  assert.equal(patch.query.status, "eq.deferida");
+  assert.equal(patch.query.tipo, "eq.dispensa");
+});
+
+test("confirmação de dispensa nega Oficial, policial comum e modo policial", async () => {
+  for (const [role, modo] of [["oficial", null], ["policial", null], ["p1", "policial"]]) {
+    const resultado = await executar({ role, modo, body: { acao: "controle_escala", operacao: "APLICAR_DISPENSA", solicitacao_id: "80000000-0000-4000-8000-000000000001" } });
+    assert.equal(resultado.status, 403, `${role}/${modo || "administrativo"}`);
+    assert.equal(resultado.chamadas.some((item) => item.path === "/rest/v1/banco_horas_solicitacoes"), false);
+  }
+});
+
+test("repetição de aplicação falha com conflito e não gera uma segunda atualização", async () => {
+  const resultado = await executar({ role: "master", body: { acao: "controle_escala", operacao: "APLICAR_DISPENSA", solicitacao_id: "80000000-0000-4000-8000-000000000001" }, aplicacaoJaConfirmada: true });
+  assert.equal(resultado.status, 409);
+  assert.equal(resultado.body.error, "A dispensa já foi aplicada ou não está mais pendente.");
+});
+
+test("solicitação de outra unidade retorna 404 uniforme antes de revelar tipo ou situação", async () => {
+  const resultado = await executar({
+    role: "p1",
+    policialSolicitacaoNaUnidade: false,
+    dispensaAplicacao: { id: "80000000-0000-4000-8000-000000000009", policial_id: OUTRO_ID, tipo: "inclusao_horas", status: "pendente" },
+    body: { acao: "controle_escala", operacao: "APLICAR_DISPENSA", solicitacao_id: "80000000-0000-4000-8000-000000000009" },
+  });
+  assert.equal(resultado.status, 404);
+  assert.equal(resultado.body.error, "Solicitação não encontrada.");
+  assert.equal(resultado.chamadas.some((item) => item.metodo === "PATCH"), false);
+});
+
 test("P1, Oficial e Master consultam o Controle; policial comum recebe 403", async () => {
   for (const role of ["p1", "oficial", "master"]) {
     const resultado = await executarListagem({ role, query: { controle_escala: "1" } });
@@ -819,6 +883,10 @@ test("dispensas deferidas são consultadas na unidade, incluem a sobreposição 
   assert.deepEqual(p1.body.dispensas_autorizadas.map((item) => [item.data_servico, item.turno]), [["2026-11-24", "B"], ["2026-11-25", "A"]]);
   const primeira = p1.body.dispensas_autorizadas.find((item) => item.data_servico === "2026-11-25");
   assert.equal(primeira.responsavel.nome_guerra, "DELTA");
+  assert.equal(primeira.aplicacao_escala_status, "APLICADA_NA_ESCALA");
+  assert.equal(primeira.aplicacao_escala_em, "2026-11-22T10:00:00Z");
+  assert.equal(primeira.aplicador.nome_guerra, "CHARLIE");
+  assert.notEqual(primeira.responsavel.id, primeira.aplicador.id);
   assert.equal(Object.hasOwn(primeira, "parecer"), false);
   assert.equal(JSON.stringify(p1.body).includes("Dispensa autorizada após análise"), false);
   for (const campo of ["saldo_horas", "saldo_folgas", "movimentacoes", "anexos", "url_documento"]) {

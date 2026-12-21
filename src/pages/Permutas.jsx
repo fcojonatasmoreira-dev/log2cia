@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AlertCircle, ArrowRightLeft, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, History, MessageSquareText, Plus, RefreshCw, Search, Send, UserRound, X, XCircle } from "lucide-react";
-import { atualizarServicoEscala, cancelarPermuta, confirmarPermuta, criarPermuta, decidirPermuta, editarPermuta, listarCalendariosMini, listarControleEscala, listarPermutas } from "../services/permutasService";
+import { atualizarServicoEscala, cancelarPermuta, confirmarPermuta, criarPermuta, decidirPermuta, editarPermuta, listarCalendariosMini, listarControleEscala, listarPermutas, marcarDispensaAplicadaNaEscala } from "../services/permutasService";
 import { listarDispensasDeferidasCalendario } from "../services/bancoHorasService";
 import { getPoliciaisPermutas, getPoliciaisPermutasCalendario } from "../services/policiaisService";
 import { calcularIndicadoresCalendario, criarEventosCalendarioCompleto, dataLocalHoje, deslocarData, deslocarReferenciaCalendario, filtrarPermutasDeferidas, obterDiasCalendario } from "../utils/permutasCalendar";
@@ -368,6 +368,7 @@ export default function Permutas({ user }) {
   const [carregandoEscala, setCarregandoEscala] = useState(false);
   const [erroEscala, setErroEscala] = useState("");
   const [atualizacaoEscala, setAtualizacaoEscala] = useState(0);
+  const [aplicandoDispensaId, setAplicandoDispensaId] = useState("");
 
   const permutas = contextoPermutasCarregadas === contextoPermutas ? permutasArmazenadas : LISTA_VAZIA;
   const servicosEscala = contextoEscalaCarregado === contextoPermutas ? servicosEscalaArmazenados : LISTA_VAZIA;
@@ -390,6 +391,8 @@ export default function Permutas({ user }) {
       || contemTermo(item.permuta?.solicitante) || contemTermo(item.permuta?.destinatario))]));
   }, [buscaEscala, listasEscala]);
   const dispensasEscalaVisiveis = useMemo(() => filtrarDispensasEscala(dispensasEscalaArmazenadas, buscaEscala), [dispensasEscalaArmazenadas, buscaEscala]);
+  const dispensasPendentesVisiveis = useMemo(() => dispensasEscalaVisiveis.filter((item) => item.aplicacao_escala_status !== "APLICADA_NA_ESCALA"), [dispensasEscalaVisiveis]);
+  const dispensasAplicadasVisiveis = useMemo(() => dispensasEscalaVisiveis.filter((item) => item.aplicacao_escala_status === "APLICADA_NA_ESCALA"), [dispensasEscalaVisiveis]);
 
   const versaoConsultaLista = useRef(0);
 
@@ -1189,6 +1192,35 @@ export default function Permutas({ user }) {
     }
   }
 
+  async function executarAplicacaoDispensa(dispensa) {
+    if (!window.confirm("Confirma que esta dispensa autorizada foi aplicada na escala?")) return;
+    setErroEscala("");
+    setSucesso("");
+    setAplicandoDispensaId(dispensa.id);
+    try {
+      const resultado = await marcarDispensaAplicadaNaEscala(dispensa.id);
+      setDispensasEscala((atuais) => atuais.map((item) => item.id === dispensa.id ? {
+        ...item,
+        aplicacao_escala_status: resultado.aplicacao_escala_status,
+        aplicacao_escala_por: resultado.aplicacao_escala_por,
+        aplicacao_escala_em: resultado.aplicacao_escala_em,
+        aplicador: usuarioId ? {
+          id: usuarioId,
+          nome_guerra: user?.nome_guerra,
+          posto_graduacao: user?.posto_graduacao,
+          matricula: user?.matricula,
+          numeral: user?.numeral,
+        } : null,
+      } : item));
+      setSucesso("Dispensa marcada como aplicada na escala.");
+      setAtualizacaoEscala((atual) => atual + 1);
+    } catch (error) {
+      setErroEscala(error.message || "Não foi possível registrar a aplicação da dispensa.");
+    } finally {
+      setAplicandoDispensaId("");
+    }
+  }
+
   function renderListaEscala(itens, textoVazio) {
     const grupos = agruparServicosControleEscala(itens);
     if (!grupos.length) return <div className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-sm text-slate-500">{textoVazio}</div>;
@@ -1463,11 +1495,11 @@ export default function Permutas({ user }) {
           {intervaloEscala.erro && periodoEscala === "personalizado" && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{intervaloEscala.erro}</div>}
           {erroEscala && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{erroEscala}</div>}
           {!escalaDoContexto && !erroEscala ? <div className="space-y-3" aria-busy="true" aria-label="Carregando serviços do Controle de Escala"><SkeletonCard lines={4} /><SkeletonCard lines={4} /><SkeletonCard lines={4} /></div> : erroEscala && !escalaDoContexto ? null : <div className="space-y-3">
-            {renderSecaoControleEscala({ id: "dispensas", titulo: "Dispensas de serviço autorizadas", itens: dispensasEscalaVisiveis, Icone: CalendarDays, estilo: { borda: "border-emerald-200", cabecalho: "bg-[#DCFCE7] text-[#166534]" }, children: <DispensasAutorizadasEscala dispensas={dispensasEscalaArmazenadas} busca={buscaEscala} carregando={!escalaDoContexto && !erroEscala} /> })}
-            {renderSecaoControleEscala({ id: "pendentes", titulo: "Pendentes de aplicar na escala", itens: listasEscalaVisiveis.pendentesPeriodo, Icone: Clock3, estilo: { borda: "border-blue-200", cabecalho: "bg-[#DBEAFE] text-[#1E40AF]" }, children: renderListaEscala(listasEscalaVisiveis.pendentesPeriodo, periodoEscala === "personalizado" && intervaloEscala.erro ? "Informe um período válido para listar os serviços pendentes." : "Nenhum serviço pendente de aplicação neste período.") })}
-            {renderSecaoControleEscala({ id: "foraPeriodo", titulo: "Pendências fora do período", itens: listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao !== "REVISAO_NECESSARIA"), Icone: AlertCircle, estilo: { borda: "border-amber-200", cabecalho: "bg-[#FEF3C7] text-[#92400E]" }, children: renderListaEscala(listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao !== "REVISAO_NECESSARIA"), "Nenhuma pendência fora do período selecionado.") })}
+            {renderSecaoControleEscala({ id: "dispensas", titulo: "Dispensas de serviço autorizadas", itens: dispensasPendentesVisiveis, Icone: CalendarDays, estilo: { borda: "border-emerald-200", cabecalho: "bg-[#DCFCE7] text-[#166534]" }, children: <DispensasAutorizadasEscala dispensas={dispensasEscalaArmazenadas} busca={buscaEscala} carregando={!escalaDoContexto && !erroEscala} podeAplicar={podeAtualizarControleEscala} aplicandoId={aplicandoDispensaId} onAplicar={executarAplicacaoDispensa} /> })}
+            {renderSecaoControleEscala({ id: "pendentes", titulo: "Escalas pendentes", itens: listasEscalaVisiveis.pendentesPeriodo, Icone: Clock3, estilo: { borda: "border-blue-200", cabecalho: "bg-[#DBEAFE] text-[#1E40AF]" }, children: renderListaEscala(listasEscalaVisiveis.pendentesPeriodo, periodoEscala === "personalizado" && intervaloEscala.erro ? "Informe um período válido para listar os serviços pendentes." : "Nenhum serviço pendente de aplicação neste período.") })}
+            {renderSecaoControleEscala({ id: "foraPeriodo", titulo: "Escalas pendentes fora do período", itens: listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao !== "REVISAO_NECESSARIA"), Icone: AlertCircle, estilo: { borda: "border-amber-200", cabecalho: "bg-[#FEF3C7] text-[#92400E]" }, children: renderListaEscala(listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao !== "REVISAO_NECESSARIA"), "Nenhuma pendência fora do período selecionado.") })}
             {renderSecaoControleEscala({ id: "revisoes", titulo: "Revisão necessária", itens: listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao === "REVISAO_NECESSARIA"), Icone: AlertCircle, estilo: listasEscalaVisiveis.anterioresERevisoes.some((item) => item.situacao === "REVISAO_NECESSARIA") ? { borda: "border-rose-200", cabecalho: "bg-rose-50 text-rose-900" } : { borda: "border-slate-200", cabecalho: "bg-slate-100 text-slate-700" }, children: renderListaEscala(listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao === "REVISAO_NECESSARIA"), "Nenhuma revisão necessária.") })}
-            {renderSecaoControleEscala({ id: "aplicados", titulo: "Serviços já aplicados", itens: listasEscalaVisiveis.aplicados, Icone: Check, estilo: { borda: "border-slate-300", cabecalho: "bg-slate-100 text-slate-800" }, children: renderListaEscala(listasEscalaVisiveis.aplicados, "Nenhum serviço aplicado registrado.") })}
+            {renderSecaoControleEscala({ id: "aplicados", titulo: "Escalas aplicadas", itens: [...listasEscalaVisiveis.aplicados, ...dispensasAplicadasVisiveis], Icone: Check, estilo: { borda: "border-slate-300", cabecalho: "bg-slate-100 text-slate-800" }, children: <div className="space-y-3">{listasEscalaVisiveis.aplicados.length > 0 && renderListaEscala(listasEscalaVisiveis.aplicados, "")}{dispensasAplicadasVisiveis.length > 0 && <DispensasAutorizadasEscala dispensas={dispensasAplicadasVisiveis} busca={buscaEscala} aplicadas />}{listasEscalaVisiveis.aplicados.length === 0 && dispensasAplicadasVisiveis.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-sm text-slate-500">Nenhum serviço aplicado registrado.</div>}</div> })}
             {listasEscalaVisiveis.encerrados.length > 0 && renderSecaoControleEscala({ id: "encerrados", titulo: "Histórico encerrado", itens: listasEscalaVisiveis.encerrados, Icone: History, estilo: { borda: "border-slate-200", cabecalho: "bg-slate-50 text-slate-700" }, children: renderListaEscala(listasEscalaVisiveis.encerrados, "Nenhum serviço encerrado.") })}
             {listasEscalaVisiveis.outros.length > 0 && renderSecaoControleEscala({ id: "outros", titulo: "Outros registros", itens: listasEscalaVisiveis.outros, Icone: History, estilo: { borda: "border-slate-200", cabecalho: "bg-slate-50 text-slate-700" }, children: renderListaEscala(listasEscalaVisiveis.outros, "Nenhum outro registro.") })}
           </div>}
