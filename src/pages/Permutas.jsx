@@ -6,10 +6,11 @@ import { listarDispensasDeferidasCalendario } from "../services/bancoHorasServic
 import { getPoliciaisPermutas, getPoliciaisPermutasCalendario } from "../services/policiaisService";
 import { calcularIndicadoresCalendario, criarEventosCalendarioCompleto, dataLocalHoje, deslocarData, deslocarReferenciaCalendario, filtrarPermutasDeferidas, obterDiasCalendario } from "../utils/permutasCalendar";
 import { agruparServicosControleEscala, obterPeriodoControleEscala, separarServicosControleEscala } from "../utils/permutasEscala";
-import { dataHojeFortaleza, dispensaConflitaServico } from "../utils/bancoHorasDispensasEscala.js";
+import { dataHojeFortaleza, dispensaConflitaServico, filtrarDispensasEscala, normalizarBuscaDispensa } from "../utils/bancoHorasDispensasEscala.js";
 import { filtrarPoliciaisPorBusca, filtrarPoliciaisSubstitutos, formatarIdentificacaoPolicial } from "../utils/hierarquiaPolicial";
 import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala as podeOperarControleEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../utils/permutasUi";
 import DispensasAutorizadasEscala from "../components/DispensasAutorizadasEscala";
+import ControleEscalaSection from "../components/ControleEscalaSection";
 import FilterPanel from "../components/ui/FilterPanel";
 import { Skeleton, SkeletonCalendar, SkeletonCard } from "../components/ui/Skeleton";
 
@@ -362,6 +363,8 @@ export default function Permutas({ user }) {
   const [periodoEscala, setPeriodoEscala] = useState("7_dias");
   const [dataInicioEscala, setDataInicioEscala] = useState("");
   const [dataFimEscala, setDataFimEscala] = useState("");
+  const [buscaEscala, setBuscaEscala] = useState("");
+  const [secoesControleEscalaAbertas, setSecoesControleEscalaAbertas] = useState({ dispensas: true, pendentes: true });
   const [carregandoEscala, setCarregandoEscala] = useState(false);
   const [erroEscala, setErroEscala] = useState("");
   const [atualizacaoEscala, setAtualizacaoEscala] = useState(0);
@@ -377,6 +380,16 @@ export default function Permutas({ user }) {
   const versaoControleEscala = useRef(0);
   const intervaloEscala = useMemo(() => obterPeriodoControleEscala(periodoEscala, dataHojeFortaleza(), dataInicioEscala, dataFimEscala), [periodoEscala, dataInicioEscala, dataFimEscala]);
   const listasEscala = useMemo(() => separarServicosControleEscala(servicosEscala, intervaloEscala), [servicosEscala, intervaloEscala]);
+  const listasEscalaVisiveis = useMemo(() => {
+    const termo = normalizarBuscaDispensa(buscaEscala);
+    if (!termo) return listasEscala;
+    const contemTermo = (policial) => [policial?.nome_guerra, policial?.matricula, policial?.numeral]
+      .some((valor) => normalizarBuscaDispensa(valor).includes(termo));
+    return Object.fromEntries(Object.entries(listasEscala).map(([chave, itens]) => [chave, itens.filter((item) =>
+      contemTermo(item.policial) || contemTermo(item.substituto)
+      || contemTermo(item.permuta?.solicitante) || contemTermo(item.permuta?.destinatario))]));
+  }, [buscaEscala, listasEscala]);
+  const dispensasEscalaVisiveis = useMemo(() => filtrarDispensasEscala(dispensasEscalaArmazenadas, buscaEscala), [dispensasEscalaArmazenadas, buscaEscala]);
 
   const versaoConsultaLista = useRef(0);
 
@@ -1192,7 +1205,7 @@ export default function Permutas({ user }) {
           [item.manifestacao.policial_id, item.manifestacao.substituto_id].includes(dispensa.policial?.id)
           && dispensaConflitaServico(dispensa, item));
         const escalaExpandida = Boolean(escalasExpandidas[item.id]);
-        return <article key={item.id} className={`rounded-xl border bg-white p-3 shadow-sm ${item.permuta_id === permutaDestinoId ? "ring-2 ring-blue-500" : ""} ${item.situacao === "REVISAO_NECESSARIA" ? "border-rose-200" : item.situacao === "PENDENTE_NA_ESCALA" ? "border-amber-300 bg-amber-50/40" : "border-slate-200"}`}>
+        return <article key={item.id} className={`rounded-xl border bg-white p-3 shadow-sm ${item.permuta_id === permutaDestinoId ? "ring-2 ring-blue-500" : ""} ${item.situacao === "REVISAO_NECESSARIA" ? "border-rose-200" : item.situacao === "PENDENTE_NA_ESCALA" ? "border-blue-200 bg-blue-50/40" : "border-slate-200"}`}>
           <button
             type="button"
             aria-expanded={escalaExpandida}
@@ -1212,7 +1225,7 @@ export default function Permutas({ user }) {
                 <span>Colocar: {formatarIdentificacaoPolicial(item.substituto) || "Policial não identificado"}</span>
               </span>
             </span>
-            <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${item.situacao === "REVISAO_NECESSARIA" ? "bg-rose-100 text-rose-800" : item.situacao === "PENDENTE_NA_ESCALA" ? "bg-amber-100 text-amber-900" : "bg-blue-100 text-blue-800"}`}>{estadoEscala}</span>
+            <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${item.situacao === "REVISAO_NECESSARIA" ? "bg-rose-100 text-rose-800" : item.situacao === "PENDENTE_NA_ESCALA" ? "bg-blue-100 text-blue-800" : "bg-slate-100 text-slate-700"}`}>{estadoEscala}</span>
             {alertasDispensa.length > 0 && <span className="shrink-0 rounded-full border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-800">Dispensa autorizada</span>}
           </button>
           {escalaExpandida && <div id={`detalhes-controle-escala-${item.id}`} className="mt-4 space-y-4 border-t border-slate-100 pt-4">
@@ -1225,7 +1238,7 @@ export default function Permutas({ user }) {
                   <p className="mt-1 text-lg font-extrabold text-slate-900">Turno {item.manifestacao.turno} · {horarioBrasileiro(item.manifestacao.horario_inicio)}–{horarioBrasileiro(item.manifestacao.horario_fim)}</p>
                   <p className="mt-1 text-sm font-semibold text-slate-700">Tipo: {reciproca ? "Troca recíproca" : "Substituição simples"}</p>
                 </div>
-                <span className={`rounded-full px-3 py-1.5 text-xs font-bold ${item.situacao === "REVISAO_NECESSARIA" ? "bg-rose-100 text-rose-800" : item.situacao === "PENDENTE_NA_ESCALA" ? "bg-amber-100 text-amber-900" : "bg-blue-100 text-blue-800"}`}>Situação operacional: {estadoEscala}</span>
+                <span className={`rounded-full px-3 py-1.5 text-xs font-bold ${item.situacao === "REVISAO_NECESSARIA" ? "bg-rose-100 text-rose-800" : item.situacao === "PENDENTE_NA_ESCALA" ? "bg-blue-100 text-blue-800" : "bg-slate-100 text-slate-700"}`}>Situação operacional: {estadoEscala}</span>
               </div>
               <div className="grid gap-2 sm:grid-cols-2">
                 <div className="rounded-xl border border-orange-200 bg-orange-50 p-3">
@@ -1286,6 +1299,19 @@ export default function Permutas({ user }) {
         </article>;
       })}</div>
     </section>)}</div>;
+  }
+
+  function renderSecaoControleEscala({ id, titulo, itens, Icone, estilo, children }) {
+    const aberta = Boolean(secoesControleEscalaAbertas[id]);
+    return <ControleEscalaSection
+      id={id}
+      titulo={titulo}
+      quantidade={itens.length}
+      Icone={Icone}
+      estilo={estilo}
+      aberta={aberta}
+      onToggle={() => setSecoesControleEscalaAbertas((atual) => ({ ...atual, [id]: !atual[id] }))}
+    >{children}</ControleEscalaSection>;
   }
 
   return (
@@ -1411,48 +1437,39 @@ export default function Permutas({ user }) {
       {visaoGeral === "controle_escala" ? (
         <section className="space-y-4">
           {!escalaDoContexto && !erroEscala ? <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" aria-busy="true" aria-label="Carregando indicadores do Controle de Escala">{Array.from({ length: 4 }, (_, index) => <SkeletonCard key={`escala-indicador-${index}`} lines={1} />)}</div> : escalaDoContexto && <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5">
-            {[["Pendentes", indicadoresEscala.pendentes, "border-amber-200 bg-amber-50 text-amber-900"], ["Aplicados", indicadoresEscala.aplicados, "border-blue-200 bg-blue-50 text-blue-900"], ["Revisão necessária", indicadoresEscala.revisao, "border-rose-200 bg-rose-50 text-rose-900"], ["Dispensas autorizadas", dispensasEscalaArmazenadas.length, "border-rose-200 bg-rose-50 text-rose-900"], ["Serviços acompanhados", indicadoresEscala.total, "border-slate-200 bg-white text-slate-900"]].map(([label, valor, estilo]) => <div key={label} className={`rounded-xl border p-3 ${estilo}`}><p className="text-xl font-bold">{valor}</p><p className="text-xs font-semibold">{label}</p></div>)}
+            {[["Pendentes", indicadoresEscala.pendentes, "border-blue-200 bg-blue-50 text-blue-900"], ["Aplicados", indicadoresEscala.aplicados, "border-slate-200 bg-slate-100 text-slate-800"], ["Revisão necessária", indicadoresEscala.revisao, indicadoresEscala.revisao > 0 ? "border-rose-200 bg-rose-50 text-rose-900" : "border-slate-200 bg-slate-100 text-slate-700"], ["Dispensas autorizadas", dispensasEscalaArmazenadas.length, "border-emerald-200 bg-emerald-50 text-emerald-900"], ["Serviços acompanhados", indicadoresEscala.total, "border-slate-200 bg-white text-slate-900"]].map(([label, valor, estilo]) => <div key={label} className={`rounded-xl border p-3 ${estilo}`}><p className="text-xl font-bold">{valor}</p><p className="text-xs font-semibold">{label}</p></div>)}
           </div>}
-          <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-              <div><h2 className="text-sm font-bold text-slate-800">Serviços {intervaloEscala.inicio === intervaloEscala.fim ? `de ${dataBrasileira(intervaloEscala.inicio)}` : intervaloEscala.inicio ? `${dataBrasileira(intervaloEscala.inicio)} a ${dataBrasileira(intervaloEscala.fim)}` : "do período"}</h2><p className="mt-1 text-xs text-slate-500">O período rápido considera os próximos dias pelo fuso de Fortaleza. Pendências fora dele continuam disponíveis abaixo.</p></div>
-              <button type="button" onClick={() => setAtualizacaoEscala((atual) => atual + 1)} disabled={carregandoEscala} className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${carregandoEscala ? "animate-spin" : ""}`} />Atualizar</button>
-            </div>
-            <FilterPanel className="mt-3" activeCount={Number(periodoEscala !== "7_dias") + Number(periodoEscala === "personalizado" && Boolean(dataInicioEscala || dataFimEscala))}>
-            <div className="flex flex-wrap gap-2" role="group" aria-label="Período do Controle de Escala">
-              {[["7_dias", "Próximos 7 dias"], ["15_dias", "Próximos 15 dias"], ["30_dias", "Próximos 30 dias"], ["personalizado", "Período personalizado"]].map(([valor, label]) => <button key={valor} type="button" onClick={() => setPeriodoEscala(valor)} aria-pressed={periodoEscala === valor} className={`rounded-lg border px-3 py-2 text-xs font-semibold ${periodoEscala === valor ? "border-slate-800 bg-slate-800 text-white" : "border-slate-300 text-slate-700 hover:bg-slate-50"}`}>{label}</button>)}
+          <div className="rounded-xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+            <div className="grid gap-3 xl:grid-cols-[auto_minmax(0,1fr)_minmax(13rem,0.8fr)_auto] xl:items-center">
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Período selecionado</p>
+                <p className="text-sm font-bold text-slate-900">{intervaloEscala.inicio === intervaloEscala.fim ? dataBrasileira(intervaloEscala.inicio) : intervaloEscala.inicio ? `${dataBrasileira(intervaloEscala.inicio)} a ${dataBrasileira(intervaloEscala.fim)}` : "Personalizado"}</p>
+              </div>
+              <div className="flex flex-wrap gap-1.5" role="group" aria-label="Período do Controle de Escala">
+                {[['7_dias', "7 dias"], ["15_dias", "15 dias"], ["30_dias", "30 dias"], ["personalizado", "Personalizado"]].map(([valor, label]) => <button key={valor} type="button" onClick={() => setPeriodoEscala(valor)} aria-pressed={periodoEscala === valor} className={`rounded-lg border px-2.5 py-2 text-xs font-semibold transition ${periodoEscala === valor ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"}`}>{label}</button>)}
+              </div>
+              <label className="relative block min-w-0">
+                <span className="sr-only">Buscar por nome de guerra, matrícula ou numeral</span>
+                <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input type="search" value={buscaEscala} onChange={(evento) => setBuscaEscala(evento.target.value)} placeholder="Buscar policial" aria-label="Buscar policial por nome de guerra, matrícula ou numeral" className="w-full rounded-lg border border-slate-300 py-2 pl-9 pr-3 text-sm text-slate-900 outline-none placeholder:text-slate-500 focus:border-blue-600 focus:ring-2 focus:ring-blue-100" />
+              </label>
+              <button type="button" onClick={() => setAtualizacaoEscala((atual) => atual + 1)} disabled={carregandoEscala} className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:opacity-50"><RefreshCw className={`h-4 w-4 ${carregandoEscala ? "animate-spin" : ""}`} />Atualizar</button>
             </div>
             {periodoEscala === "personalizado" && <div className="mt-3 grid gap-2 sm:max-w-xl sm:grid-cols-2">
-              <label className="grid gap-1 text-xs font-semibold text-slate-600">De<input type="date" value={dataInicioEscala} onChange={(evento) => setDataInicioEscala(evento.target.value)} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" /></label>
-              <label className="grid gap-1 text-xs font-semibold text-slate-600">Até<input type="date" value={dataFimEscala} onChange={(evento) => setDataFimEscala(evento.target.value)} className="rounded-lg border border-slate-300 px-3 py-2.5 text-sm font-normal" /></label>
+              <label className="grid gap-1 text-xs font-semibold text-slate-600">De<input type="date" value={dataInicioEscala} onChange={(evento) => setDataInicioEscala(evento.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" /></label>
+              <label className="grid gap-1 text-xs font-semibold text-slate-600">Até<input type="date" value={dataFimEscala} onChange={(evento) => setDataFimEscala(evento.target.value)} className="rounded-lg border border-slate-300 px-3 py-2 text-sm font-normal" /></label>
             </div>}
-            </FilterPanel>
           </div>
-          <DispensasAutorizadasEscala dispensas={dispensasEscalaArmazenadas} carregando={!escalaDoContexto && !erroEscala} />
           {intervaloEscala.erro && periodoEscala === "personalizado" && <div role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{intervaloEscala.erro}</div>}
           {erroEscala && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">{erroEscala}</div>}
-          {!escalaDoContexto && !erroEscala ? <div className="space-y-3" aria-busy="true" aria-label="Carregando serviços do Controle de Escala"><SkeletonCard lines={4} /><SkeletonCard lines={4} /><SkeletonCard lines={4} /></div> : erroEscala && !escalaDoContexto ? null : <div className="space-y-6">
-            <section className="space-y-3">
-              <div className="flex items-center justify-between gap-3"><h2 className="text-lg font-bold text-slate-900">Pendentes de atualização no período</h2><span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-900">{listasEscala.pendentesPeriodo.length}</span></div>
-              {renderListaEscala(listasEscala.pendentesPeriodo, periodoEscala === "personalizado" && intervaloEscala.erro ? "Informe um período válido para listar os serviços pendentes." : "Nenhum serviço pendente de atualização neste período.")}
-            </section>
-            <section className="space-y-3">
-              <div className="flex items-center justify-between gap-3"><h2 className="text-lg font-bold text-slate-900">Serviços já aplicados</h2><span className="rounded-full bg-blue-100 px-2.5 py-1 text-xs font-bold text-blue-900">{listasEscala.aplicados.length}</span></div>
-              {renderListaEscala(listasEscala.aplicados, "Nenhum serviço aplicado registrado.")}
-            </section>
-            <section className="space-y-3">
-              <div className="flex items-center justify-between gap-3"><h2 className="text-lg font-bold text-slate-900">Pendências fora do período e revisões</h2><span className="rounded-full bg-rose-100 px-2.5 py-1 text-xs font-bold text-rose-900">{listasEscala.anterioresERevisoes.length}</span></div>
-              <p className="text-xs text-slate-500">Inclui pendências anteriores ou fora do intervalo e revisões necessárias, inclusive revisões já concluídas.</p>
-              {renderListaEscala(listasEscala.anterioresERevisoes, "Nenhuma pendência fora do período ou revisão registrada.")}
-            </section>
-            {listasEscala.encerrados.length > 0 && <section className="space-y-3">
-              <div className="flex items-center justify-between gap-3"><h2 className="text-lg font-bold text-slate-900">Histórico encerrado</h2><span className="rounded-full bg-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700">{listasEscala.encerrados.length}</span></div>
-              {renderListaEscala(listasEscala.encerrados, "Nenhum serviço encerrado.")}
-            </section>}
-            {listasEscala.outros.length > 0 && <section className="space-y-3">
-              <h2 className="text-lg font-bold text-slate-900">Outros registros</h2>
-              {renderListaEscala(listasEscala.outros, "Nenhum outro registro.")}
-            </section>}
+          {!escalaDoContexto && !erroEscala ? <div className="space-y-3" aria-busy="true" aria-label="Carregando serviços do Controle de Escala"><SkeletonCard lines={4} /><SkeletonCard lines={4} /><SkeletonCard lines={4} /></div> : erroEscala && !escalaDoContexto ? null : <div className="space-y-3">
+            {renderSecaoControleEscala({ id: "dispensas", titulo: "Dispensas de serviço autorizadas", itens: dispensasEscalaVisiveis, Icone: CalendarDays, estilo: { borda: "border-emerald-200", cabecalho: "bg-[#DCFCE7] text-[#166534]" }, children: <DispensasAutorizadasEscala dispensas={dispensasEscalaArmazenadas} busca={buscaEscala} carregando={!escalaDoContexto && !erroEscala} /> })}
+            {renderSecaoControleEscala({ id: "pendentes", titulo: "Pendentes de aplicar na escala", itens: listasEscalaVisiveis.pendentesPeriodo, Icone: Clock3, estilo: { borda: "border-blue-200", cabecalho: "bg-[#DBEAFE] text-[#1E40AF]" }, children: renderListaEscala(listasEscalaVisiveis.pendentesPeriodo, periodoEscala === "personalizado" && intervaloEscala.erro ? "Informe um período válido para listar os serviços pendentes." : "Nenhum serviço pendente de aplicação neste período.") })}
+            {renderSecaoControleEscala({ id: "foraPeriodo", titulo: "Pendências fora do período", itens: listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao !== "REVISAO_NECESSARIA"), Icone: AlertCircle, estilo: { borda: "border-amber-200", cabecalho: "bg-[#FEF3C7] text-[#92400E]" }, children: renderListaEscala(listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao !== "REVISAO_NECESSARIA"), "Nenhuma pendência fora do período selecionado.") })}
+            {renderSecaoControleEscala({ id: "revisoes", titulo: "Revisão necessária", itens: listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao === "REVISAO_NECESSARIA"), Icone: AlertCircle, estilo: listasEscalaVisiveis.anterioresERevisoes.some((item) => item.situacao === "REVISAO_NECESSARIA") ? { borda: "border-rose-200", cabecalho: "bg-rose-50 text-rose-900" } : { borda: "border-slate-200", cabecalho: "bg-slate-100 text-slate-700" }, children: renderListaEscala(listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao === "REVISAO_NECESSARIA"), "Nenhuma revisão necessária.") })}
+            {renderSecaoControleEscala({ id: "aplicados", titulo: "Serviços já aplicados", itens: listasEscalaVisiveis.aplicados, Icone: Check, estilo: { borda: "border-slate-300", cabecalho: "bg-slate-100 text-slate-800" }, children: renderListaEscala(listasEscalaVisiveis.aplicados, "Nenhum serviço aplicado registrado.") })}
+            {listasEscalaVisiveis.encerrados.length > 0 && renderSecaoControleEscala({ id: "encerrados", titulo: "Histórico encerrado", itens: listasEscalaVisiveis.encerrados, Icone: History, estilo: { borda: "border-slate-200", cabecalho: "bg-slate-50 text-slate-700" }, children: renderListaEscala(listasEscalaVisiveis.encerrados, "Nenhum serviço encerrado.") })}
+            {listasEscalaVisiveis.outros.length > 0 && renderSecaoControleEscala({ id: "outros", titulo: "Outros registros", itens: listasEscalaVisiveis.outros, Icone: History, estilo: { borda: "border-slate-200", cabecalho: "bg-slate-50 text-slate-700" }, children: renderListaEscala(listasEscalaVisiveis.outros, "Nenhum outro registro.") })}
           </div>}
         </section>
       ) : visaoGeral === "calendario" ? (

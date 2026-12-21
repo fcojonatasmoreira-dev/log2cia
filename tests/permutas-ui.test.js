@@ -5,6 +5,7 @@ import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificac
 
 const fontePermutas = readFileSync(new URL("../src/pages/Permutas.jsx", import.meta.url), "utf8");
 const fonteDispensasEscala = readFileSync(new URL("../src/components/DispensasAutorizadasEscala.jsx", import.meta.url), "utf8");
+const fonteSecaoControleEscala = readFileSync(new URL("../src/components/ControleEscalaSection.jsx", import.meta.url), "utf8");
 
 test("identificação da Permuta usa somente posto, numeral e nome cadastrado", () => {
   assert.equal(formatarIdentificacaoPermuta({ posto_graduacao: "SD", numeral: "36854", nome_guerra: "SILVA NETO" }), "SD 36854 SILVA NETO");
@@ -167,12 +168,29 @@ test("cards do Controle de Escala iniciam recolhidos e mantêm ações nos detal
   }
 });
 
-test("Controle de Escala apresenta dispensas autorizadas com busca, detalhes recolhidos e alerta de conflito", () => {
+test("Controle de Escala organiza seções semânticas, mantém cards recolhidos e centraliza a busca", () => {
   assert.ok(fontePermutas.includes("<DispensasAutorizadasEscala dispensas={dispensasEscalaArmazenadas}"));
   assert.ok(fontePermutas.includes("Indisponibilidade por dispensa autorizada"));
   assert.ok(fontePermutas.includes("A escala não foi alterada automaticamente."));
-  assert.ok(fonteDispensasEscala.includes("Dispensas de serviço autorizadas"));
-  assert.ok(fonteDispensasEscala.includes('placeholder="Nome de guerra, matrícula ou numeral"'));
+  assert.match(fontePermutas, /useState\(\{ dispensas: true, pendentes: true \}\)/);
+  assert.match(fontePermutas, /aria-label="Buscar policial por nome de guerra, matrícula ou numeral"/);
+  assert.match(fontePermutas, /Pendências fora do período/);
+  assert.match(fontePermutas, /Revisão necessária/);
+  assert.match(fonteSecaoControleEscala, /Mostrar.*serviços aplicados \(\$\{quantidade\}\)/);
+  assert.match(fonteSecaoControleEscala, /aria-expanded=\{aberta\}/);
+  assert.match(fonteSecaoControleEscala, /onClick=\{onToggle\}/);
+  assert.match(fontePermutas, /bg-\[#DCFCE7\] text-\[#166534\]/);
+  assert.match(fontePermutas, /bg-\[#DBEAFE\] text-\[#1E40AF\]/);
+  assert.match(fontePermutas, /bg-\[#FEF3C7\] text-\[#92400E\]/);
+  assert.match(fontePermutas, /indicadoresEscala\.revisao > 0 \? "border-rose-200 bg-rose-50 text-rose-900"/);
+  assert.match(fontePermutas, /setSecoesControleEscalaAbertas\(\(atual\) => \(\{ \.\.\.atual, \[id\]: !atual\[id\] \}\)\)/);
+  assert.match(fontePermutas, /listasEscalaVisiveis\.anterioresERevisoes\.filter\(\(item\) => item\.situacao !== "REVISAO_NECESSARIA"\)/);
+  assert.match(fontePermutas, /listasEscalaVisiveis\.anterioresERevisoes\.filter\(\(item\) => item\.situacao === "REVISAO_NECESSARIA"\)/);
+  assert.match(fontePermutas, /itens: listasEscalaVisiveis\.aplicados/);
+  assert.match(fontePermutas, /policial\?\.matricula, policial\?\.numeral/);
+  assert.ok(fonteDispensasEscala.includes("Dispensa em"));
+  assert.ok(fonteDispensasEscala.includes("Autorizada por"));
+  assert.ok(fontePermutas.indexOf("titulo: \"Dispensas de serviço autorizadas\"") < fontePermutas.indexOf("titulo: \"Pendentes de aplicar na escala\"") && fontePermutas.indexOf("titulo: \"Pendentes de aplicar na escala\"") < fontePermutas.indexOf("titulo: \"Pendências fora do período\"") && fontePermutas.indexOf("titulo: \"Pendências fora do período\"") < fontePermutas.indexOf("titulo: \"Revisão necessária\"") && fontePermutas.indexOf("titulo: \"Revisão necessária\"") < fontePermutas.indexOf("titulo: \"Serviços já aplicados\""));
   assert.ok(fonteDispensasEscala.includes("aria-expanded={expandida}"));
   assert.ok(fonteDispensasEscala.includes("setExpandidas((atual)"));
   assert.ok(fontePermutas.includes("dataHojeFortaleza()"));
