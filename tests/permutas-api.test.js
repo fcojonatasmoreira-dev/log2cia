@@ -230,6 +230,9 @@ async function executarListagem({ role = "oficial", query = {}, calendarioGrande
         { id: "80000000-0000-4000-8000-000000000003", policial_id: TERCEIRO_ID, tipo: "dispensa", status: "pendente", data_servico: "2026-11-26", turno: "A", horas_solicitadas: 8, analisada_por: null, analisada_em: null, parecer: null },
         { id: "80000000-0000-4000-8000-000000000004", policial_id: TERCEIRO_ID, tipo: "dispensa", status: "deferida", data_servico: "2026-12-01", turno: "C", horas_solicitadas: 8, analisada_por: null, analisada_em: "2026-11-20T12:00:00Z", parecer: null },
       ]);
+      if (url.pathname === "/rest/v1/banco_horas_movimentacoes") return Response.json([]);
+      if (url.pathname === "/rest/v1/banco_horas_folgas_reservas") return Response.json([]);
+      if (url.pathname === "/rest/v1/banco_horas_folgas_unidades") return Response.json([]);
       if (url.pathname === "/rest/v1/permutas_servico_manifestacoes") return Response.json([
         { id: "manifestacao-1", permuta_id: PERMUTA_ID, policial_id: ATOR_ID, substituto_id: OUTRO_ID, data_servico: "2026-11-25", turno: "A", horario_inicio: "08:00", horario_fim: "16:00", descricao: "Serviço original do solicitante" },
         { id: "manifestacao-2", permuta_id: PERMUTA_ID, policial_id: OUTRO_ID, substituto_id: ATOR_ID, data_servico: "2026-11-28", turno: "B", horario_inicio: "18:00", horario_fim: "06:00", descricao: "Serviço original do destinatário" },

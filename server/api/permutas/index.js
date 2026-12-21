@@ -151,8 +151,44 @@ async function listarDispensasAutorizadasUnidade(db, usuario, permissoes, dataIn
       .range(de, ate)));
   }
 
+  const idsDispensas = registros.map((item) => item.id).filter(Boolean);
+  const movimentosPorSolicitacao = new Map();
+  const reservasPorSolicitacao = new Map();
+  if (idsDispensas.length) {
+    const movimentos = await buscarPorIdsPaginados(db, "banco_horas_movimentacoes", "solicitacao_id", idsDispensas,
+      "id,solicitacao_id,tipo,horas,quantidade_folgas,folga_unidade_id,descricao");
+    for (const movimento of movimentos) movimentosPorSolicitacao.set(movimento.solicitacao_id, movimento);
+    const reservas = await buscarPorIdsPaginados(db, "banco_horas_folgas_reservas", "solicitacao_id", idsDispensas,
+      "id,solicitacao_id,folga_unidade_id,situacao");
+    for (const reserva of reservas) reservasPorSolicitacao.set(reserva.solicitacao_id, reserva);
+  }
+  const idsUnidadesFolga = [...new Set([...reservasPorSolicitacao.values()].map((item) => item.folga_unidade_id).filter(Boolean))];
+  const unidadesFolga = idsUnidadesFolga.length
+    ? await buscarPorIdsPaginados(db, "banco_horas_folgas_unidades", "id", idsUnidadesFolga,
+      "id,origem_descricao,data_concessao,concedida_por")
+    : [];
+  const unidadeFolgaPorId = new Map(unidadesFolga.map((item) => [item.id, item]));
+
   return registros.filter((item) => item.tipo === "dispensa" && item.status === "deferida" && dispensaSobrepoePeriodo(item, dataInicio, dataFim))
-    .map((item) => ({
+    .map((item) => {
+      const movimento = movimentosPorSolicitacao.get(item.id) || null;
+      const reserva = reservasPorSolicitacao.get(item.id) || null;
+      const unidade = reserva ? unidadeFolgaPorId.get(reserva.folga_unidade_id) : null;
+      const origemFolga = unidade?.origem_descricao || "Origem não individualizada no registro histórico";
+      const quantidadeHorasAbatidas = item.origem_dispensa === "banco_horas" && movimento?.tipo === "debito"
+        ? Number(movimento.horas)
+        : null;
+      const quantidadeFolgasUtilizadas = item.origem_dispensa === "folga" && movimento?.tipo === "utilizacao_folga"
+        ? Number(movimento.quantidade_folgas)
+        : null;
+      const descricaoAdministrativa = item.origem_dispensa === "folga"
+        ? unidade
+          ? `Dispensado do serviço mediante utilização de folga concedida por ${origemFolga}`
+          : "Dispensado do serviço mediante utilização de folga; origem não individualizada no registro histórico"
+        : quantidadeHorasAbatidas === null
+          ? "Dispensa do serviço mediante compensação pelo Banco de Horas; quantidade abatida não registrada"
+          : `Dispensado do serviço mediante utilização de ${quantidadeHorasAbatidas} horas disponíveis no Banco de Horas`;
+      return ({
       id: item.id,
       policial: policialPorId.get(item.policial_id) || null,
       data_servico: item.data_servico,
@@ -160,6 +196,14 @@ async function listarDispensasAutorizadasUnidade(db, usuario, permissoes, dataIn
       turno_descricao: item.turno_descricao || null,
       horas_solicitadas: item.horas_solicitadas,
       origem_dispensa: item.origem_dispensa || null,
+      duracao_dispensa_horas: item.horas_solicitadas == null ? null : Number(item.horas_solicitadas),
+      quantidade_horas_abatidas: quantidadeHorasAbatidas,
+      quantidade_folgas_utilizadas: quantidadeFolgasUtilizadas,
+      origem_folga: item.origem_dispensa === "folga" ? origemFolga : null,
+      data_concessao_folga: item.origem_dispensa === "folga" ? unidade?.data_concessao || null : null,
+      responsavel_concessao_folga: unidade ? policialPorId.get(unidade.concedida_por) || null : null,
+      situacao_reserva_folga: reserva?.situacao || null,
+      descricao_administrativa: descricaoAdministrativa,
       status: item.status,
       analisada_em: item.analisada_em || null,
       responsavel: policialPorId.get(item.analisada_por) || null,
@@ -168,7 +212,8 @@ async function listarDispensasAutorizadasUnidade(db, usuario, permissoes, dataIn
       aplicacao_escala_em: item.aplicacao_escala_em || null,
       aplicador: policialPorId.get(item.aplicacao_escala_por) || null,
       ...(permissoes.decidir ? { parecer: item.parecer || null } : {}),
-    }))
+    });
+    })
     .sort((a, b) => a.data_servico.localeCompare(b.data_servico) || String(a.turno || "").localeCompare(String(b.turno || "")) || a.id.localeCompare(b.id));
 }
 

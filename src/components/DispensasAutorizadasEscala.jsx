@@ -18,6 +18,7 @@ function dataHoraBrasileira(valor) {
 
 export default function DispensasAutorizadasEscala({ dispensas = [], carregando = false, busca = "", aplicadas = false, podeAplicar = false, aplicandoId = "", onAplicar }) {
   const [expandidas, setExpandidas] = useState({});
+  const [copiadaId, setCopiadaId] = useState("");
   const filtradas = useMemo(() => filtrarDispensasEscala(dispensas, busca)
     .filter((dispensa) => (dispensa.aplicacao_escala_status === "APLICADA_NA_ESCALA") === aplicadas), [dispensas, busca, aplicadas]);
 
@@ -29,6 +30,7 @@ export default function DispensasAutorizadasEscala({ dispensas = [], carregando 
           const expandida = Boolean(expandidas[dispensa.id]);
           const responsavel = dispensa.responsavel;
           const aplicador = dispensa.aplicador;
+          const descricaoEscala = dispensa.descricao_administrativa || "Descrição administrativa não registrada.";
           return <article key={dispensa.id} className="rounded-xl border border-slate-200 bg-white p-2.5">
             <button type="button" aria-expanded={expandida} aria-controls={expandida ? `dispensa-detalhes-${dispensa.id}` : undefined} onClick={() => setExpandidas((atual) => ({ ...atual, [dispensa.id]: !atual[dispensa.id] }))} className="flex w-full items-start gap-3 rounded-lg p-2 text-left hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 sm:items-center">
               <ChevronDown className={`mt-0.5 h-4 w-4 shrink-0 text-blue-700 transition-transform ${expandida ? "rotate-180" : ""}`} aria-hidden="true" />
@@ -36,8 +38,13 @@ export default function DispensasAutorizadasEscala({ dispensas = [], carregando 
               <span className="text-right"><span className="block text-xs font-bold text-slate-800">Dispensa em {dataBrasileira(dispensa.data_servico)} · Turno {dispensa.turno === "OUTRO" ? dispensa.turno_descricao || "Outros" : dispensa.turno || "—"}</span><span className="mt-1 block text-[11px] text-slate-600">Autorizada por {responsavel ? formatarIdentificacaoPolicial(responsavel) : "responsável não registrado"}</span><span className="mt-1 inline-flex flex-wrap justify-end gap-1"><span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">Autorizada</span><span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${aplicadas ? "bg-slate-100 text-slate-700" : "bg-amber-50 text-amber-800"}`}>{aplicadas ? "Aplicada na escala" : "Aplicação pendente"}</span></span></span>
             </button>
             {expandida && <div id={`dispensa-detalhes-${dispensa.id}`} className="grid gap-3 border-t border-slate-100 px-3 pb-2 pt-3 text-sm sm:grid-cols-2">
-              <p className="text-slate-700"><span className="font-semibold">Duração:</span> {dispensa.horas_solicitadas == null ? "Não informada" : `${dispensa.horas_solicitadas} h`}</p>
-              <p className="text-slate-700"><span className="font-semibold">Compensação:</span> {dispensa.origem_dispensa === "folga" ? "Folga de serviço" : dispensa.origem_dispensa === "banco_horas" ? "Banco de Horas" : "Não registrada"}</p>
+              <p className="text-slate-700"><span className="font-semibold">Duração da dispensa:</span> {dispensa.duracao_dispensa_horas ?? dispensa.horas_solicitadas ?? "Não informada"} h</p>
+              <p className="text-slate-700"><span className="font-semibold">Compensação:</span> {dispensa.origem_dispensa === "folga" ? `Utilização de ${dispensa.quantidade_folgas_utilizadas ?? 1} ${Number(dispensa.quantidade_folgas_utilizadas ?? 1) === 1 ? "folga disponível" : "folgas disponíveis"} no saldo de folgas` : dispensa.origem_dispensa === "banco_horas" ? (dispensa.quantidade_horas_abatidas == null ? "Quantidade abatida não registrada no Banco de Horas" : `Utilização de ${dispensa.quantidade_horas_abatidas} horas disponíveis no Banco de Horas`) : "Não registrada"}</p>
+              {dispensa.origem_dispensa === "folga" && <>
+                <p className="text-slate-700 sm:col-span-2"><span className="font-semibold">Origem da folga:</span> {dispensa.origem_folga || "Origem não individualizada no registro histórico"}</p>
+                <p className="text-slate-700"><span className="font-semibold">Concedida em:</span> {dataHoraBrasileira(dispensa.data_concessao_folga)}</p>
+                <p className="text-slate-700"><span className="font-semibold">Concedida por:</span> {dispensa.responsavel_concessao_folga ? formatarIdentificacaoPolicial(dispensa.responsavel_concessao_folga) : "Responsável pela concessão não registrado"}</p>
+              </>}
               <p className="text-slate-700"><span className="font-semibold">Decisão:</span> {dataHoraBrasileira(dispensa.analisada_em)}</p>
               <p className="text-slate-700"><span className="font-semibold">Responsável:</span> {responsavel ? formatarIdentificacaoPolicial(responsavel) : "Responsável não registrado"}</p>
               {dispensa.aplicacao_escala_status === "APLICADA_NA_ESCALA" && <>
@@ -45,6 +52,21 @@ export default function DispensasAutorizadasEscala({ dispensas = [], carregando 
                 <p className="text-slate-700"><span className="font-semibold">Aplicada por:</span> {aplicador ? formatarIdentificacaoPolicial(aplicador) : "Responsável pela aplicação não registrado"}</p>
               </>}
               {dispensa.parecer && <p className="whitespace-pre-wrap text-slate-700 sm:col-span-2"><span className="font-semibold">Parecer registrado:</span> {dispensa.parecer}</p>}
+              <div className="rounded-lg border border-blue-100 bg-blue-50 p-3 sm:col-span-2">
+                <p className="text-xs font-bold uppercase text-blue-900">Descrição administrativa para a escala</p>
+                <p className="mt-1 text-sm text-blue-950">{descricaoEscala}</p>
+                <button type="button" onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(descricaoEscala);
+                    setCopiadaId(dispensa.id);
+                    window.setTimeout(() => setCopiadaId((atual) => atual === dispensa.id ? "" : atual), 1800);
+                  } catch {
+                    setCopiadaId("");
+                  }
+                }} className="mt-2 rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700">
+                  {copiadaId === dispensa.id ? "Descrição copiada" : "Copiar descrição para a escala"}
+                </button>
+              </div>
               <p className="text-xs text-slate-500 sm:col-span-2">Referência da solicitação: {dispensa.id}</p>
               {!aplicadas && podeAplicar && <div className="sm:col-span-2"><button type="button" disabled={aplicandoId === dispensa.id} onClick={() => onAplicar?.(dispensa)} className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-60">{aplicandoId === dispensa.id ? "Registrando aplicação…" : "Marcar como aplicada na escala"}</button></div>}
             </div>}

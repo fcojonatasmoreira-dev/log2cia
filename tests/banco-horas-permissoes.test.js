@@ -38,7 +38,7 @@ function resposta() {
   };
 }
 
-async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1", movimentacoesTeste = [], auditoriaTeste = [] }) {
+async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1", movimentacoesTeste = [], auditoriaTeste = [], solicitacoesTeste = [], unidadesTeste = [], reservasTeste = [] }) {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -60,6 +60,13 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
     });
 
     if (url.pathname === "/rest/v1/policiais") {
+      if ((url.searchParams.get("id") || "").startsWith("in.")) {
+        return Response.json([{
+          id: actorId,
+          nome_guerra: "SD Teste",
+          posto_graduacao: "SD PM",
+        }]);
+      }
       return Response.json({
         id: actorId,
         auth_version: 0,
@@ -83,11 +90,19 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
     }
 
     if (url.pathname === "/rest/v1/banco_horas_solicitacoes") {
-      return Response.json([{ id: "dispensa-1", tipo: "dispensa", status: "deferida" }]);
+      return Response.json(solicitacoesTeste.length ? solicitacoesTeste : [{ id: "dispensa-1", tipo: "dispensa", status: "deferida" }]);
     }
 
     if (url.pathname === "/rest/v1/banco_horas_solicitacao_anexos") {
       return Response.json([]);
+    }
+
+    if (url.pathname === "/rest/v1/banco_horas_folgas_reservas") {
+      return Response.json(reservasTeste);
+    }
+
+    if (url.pathname === "/rest/v1/banco_horas_folgas_unidades") {
+      return Response.json(unidadesTeste);
     }
 
     return Response.json({ message: "Requisição inesperada no teste." }, { status: 404 });
@@ -133,7 +148,7 @@ test("solicitação pessoal do Banco de Horas exige modo Policial também na API
   assert.ok(policial.chamadas.some(({ path }) => path === "/rest/v1/banco_horas_solicitacoes"));
 });
 
-test("API aceita dispensa no turno OUTRO com descrição quando há folga disponível", async () => {
+test("API reserva a unidade de folga selecionada atomicamente ao solicitar dispensa", async () => {
   const resultado = await executar({
     role: "policial",
     modo: "policial",
@@ -141,25 +156,24 @@ test("API aceita dispensa no turno OUTRO com descrição quando há folga dispon
     body: {
       tipo: "dispensa",
       origem_dispensa: "folga",
+      folga_unidade_id: "10000000-0000-4000-8000-000000000001",
       horas_solicitadas: 12,
       data_servico: "2026-12-06",
       turno: "OUTRO",
       turno_descricao: "ahf",
       justificativa: "teste",
     },
-    movimentacoesTeste: [{ tipo: "concessao_folga", quantidade_folgas: 1 }],
   });
 
   assert.equal(resultado.status, 201);
-  const consultaFolgas = resultado.chamadas.find(({ path, metodo }) => path === "/rest/v1/banco_horas_movimentacoes" && metodo === "GET");
-  assert.equal(consultaFolgas.search.get("policial_id"), "eq.ator-1");
-  const insercao = resultado.chamadas.find(({ path, metodo }) => path === "/rest/v1/banco_horas_solicitacoes" && metodo === "POST");
-  assert.equal(insercao.body.turno, "OUTRO");
-  assert.equal(insercao.body.turno_descricao, "ahf");
-  assert.equal(insercao.body.origem_dispensa, "folga");
+  const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_v1");
+  assert.ok(rpc, "solicitação e reserva precisam ser feitas numa única RPC");
+  assert.equal(rpc.body.p_folga_unidade_id, "10000000-0000-4000-8000-000000000001");
+  assert.equal(rpc.body.p_turno, "OUTRO");
+  assert.equal(rpc.body.p_turno_descricao, "ahf");
 });
 
-test("API continua recusando dispensa por folga sem saldo disponível", async () => {
+test("API rejeita dispensa por folga sem UUID de unidade selecionada", async () => {
   const resultado = await executar({
     role: "policial",
     modo: "policial",
@@ -175,8 +189,70 @@ test("API continua recusando dispensa por folga sem saldo disponível", async ()
     },
   });
 
-  assert.equal(resultado.status, 409);
-  assert.equal(resultado.chamadas.some(({ path, metodo }) => path === "/rest/v1/banco_horas_solicitacoes" && metodo === "POST"), false);
+  assert.equal(resultado.status, 400);
+  assert.equal(resultado.chamadas.some(({ path }) => path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_v1"), false);
+});
+
+test("consulta pessoal devolve apenas as unidades disponíveis do próprio policial", async () => {
+  const resultado = await executar({
+    role: "policial",
+    modo: "policial",
+    method: "GET",
+    actorId: "10000000-0000-4000-8000-000000000003",
+    solicitacoesTeste: [],
+    unidadesTeste: [{
+      id: "10000000-0000-4000-8000-000000000011",
+      origem_descricao: "Concessão sintética",
+      data_concessao: "2026-12-20T12:00:00Z",
+      concedida_por: "ator-1",
+      legado: false,
+    }],
+  });
+
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.folgas_disponiveis, 1);
+  assert.equal(resultado.body.folgas_disponiveis_lista[0].id, "10000000-0000-4000-8000-000000000011");
+  const unidadeQuery = resultado.chamadas.find(({ path }) => path === "/rest/v1/banco_horas_folgas_unidades");
+  assert.equal(unidadeQuery.search.get("policial_id"), "eq.10000000-0000-4000-8000-000000000003");
+  assert.equal(unidadeQuery.search.get("situacao"), "eq.disponivel");
+});
+
+test("movimentação administrativa de folga identifica a unidade consumida sem reconciliar uso antigo", async () => {
+  const unidadeId = "10000000-0000-4000-8000-000000000021";
+  const resultado = await executar({
+    role: "master",
+    modo: "administrativo",
+    method: "GET",
+    query: { policial_id: "10000000-0000-4000-8000-000000000003" },
+    actorId: "10000000-0000-4000-8000-000000000003",
+    movimentacoesTeste: [{ id: "mov-1", tipo: "utilizacao_folga", folga_unidade_id: unidadeId, quantidade_folgas: 1 }],
+    unidadesTeste: [{
+      id: unidadeId,
+      origem_descricao: "Apreensão sintética",
+      data_concessao: "2026-12-20T12:00:00Z",
+      concedida_por: "10000000-0000-4000-8000-000000000003",
+      legado: false,
+      situacao: "utilizada",
+    }],
+  });
+
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.movimentacoes[0].folga_unidade.origem_descricao, "Apreensão sintética");
+  assert.equal(resultado.body.movimentacoes[0].folga_unidade.situacao, "utilizada");
+  assert.equal(resultado.body.movimentacoes[0].folga_unidade.responsavel.nome_guerra, "SD Teste");
+  assert.equal(resultado.chamadas.some(({ path }) => path === "/rest/v1/banco_horas_folgas_unidades"), true);
+});
+
+test("cancelamento pessoal usa RPC transacional e exige modo Policial", async () => {
+  const body = { acao: "cancelar_solicitacao", solicitacao_id: "10000000-0000-4000-8000-000000000002" };
+  const administrativo = await executar({ role: "master", method: "POST", body });
+  assert.equal(administrativo.status, 403);
+  assert.equal(administrativo.chamadas.some(({ path }) => path === "/rest/v1/rpc/cancelar_solicitacao_banco_horas_v1"), false);
+
+  const policial = await executar({ role: "policial", modo: "policial", method: "POST", body });
+  assert.equal(policial.status, 200);
+  const rpc = policial.chamadas.find(({ path }) => path === "/rest/v1/rpc/cancelar_solicitacao_banco_horas_v1");
+  assert.equal(rpc.body.p_actor_id, "ator-1");
 });
 
 const acoesGestao = [

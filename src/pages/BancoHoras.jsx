@@ -162,7 +162,7 @@ export default function BancoHoras() {
   }, [solicitacoes]);
   const decisoes = useMemo(
     () => solicitacoes.filter((item) =>
-      ["deferida", "indeferida"].includes(item.status)
+      ["deferida", "indeferida", "cancelada"].includes(item.status)
       && (filtroHistorico === "todas" || item.status === filtroHistorico)),
     [solicitacoes, filtroHistorico],
   );
@@ -475,6 +475,7 @@ export default function BancoHoras() {
               <option value="pendente">Pendentes</option>
               <option value="deferida">Deferidas</option>
               <option value="indeferida">Indeferidas</option>
+              <option value="cancelada">Canceladas</option>
               <option value="todas">Todas as situações</option>
             </select>
             <label className="sr-only" htmlFor="filtro-tipo-solicitacao">Tipo de solicitação</label>
@@ -527,8 +528,8 @@ export default function BancoHoras() {
                           <span className={`rounded-lg px-2 py-1 text-xs font-semibold ${s.tipo === "dispensa" ? "bg-violet-100 text-violet-800" : s.tipo === "inclusao_horas" ? "bg-sky-100 text-sky-800" : "bg-teal-100 text-teal-800"}`}>
                             {s.tipo === "dispensa" ? "Dispensa" : s.tipo === "inclusao_horas" ? "Inclusão de horas" : s.tipo === "folga" ? "Crédito de folga" : "Outro tipo"}
                           </span>
-                          <span className={`rounded-lg px-2 py-1 text-xs font-bold ${s.status === "pendente" ? "bg-amber-100 text-amber-700" : s.status === "deferida" ? "bg-emerald-100 text-emerald-700" : "bg-rose-100 text-rose-700"}`}>
-                            {s.status === "pendente" ? "Pendente" : s.status === "deferida" ? "Deferida" : "Indeferida"}
+                          <span className={`rounded-lg px-2 py-1 text-xs font-bold ${s.status === "pendente" ? "bg-amber-100 text-amber-700" : s.status === "deferida" ? "bg-emerald-100 text-emerald-700" : s.status === "cancelada" ? "bg-slate-100 text-slate-700" : "bg-rose-100 text-rose-700"}`}>
+                            {s.status === "pendente" ? "Pendente" : s.status === "deferida" ? "Deferida" : s.status === "cancelada" ? "Cancelada" : "Indeferida"}
                           </span>
                         </span>
                       </span>
@@ -548,6 +549,8 @@ export default function BancoHoras() {
                         <span>Data do serviço: {dataBR(s.data_servico)} · Turno {s.turno === "OUTRO" ? s.turno_descricao || "Outros" : s.turno || "—"}</span>
                       )}
                       {s.tipo === "dispensa" && s.origem_dispensa && <span>Compensação: {s.origem_dispensa === "folga" ? "Folga disponível" : "Banco de Horas"}</span>}
+                      {s.tipo === "dispensa" && s.origem_dispensa === "folga" && s.reserva_folga && <span>Folga: {s.reserva_folga.origem_descricao} · Concessão {dataBR(s.reserva_folga.data_concessao)} · {s.reserva_folga.situacao_label}</span>}
+                      {s.tipo === "dispensa" && s.origem_dispensa === "banco_horas" && <span>Duração do serviço dispensado: {horasBR(s.horas_solicitadas)} · Abatimento ocorrerá no deferimento</span>}
                       {s.numero_ocorrencia && <span>Referência da ocorrência: {s.numero_ocorrencia}</span>}
                     </div>
                   <div className="rounded-xl border border-blue-100 bg-blue-50/50 p-3">
@@ -558,6 +561,15 @@ export default function BancoHoras() {
                       {s.justificativa || "—"}
                     </p>
                   </div>
+                  {s.tipo === "dispensa" && s.origem_dispensa === "folga" && s.reserva_folga && <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-3 text-sm text-emerald-950">
+                    <p><span className="font-semibold">Folga vinculada:</span> {s.reserva_folga.origem_descricao}</p>
+                    <p className="mt-1 text-xs">Concedida em {dataHoraBR(s.reserva_folga.data_concessao)} por {s.reserva_folga.responsavel?.nome_guerra || "Responsável não registrado"} · Situação atual: {s.reserva_folga.situacao_unidade || s.reserva_folga.situacao_label}</p>
+                    {!!s.reserva_folga.historico?.length && <ol className="mt-3 space-y-1 border-t border-emerald-200 pt-2 text-xs">
+                      {s.reserva_folga.historico.map((evento) => <li key={evento.id}>
+                        {evento.situacao_anterior ? `${evento.situacao_anterior} → ` : "Registro inicial: "}{evento.situacao_nova} · {dataHoraBR(evento.ocorrido_em)} · {evento.responsavel?.nome_guerra || "Responsável não registrado"}{evento.motivo ? ` — ${evento.motivo}` : ""}
+                      </li>)}
+                    </ol>}
+                  </div>}
                   {s.tipo === "inclusao_horas" && (
                     <div className="rounded-xl border border-slate-200 p-3">
                       <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Comprovante</p>
@@ -789,6 +801,8 @@ export default function BancoHoras() {
                                         {item.data_beneficio && <div><dt className="inline font-semibold text-slate-600">Data do benefício: </dt><dd className="inline text-slate-800">{dataBR(item.data_beneficio)}</dd></div>}
                                         {item.turno && <div><dt className="inline font-semibold text-slate-600">Turno: </dt><dd className="inline text-slate-800">{item.turno === "OUTRO" ? item.turno_descricao || "Outros" : item.turno}</dd></div>}
                                         {item.solicitacao_id && <div className="text-slate-600">Movimentação vinculada a uma solicitação.</div>}
+                                        {item.tipo === "utilizacao_folga" && item.folga_unidade && <div className="border-t border-slate-100 pt-2"><dt className="font-semibold text-slate-600">Folga individual consumida</dt><dd className="mt-1 text-slate-800">{item.folga_unidade.origem_descricao}<br />Concessão: {dataBR(item.folga_unidade.data_concessao)} · {item.folga_unidade.responsavel?.nome_guerra || "Responsável não registrado"}<br />Situação: {item.folga_unidade.situacao || "Não registrada"}</dd></div>}
+                                        {item.tipo === "utilizacao_folga" && !item.folga_unidade && <div className="border-t border-slate-100 pt-2 text-slate-600">Origem individual não registrada neste movimento histórico.</div>}
                                       </dl>
                                     </details>
                                   </td>
@@ -841,6 +855,7 @@ export default function BancoHoras() {
                   <option value="todas">Todas as decisões</option>
                   <option value="deferida">Deferidas</option>
                   <option value="indeferida">Indeferidas</option>
+                  <option value="cancelada">Canceladas</option>
                 </select>
               </label>
             </div>
@@ -860,10 +875,10 @@ export default function BancoHoras() {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <h3 className="font-bold text-slate-900">{solicitante?.posto_graduacao ? `${solicitante.posto_graduacao} ` : ""}{solicitante?.nome_guerra || solicitante?.nome_completo || "Solicitante sem registro"}</h3>
-                            <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${solicitacao.status === "deferida" ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}`}>{solicitacao.status === "deferida" ? "Deferida" : "Indeferida"}</span>
+                            <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${solicitacao.status === "deferida" ? "bg-emerald-100 text-emerald-800" : solicitacao.status === "cancelada" ? "bg-slate-100 text-slate-700" : "bg-rose-100 text-rose-800"}`}>{solicitacao.status === "deferida" ? "Deferida" : solicitacao.status === "cancelada" ? "Cancelada pelo solicitante" : "Indeferida"}</span>
                             <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-800">{solicitacao.tipo === "dispensa" ? "Dispensa" : solicitacao.tipo === "inclusao_horas" ? "Inclusão de horas" : solicitacao.tipo === "folga" ? "Concessão de folgas" : "Outro tipo"}</span>
                           </div>
-                          <p className="mt-1 text-sm text-slate-600">Analisada em {solicitacao.analisada_em ? new Date(solicitacao.analisada_em).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" }) : "Sem registro"} · Responsável: {analisador ? `${analisador.posto_graduacao ? `${analisador.posto_graduacao} ` : ""}${analisador.nome_guerra || analisador.nome_completo || "Sem registro"}` : "Sem registro"}</p>
+                          <p className="mt-1 text-sm text-slate-600">{solicitacao.status === "cancelada" ? "Cancelada em" : "Analisada em"} {solicitacao.status === "cancelada" ? (solicitacao.cancelada_em ? new Date(solicitacao.cancelada_em).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" }) : "Sem registro") : (solicitacao.analisada_em ? new Date(solicitacao.analisada_em).toLocaleString("pt-BR", { timeZone: "America/Fortaleza" }) : "Sem registro")} · Responsável: {solicitacao.status === "cancelada" ? (policiaisPorId.get(solicitacao.cancelada_por)?.nome_guerra || "Solicitante sem registro") : (analisador ? `${analisador.posto_graduacao ? `${analisador.posto_graduacao} ` : ""}${analisador.nome_guerra || analisador.nome_completo || "Sem registro"}` : "Sem registro")}</p>
                           <p className="mt-1 line-clamp-2 text-sm text-slate-500">{solicitacao.parecer || "Sem registro de parecer."}</p>
                         </div>
                         <button type="button" aria-expanded={expandido} onClick={() => setHistoricoAdministrativoAberto(expandido ? "" : solicitacao.id)} className="inline-flex min-h-10 shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">

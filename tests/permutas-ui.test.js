@@ -192,6 +192,9 @@ test("Controle de Escala organiza seções semânticas, mantém cards recolhidos
   assert.ok(fonteDispensasEscala.includes("Dispensa em"));
   assert.ok(fonteDispensasEscala.includes("Autorizada por"));
   assert.ok(fonteDispensasEscala.includes("Aplicada por"));
+  assert.ok(fonteDispensasEscala.includes("Utilização de ${dispensa.quantidade_folgas_utilizadas ?? 1}"));
+  assert.ok(fonteDispensasEscala.includes("horas disponíveis no Banco de Horas"));
+  assert.ok(fonteDispensasEscala.includes("Duração da dispensa:"));
   assert.ok(fontePermutas.indexOf("titulo: \"Dispensas de serviço autorizadas\"") < fontePermutas.indexOf("titulo: \"Escalas pendentes\"") && fontePermutas.indexOf("titulo: \"Escalas pendentes\"") < fontePermutas.indexOf("titulo: \"Escalas pendentes fora do período\"") && fontePermutas.indexOf("titulo: \"Escalas pendentes fora do período\"") < fontePermutas.indexOf("titulo: \"Revisão necessária\"") && fontePermutas.indexOf("titulo: \"Revisão necessária\"") < fontePermutas.indexOf("titulo: \"Escalas aplicadas\""));
   assert.ok(fonteDispensasEscala.includes("Marcar como aplicada na escala"));
   assert.ok(fonteDispensasEscala.includes("Aplicação pendente"));
