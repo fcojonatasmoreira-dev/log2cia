@@ -14,6 +14,8 @@ export function obterPeriodoControleEscala(opcao, hoje, dataInicio = "", dataFim
   if (opcao === "amanha") return { inicio: amanha, fim: amanha, erro: "" };
   if (opcao === "3_dias") return { inicio: amanha, fim: deslocarData(amanha, 2), erro: "" };
   if (opcao === "7_dias") return { inicio: amanha, fim: deslocarData(amanha, 6), erro: "" };
+  if (opcao === "15_dias") return { inicio: amanha, fim: deslocarData(amanha, 14), erro: "" };
+  if (opcao === "30_dias") return { inicio: amanha, fim: deslocarData(amanha, 29), erro: "" };
   if (!dataInicio || !dataFim) return { inicio: "", fim: "", erro: "Informe as datas inicial e final do período." };
   if (!dataValida(dataInicio) || !dataValida(dataFim) || dataInicio > dataFim) {
     return { inicio: "", fim: "", erro: "Informe um período válido, com a data inicial até a data final." };
