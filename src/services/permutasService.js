@@ -57,6 +57,12 @@ export function atualizarServicoEscala(escala_id, operacao) {
   return request({ method: "POST", body: JSON.stringify({ acao: "controle_escala", escala_id, operacao }) });
 }
 
+export function retificarServicoEscala({ escala_id, data_servico, turno, horario_inicio, horario_fim, justificativa }) {
+  return request({ method: "POST", body: JSON.stringify({
+    acao: "controle_escala", operacao: "RETIFICAR", escala_id, data_servico, turno, horario_inicio, horario_fim, justificativa,
+  }) });
+}
+
 export function marcarDispensaAplicadaNaEscala(solicitacao_id, folga_unidade_id = null) {
   return request({ method: "POST", body: JSON.stringify({ acao: "controle_escala", operacao: "APLICAR_DISPENSA", solicitacao_id, folga_unidade_id }) });
 }

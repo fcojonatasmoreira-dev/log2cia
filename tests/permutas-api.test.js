@@ -83,6 +83,7 @@ async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInf
       });
       if (url.pathname.endsWith("permutas_servico_criar_v1")) return Response.json(PERMUTA_ID);
       if (url.pathname.endsWith("permutas_servico_escala_atualizar_v1")) return Response.json("APLICADA_NA_ESCALA");
+      if (url.pathname.endsWith("permutas_servico_escala_retificar_v1")) return Response.json({ data_servico: "2026-12-30", turno: "B", horario_inicio: "20:00:00", horario_fim: "06:00:00" });
       if (url.pathname.endsWith("permutas_servico_confirmar_v1") && erroRpc) return Response.json(erroRpc, { status: 409 });
       const status = url.pathname.endsWith("decidir_v2")
         ? (JSON.parse(init.body).p_deferir ? "DEFERIDA" : "INDEFERIDA")
@@ -222,7 +223,7 @@ async function executarListagem({ role = "oficial", query = {}, calendarioGrande
         return Response.json(manifestsGrandes.filter((item) => ids.includes(item.permuta_id)));
       }
       if (["/rest/v1/permutas_servico_confirmacoes", "/rest/v1/permutas_servico_historico"].includes(url.pathname)) return Response.json([]);
-      if (["/rest/v1/permutas_servico_escala", "/rest/v1/permutas_servico_escala_historico"].includes(url.pathname)) return Response.json([]);
+      if (["/rest/v1/permutas_servico_escala", "/rest/v1/permutas_servico_escala_historico", "/rest/v1/permutas_servico_escala_retificacoes"].includes(url.pathname)) return Response.json([]);
       if (url.pathname === "/rest/v1/policiais") return Response.json([]);
       return Response.json({ message: `Requisição inesperada: ${url.pathname}` }, { status: 404 });
     }
@@ -254,6 +255,7 @@ async function executarListagem({ role = "oficial", query = {}, calendarioGrande
       if (url.pathname === "/rest/v1/permutas_servico_escala_historico") return Response.json([
         { id: 1, escala_id: escalas[1].id, permuta_id: PERMUTA_ID, ator_id: QUARTO_ID, acao: "APLICADA", situacao_anterior: "PENDENTE_NA_ESCALA", situacao_nova: "APLICADA_NA_ESCALA", ocorrido_em: "2026-11-22T13:00:00Z" },
       ]);
+      if (url.pathname === "/rest/v1/permutas_servico_escala_retificacoes") return Response.json([]);
       if (url.pathname === "/rest/v1/permutas_servico") return Response.json([
         { id: PERMUTA_ID, tipo: "TROCA_RECIPROCA", status: "DEFERIDA", solicitante_id: ATOR_ID, destinatario_id: OUTRO_ID },
         { id: permutaSimplesId, tipo: "SUBSTITUICAO_SIMPLES", status: "DEFERIDA", solicitante_id: ATOR_ID, destinatario_id: OUTRO_ID },
@@ -827,6 +829,32 @@ test("Controle de Escala deriva o responsável da sessão e encaminha a operaç�
   assert.equal(resultado.status, 200);
   const chamada = resultado.chamadas.find((item) => item.path.endsWith("permutas_servico_escala_atualizar_v1"));
   assert.deepEqual(chamada.body, { p_escala_id: PERMUTA_ID, p_ator_id: ATOR_ID, p_acao: "APLICAR" });
+});
+
+test("Oficial administrativo pode retificar serviço deferido com ator derivado da sessão", async () => {
+  const escalaId = "70000000-0000-4000-8000-000000000021";
+  const resultado = await executar({ role: "oficial", modo: "administrativo", body: {
+    acao: "controle_escala", operacao: "RETIFICAR", escala_id: escalaId,
+    data_servico: "2026-12-30", turno: "B", horario_inicio: "20:00", horario_fim: "06:00",
+    justificativa: "Ajuste administrativo da escala", ator_id: OUTRO_ID,
+  } });
+  assert.equal(resultado.status, 200);
+  const chamada = resultado.chamadas.find((item) => item.path.endsWith("permutas_servico_escala_retificar_v1"));
+  assert.deepEqual(chamada.body, {
+    p_escala_id: escalaId, p_ator_id: ATOR_ID, p_data_servico: "2026-12-30",
+    p_turno: "B", p_horario_inicio: "20:00", p_horario_fim: "06:00", p_justificativa: "Ajuste administrativo da escala",
+  });
+});
+
+test("retificação exige autorização administrativa, justificativa e horários diferentes", async () => {
+  const base = { acao: "controle_escala", operacao: "RETIFICAR", escala_id: PERMUTA_ID, data_servico: "2026-12-30", turno: "B", horario_inicio: "20:00", horario_fim: "06:00", justificativa: "Correção" };
+  const negado = await executar({ role: "policial", modo: "administrativo", body: base });
+  assert.equal(negado.status, 403);
+  assert.equal(negado.chamadas.some((item) => item.path.endsWith("permutas_servico_escala_retificar_v1")), false);
+  const semJustificativa = await executar({ role: "p1", modo: "administrativo", body: { ...base, justificativa: "  " } });
+  assert.equal(semJustificativa.status, 400);
+  const horarioIgual = await executar({ role: "master", modo: "administrativo", body: { ...base, horario_fim: base.horario_inicio } });
+  assert.equal(horarioIgual.status, 400);
 });
 
 test("P1 confirma uma dispensa da própria unidade sem substituir o Oficial que autorizou", async () => {

@@ -122,6 +122,12 @@ export function podeAtualizarControleEscala(usuario) {
   return usuario?.modo_acesso !== "policial" && (usuario?.is_master === true || ["p1", "p1_escalante_servico_ordinario", "master"].includes(role));
 }
 
+export function podeRetificarServicoEscala(usuario) {
+  const role = String(usuario?.role || "").trim().toLowerCase();
+  return usuario?.modo_acesso === "administrativo"
+    && (usuario?.is_master === true || ["master", "oficial", "p1", "p1_escalante_servico_ordinario"].includes(role));
+}
+
 export function obterIdsMiniCalendariosAbertos(permutas, calendariosAbertos, { usuarioId, podeConsultarGeral }) {
   const ids = new Set();
   for (const permuta of permutas || []) {

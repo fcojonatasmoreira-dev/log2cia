@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../src/utils/permutasUi.js";
+import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala, podeRetificarServicoEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../src/utils/permutasUi.js";
 
 const fontePermutas = readFileSync(new URL("../src/pages/Permutas.jsx", import.meta.url), "utf8");
 const fonteDispensasEscala = readFileSync(new URL("../src/components/DispensasAutorizadasEscala.jsx", import.meta.url), "utf8");
@@ -175,7 +175,7 @@ test("Controle de Escala organiza seções semânticas, mantém cards recolhidos
   assert.ok(fontePermutas.includes("A escala não foi alterada automaticamente."));
   assert.match(fontePermutas, /useState\(\{ dispensas: true, pendentes: true \}\)/);
   assert.match(fontePermutas, /aria-label="Buscar policial por nome de guerra, matrícula ou numeral"/);
-  assert.match(fontePermutas, /Escalas pendentes fora do período/);
+  assert.match(fontePermutas, /Permutas pendentes em atraso/);
   assert.match(fontePermutas, /Revisão necessária/);
   assert.match(fonteSecaoControleEscala, /Mostrar.*serviços aplicados \(\$\{quantidade\}\)/);
   assert.match(fonteSecaoControleEscala, /aria-expanded=\{aberta\}/);
@@ -185,7 +185,7 @@ test("Controle de Escala organiza seções semânticas, mantém cards recolhidos
   assert.match(fontePermutas, /bg-\[#FEF3C7\] text-\[#92400E\]/);
   assert.match(fontePermutas, /indicadoresEscala\.revisao > 0 \? "border-rose-200 bg-rose-50 text-rose-900"/);
   assert.match(fontePermutas, /setSecoesControleEscalaAbertas\(\(atual\) => \(\{ \.\.\.atual, \[id\]: !atual\[id\] \}\)\)/);
-  assert.match(fontePermutas, /listasEscalaVisiveis\.anterioresERevisoes\.filter\(\(item\) => item\.situacao !== "REVISAO_NECESSARIA"\)/);
+  assert.match(fontePermutas, /listasEscalaVisiveis\.pendentesAtrasadas/);
   assert.match(fontePermutas, /listasEscalaVisiveis\.anterioresERevisoes\.filter\(\(item\) => item\.situacao === "REVISAO_NECESSARIA"\)/);
   assert.match(fontePermutas, /titulo: "Escalas aplicadas", itens: \[\.\.\.listasEscalaVisiveis\.aplicados, \.\.\.dispensasAplicadasVisiveis\]/);
   assert.match(fontePermutas, /policial\?\.matricula, policial\?\.numeral/);
@@ -201,7 +201,7 @@ test("Controle de Escala organiza seções semânticas, mantém cards recolhidos
   assert.ok(fonteDispensasEscala.includes("Utilização de ${dispensa.quantidade_folgas_utilizadas ?? 1}"));
   assert.ok(fonteDispensasEscala.includes("horas disponíveis no Banco de Horas"));
   assert.ok(fonteDispensasEscala.includes("Duração da dispensa:"));
-  assert.ok(fontePermutas.indexOf("titulo: \"Dispensas de serviço autorizadas\"") < fontePermutas.indexOf("titulo: \"Escalas pendentes\"") && fontePermutas.indexOf("titulo: \"Escalas pendentes\"") < fontePermutas.indexOf("titulo: \"Escalas pendentes fora do período\"") && fontePermutas.indexOf("titulo: \"Escalas pendentes fora do período\"") < fontePermutas.indexOf("titulo: \"Revisão necessária\"") && fontePermutas.indexOf("titulo: \"Revisão necessária\"") < fontePermutas.indexOf("titulo: \"Escalas aplicadas\""));
+  assert.ok(fontePermutas.indexOf("titulo: \"Dispensas de serviço autorizadas\"") < fontePermutas.indexOf("titulo: \"Escalas pendentes\"") && fontePermutas.indexOf("titulo: \"Escalas pendentes\"") < fontePermutas.indexOf("titulo: \"Permutas pendentes em atraso\"") && fontePermutas.indexOf("titulo: \"Permutas pendentes em atraso\"") < fontePermutas.indexOf("titulo: \"Revisão necessária\"") && fontePermutas.indexOf("titulo: \"Revisão necessária\"") < fontePermutas.indexOf("titulo: \"Escalas aplicadas\""));
   assert.ok(fonteDispensasEscala.includes("Marcar como aplicada na escala"));
   assert.ok(fonteDispensasEscala.includes("Aplicação pendente"));
   assert.ok(fontePermutas.includes("aplicacao_escala_status: resultado.aplicacao_escala_status"));
@@ -209,6 +209,26 @@ test("Controle de Escala organiza seções semânticas, mantém cards recolhidos
   assert.ok(fonteDispensasEscala.includes("aria-expanded={expandida}"));
   assert.ok(fonteDispensasEscala.includes("setExpandidas((atual)"));
   assert.ok(fontePermutas.includes("dataHojeFortaleza()"));
+});
+
+test("retificação administrativa conserva solicitação original e informa o serviço individual", () => {
+  assert.match(fontePermutas, /podeRetificarServicoEscala && item\.situacao === "PENDENTE_NA_ESCALA"/);
+  assert.match(fontePermutas, /Retificar serviço selecionado/);
+  assert.match(fontePermutas, /Em troca recíproca, o outro serviço permanece como está/);
+  assert.match(fontePermutas, /Histórico de retificações/);
+  assert.match(fontePermutas, /valores_anteriores/);
+  assert.match(fontePermutas, /valores_novos/);
+});
+
+test("retificação fica restrita a Master, Oficial e P1 no modo Administrativo", () => {
+  for (const role of ["master", "oficial", "p1", "p1_escalante_servico_ordinario"]) {
+    assert.equal(podeRetificarServicoEscala({ role, modo_acesso: "administrativo" }), true);
+  }
+  assert.equal(podeRetificarServicoEscala({ role: "policial", modo_acesso: "administrativo" }), false);
+  assert.equal(podeRetificarServicoEscala({ role: "oficial", modo_acesso: "policial" }), false);
+  assert.match(fontePermutas, /Retificar permuta/);
+  assert.match(fontePermutas, /A alteração vale somente para este serviço/);
+  assert.match(fontePermutas, /Justificativa/);
 });
 
 test("somente Oficial e Master podem decidir, e apenas enquanto aguardando análise", () => {

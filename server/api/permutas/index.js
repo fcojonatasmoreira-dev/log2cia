@@ -360,9 +360,10 @@ async function listarControleEscala(db, usuario, res, query = {}) {
   });
   const escalaIds = escalas.map((item) => item.id);
   if (!escalaIds.length) return res.status(200).json({ servicos: [], dispensas_autorizadas: dispensasAutorizadas, indicadores: { pendentes: 0, aplicados: 0, revisao: 0, total: 0, dispensas_autorizadas: dispensasAutorizadas.length } });
-  const [manifestacoes, historicoResult] = await Promise.all([
+  const [manifestacoes, historicoResult, retificacoesResult] = await Promise.all([
     buscarPorIdsPaginados(db, "permutas_servico_manifestacoes", "id", escalas.map((item) => item.manifestacao_id)),
     buscarPorIdsPaginados(db, "permutas_servico_escala_historico", "escala_id", escalaIds),
+    buscarPorIdsPaginados(db, "permutas_servico_escala_retificacoes", "escala_id", escalaIds),
   ]);
   const permutaIds = [...new Set((escalas || []).map((item) => item.permuta_id))];
   const [permutasData, confirmacoes, decisoes] = await Promise.all([
@@ -380,12 +381,15 @@ async function listarControleEscala(db, usuario, res, query = {}) {
     ...(manifestacoes || []).flatMap((item) => [item.policial_id, item.substituto_id]),
     ...escalas.map((item) => item.responsavel_id),
     ...historicoResult.map((item) => item.ator_id),
+    ...retificacoesResult.map((item) => item.ator_id),
     ...decisoes.map((item) => item.ator_id),
     ...dispensasAutorizadas.map((item) => item.aplicacao_escala_por),
   ].filter(Boolean))]);
   const policialPorId = new Map(policiais.map((item) => [item.id, item]));
   const historicoPorEscala = new Map();
   for (const item of historicoResult) historicoPorEscala.set(item.escala_id, [...(historicoPorEscala.get(item.escala_id) || []), { ...item, ator: policialPorId.get(item.ator_id) || null }]);
+  const retificacoesPorEscala = new Map();
+  for (const item of retificacoesResult) retificacoesPorEscala.set(item.escala_id, [...(retificacoesPorEscala.get(item.escala_id) || []), { ...item, ator: policialPorId.get(item.ator_id) || null }]);
   let servicos = escalas.flatMap((item) => {
     const manifestacao = manifestacaoPorId.get(item.manifestacao_id);
     const permuta = permutaPorId.get(item.permuta_id);
@@ -395,6 +399,7 @@ async function listarControleEscala(db, usuario, res, query = {}) {
       substituto: policialPorId.get(manifestacao.substituto_id) || null,
       responsavel: policialPorId.get(item.responsavel_id) || null,
       historico: historicoPorEscala.get(item.id) || [],
+      retificacoes: retificacoesPorEscala.get(item.id) || [],
       permuta: {
         ...permuta,
         solicitante: policialPorId.get(permuta.solicitante_id) || null,
@@ -585,8 +590,40 @@ async function executarAcao(db, usuario, body, res) {
     const role = String(usuario.role || "").trim().toLowerCase();
     const master = role === "master" || usuario.is_master === true;
     const p1 = ["p1", "p1_escalante_servico_ordinario"].includes(role);
-    if (usuario.modo_acesso !== "administrativo" || (!master && !p1)) return respostaErro(res, 403, "Somente P1 ou Master no modo Administrativo pode atualizar o Controle de Escala.");
     const operacao = texto(body.operacao);
+    const oficial = role === "oficial";
+    if (usuario.modo_acesso !== "administrativo" || (operacao === "RETIFICAR" ? (!master && !p1 && !oficial) : (!master && !p1))) {
+      return respostaErro(res, 403, operacao === "RETIFICAR"
+        ? "Somente Master, Oficial ou P1 no modo Administrativo pode retificar serviços."
+        : "Somente P1 ou Master no modo Administrativo pode atualizar o Controle de Escala.");
+    }
+    if (operacao === "RETIFICAR") {
+      const escalaId = texto(body.escala_id);
+      const dataServico = texto(body.data_servico);
+      const turno = texto(body.turno);
+      const horarioInicio = texto(body.horario_inicio);
+      const horarioFim = texto(body.horario_fim);
+      const justificativa = texto(body.justificativa);
+      if (!UUID_VALIDO.test(escalaId) || !dataIsoValida(dataServico) || !turno || turno.length > 80
+        || !/^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(horarioInicio)
+        || !/^([01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/.test(horarioFim) || horarioInicio === horarioFim
+        || justificativa.length < 3 || justificativa.length > 500) {
+        return respostaErro(res, 400, "Informe data, turno, horários diferentes e justificativa válida para a retificação.");
+      }
+      const { data, error } = await db.rpc("permutas_servico_escala_retificar_v1", {
+        p_escala_id: escalaId, p_ator_id: usuario.id, p_data_servico: dataServico,
+        p_turno: turno, p_horario_inicio: horarioInicio, p_horario_fim: horarioFim,
+        p_justificativa: justificativa,
+      });
+      if (error) {
+        if (error.code === "42501") return respostaErro(res, 403, "Seu perfil não pode retificar este serviço.");
+        if (error.code === "P0002") return respostaErro(res, 404, "Serviço não encontrado.");
+        if (["40001", "23505"].includes(error.code)) return respostaErro(res, 409, "O serviço mudou ou há conflito de escala. Atualize os dados e tente novamente.");
+        if (error.code === "22023") return respostaErro(res, 400, "Os dados informados para retificação são inválidos.");
+        throw error;
+      }
+      return res.status(200).json({ id: escalaId, retificado: true, valores: data });
+    }
     if (operacao === "APLICAR_DISPENSA") {
       const solicitacaoId = texto(body.solicitacao_id);
       if (!UUID_VALIDO.test(solicitacaoId)) return respostaErro(res, 400, "Identificador da solicitação inválido.");

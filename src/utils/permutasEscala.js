@@ -44,7 +44,7 @@ export function agruparServicosControleEscala(servicos) {
   return [...grupos].map(([data, itens]) => ({ data, servicos: itens }));
 }
 
-export function separarServicosControleEscala(servicos, periodo) {
+export function separarServicosControleEscala(servicos, periodo, hoje = "") {
   const dentroDoPeriodo = (item) => Boolean(periodo?.inicio && periodo?.fim)
     && item.manifestacao?.data_servico >= periodo.inicio
     && item.manifestacao?.data_servico <= periodo.fim;
@@ -53,6 +53,7 @@ export function separarServicosControleEscala(servicos, periodo) {
     && item.permuta?.status === "DEFERIDA";
   const aplicados = [];
   const pendentesPeriodo = [];
+  const pendentesAtrasadas = [];
   const anterioresERevisoes = [];
   const encerrados = [];
   const outros = [];
@@ -61,13 +62,15 @@ export function separarServicosControleEscala(servicos, periodo) {
     if (item.situacao === "REVISAO_NECESSARIA") anterioresERevisoes.push(item);
     else if (item.encerrada_em) encerrados.push(item);
     else if (item.situacao === "APLICADA_NA_ESCALA") aplicados.push(item);
+    else if (pendenciaAtiva(item) && hoje && String(item.manifestacao?.data_servico || "").slice(0, 10) < hoje) pendentesAtrasadas.push(item);
     else if (pendenciaAtiva(item) && dentroDoPeriodo(item)) pendentesPeriodo.push(item);
-    else if (pendenciaAtiva(item)) anterioresERevisoes.push(item);
+    else if (pendenciaAtiva(item)) outros.push(item);
     else outros.push(item);
   }
 
   return {
     pendentesPeriodo: ordenarServicos(pendentesPeriodo),
+    pendentesAtrasadas: ordenarServicos(pendentesAtrasadas),
     aplicados: ordenarServicos(aplicados),
     anterioresERevisoes: ordenarServicos(anterioresERevisoes),
     encerrados: ordenarServicos(encerrados),
