@@ -86,8 +86,10 @@ BEGIN
     IF SQLERRM='ASSERT_THIRD_PARTY_FOLGA_ACCEPTED' OR SQLERRM NOT LIKE '%FOLGA_INDISPONIVEL%' THEN RAISE; END IF;
   END;
 
+  EXECUTE 'SET LOCAL ROLE service_role';
   SELECT * INTO v_mov FROM public.utilizar_folga_banco_horas_audit_v1(
     v_p1,'p1',v_policial,'2026-12-21',9,'B',NULL,'Utilização administrativa sintética');
+  EXECUTE 'RESET ROLE';
   IF v_mov.tipo<>'utilizacao_folga' OR v_mov.horas_servico<>9 OR v_mov.quantidade_folgas<>1 OR v_mov.folga_unidade_id IS NULL THEN
     RAISE EXCEPTION 'ASSERT_ADMIN_USAGE_LINK_OR_SERVICE_DURATION';
   END IF;
@@ -95,8 +97,37 @@ BEGIN
      OR NOT EXISTS (SELECT 1 FROM public.banco_horas_folgas_unidades WHERE id=v_mov.folga_unidade_id AND situacao='utilizada') THEN
     RAISE EXCEPTION 'ASSERT_ADMIN_USAGE_UNIT_NOT_CONSUMED';
   END IF;
+  SELECT count(*) INTO v_count FROM public.banco_horas_movimentacoes WHERE policial_id=v_policial;
+  BEGIN
+    EXECUTE 'SET LOCAL ROLE anon';
+    PERFORM public.registrar_utilizacao_folga_banco_horas_v2(
+      v_policial,'2026-12-21',6,'A',NULL,'tentativa anônima com ator falsificado',v_oficial);
+    RAISE EXCEPTION 'ASSERT_ANON_RPC_EXECUTION_OR_IDENTITY_SPOOF_ACCEPTED';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+  EXECUTE 'RESET ROLE';
+  BEGIN
+    EXECUTE 'SET LOCAL ROLE authenticated';
+    PERFORM public.registrar_utilizacao_folga_banco_horas_v2(
+      v_policial,'2026-12-21',6,'A',NULL,'tentativa autenticada com ator falsificado',v_oficial);
+    RAISE EXCEPTION 'ASSERT_AUTHENTICATED_RPC_EXECUTION_OR_IDENTITY_SPOOF_ACCEPTED';
+  EXCEPTION WHEN insufficient_privilege THEN
+    NULL;
+  END;
+  EXECUTE 'RESET ROLE';
+  IF (SELECT count(*) FROM public.banco_horas_movimentacoes WHERE policial_id=v_policial)<>v_count THEN
+    RAISE EXCEPTION 'ASSERT_DENIED_RPC_CHANGED_BALANCE_OR_HISTORY';
+  END IF;
+  IF pg_catalog.has_function_privilege('anon','public.registrar_utilizacao_folga_banco_horas_v2(uuid,date,numeric,text,text,text,uuid)','EXECUTE')
+     OR pg_catalog.has_function_privilege('authenticated','public.registrar_utilizacao_folga_banco_horas_v2(uuid,date,numeric,text,text,text,uuid)','EXECUTE')
+     OR NOT pg_catalog.has_function_privilege('service_role','public.registrar_utilizacao_folga_banco_horas_v2(uuid,date,numeric,text,text,text,uuid)','EXECUTE') THEN
+    RAISE EXCEPTION 'ASSERT_RPC_PRIVILEGE_REVOCATION_OR_SERVICE_GRANT';
+  END IF;
+  EXECUTE 'SET LOCAL ROLE service_role';
   SELECT * INTO v_mov FROM public.registrar_utilizacao_folga_banco_horas_v2(
     v_policial,'2026-12-21',6,'A',NULL,NULL,v_p1);
+  EXECUTE 'RESET ROLE';
   IF v_mov.descricao<>'Utilização de 1 folga disponível no saldo de folgas'
      OR v_mov.folga_unidade_id IS NULL
      OR NOT EXISTS (SELECT 1 FROM public.banco_horas_folgas_unidades WHERE id=v_mov.folga_unidade_id AND situacao='utilizada') THEN
@@ -105,6 +136,8 @@ BEGIN
 
   SELECT * INTO v_solicitacao FROM public.solicitar_dispensa_folga_banco_horas_v1(
     v_policial,v_unidade,12,'2026-12-25','A',NULL,'compromisso familiar',NULL);
+  SET CONSTRAINTS bh_exigir_reserva_dispensa_folga_transicao_v1 IMMEDIATE;
+  SET CONSTRAINTS bh_exigir_reserva_dispensa_folga_transicao_v1 DEFERRED;
   IF (SELECT count(*) FROM public.banco_horas_movimentacoes WHERE solicitacao_id=v_solicitacao.id)<>0 THEN
     RAISE EXCEPTION 'ASSERT_RESERVATION_DEBITED_BEFORE_DECISION';
   END IF;
@@ -134,6 +167,8 @@ BEGIN
 
   SELECT * INTO v_solicitacao FROM public.solicitar_dispensa_folga_banco_horas_v1(
     v_policial,v_unidade_segunda,12,'2026-12-27','B',NULL,'cancelamento sintético',NULL);
+  SET CONSTRAINTS bh_exigir_reserva_dispensa_folga_transicao_v1 IMMEDIATE;
+  SET CONSTRAINTS bh_exigir_reserva_dispensa_folga_transicao_v1 DEFERRED;
   PERFORM public.cancelar_solicitacao_banco_horas_v1(v_solicitacao.id,v_policial);
   IF (SELECT status FROM public.banco_horas_solicitacoes WHERE id=v_solicitacao.id)<>'cancelada'
      OR NOT EXISTS (SELECT 1 FROM public.banco_horas_folgas_reservas WHERE solicitacao_id=v_solicitacao.id AND situacao='liberada' AND motivo_liberacao='cancelada')
@@ -143,6 +178,8 @@ BEGIN
 
   SELECT * INTO v_solicitacao FROM public.solicitar_dispensa_folga_banco_horas_v1(
     v_policial,v_unidade_segunda,12,'2026-12-28','B',NULL,'consumo da segunda unidade',NULL);
+  SET CONSTRAINTS bh_exigir_reserva_dispensa_folga_transicao_v1 IMMEDIATE;
+  SET CONSTRAINTS bh_exigir_reserva_dispensa_folga_transicao_v1 DEFERRED;
   PERFORM public.analisar_solicitacao_banco_horas_v3(v_solicitacao.id,'deferida',NULL,v_oficial);
 
   BEGIN

@@ -4,31 +4,16 @@ umask 077
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 container="log2cia-bh-folgas-test-$RANDOM-$$"
-test_migration="$(mktemp /dev/shm/log2cia-bh-folgas-migration.XXXXXX.sql)"
 race_a_err="$(mktemp /dev/shm/log2cia-bh-folgas-race-a.XXXXXX.log)"
 race_b_err="$(mktemp /dev/shm/log2cia-bh-folgas-race-b.XXXXXX.log)"
+guard_lock_err="$(mktemp /dev/shm/log2cia-bh-guard-lock.XXXXXX.log)"
+guard_install_err="$(mktemp /dev/shm/log2cia-bh-guard-install.XXXXXX.log)"
+guard_reject_err="$(mktemp /dev/shm/log2cia-bh-guard-reject.XXXXXX.log)"
 cleanup() {
   podman rm -f "$container" >/dev/null 2>&1 || true
-  rm -f "$test_migration" "$race_a_err" "$race_b_err"
+  rm -f "$race_a_err" "$race_b_err" "$guard_lock_err" "$guard_install_err" "$guard_reject_err"
 }
 trap cleanup EXIT
-
-python3 - "$root/supabase/manual/20261221_banco_horas_folgas_individuais_reservas.sql" "$test_migration" <<'PY'
-from pathlib import Path
-import sys
-
-source = Path(sys.argv[1]).read_text()
-target = """  IF md5(pg_catalog.pg_get_functiondef(v_v3)) <> 'ec67a6fc6d08b9a29c6b563cc5698a88'
-     OR md5(pg_catalog.pg_get_functiondef(v_v2)) <> 'f16208a015f3d33c2a1f43ff3f07c8ee' THEN
-    RAISE EXCEPTION 'BH_FOLGAS_RPC_FINGERPRINT_MISMATCH';
-  END IF;"""
-replacement = """  IF pg_catalog.pg_get_functiondef(v_v3) IS NULL OR pg_catalog.pg_get_functiondef(v_v2) IS NULL THEN
-    RAISE EXCEPTION 'BH_FOLGAS_TEST_RPC_MISSING';
-  END IF;"""
-if source.count(target) != 1:
-    raise SystemExit('BH_FOLGAS_TEST_FAILED|condition=fingerprint_guard_not_found_once')
-Path(sys.argv[2]).write_text(source.replace(target, replacement, 1))
-PY
 
 podman run --detach --name "$container" --network none \
   --tmpfs /dev/shm:rw,size=512m,mode=1777 \
@@ -52,26 +37,127 @@ filesystem="$(podman exec "$container" sh -c 'df -T "$PGDATA" | tail -n 1 | tr -
   echo 'BH_FOLGAS_TEST_FAILED|condition=isolation_or_postgres_version'; exit 1;
 }
 
-podman exec "$container" createdb -U postgres log2cia_bh_folgas_test
-podman exec -i "$container" psql -U postgres -d log2cia_bh_folgas_test -v ON_ERROR_STOP=1 < "$root/tests/postgres/fixture-banco-horas-folgas-individuais.sql" >/dev/null
-podman exec -i "$container" psql -U postgres -d log2cia_bh_folgas_test -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261221_banco_horas_dispensa_aplicacao_escala.sql" >/dev/null
-podman exec -i "$container" psql -U postgres -d log2cia_bh_folgas_test -v ON_ERROR_STOP=1 < "$test_migration" >/dev/null
-podman exec -i "$container" psql -U postgres -d log2cia_bh_folgas_test -v ON_ERROR_STOP=1 < "$root/tests/postgres/assert-banco-horas-folgas-individuais.sql"
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/tests/postgres/fixture-banco-horas-folgas-individuais.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261221_banco_horas_folgas_preflight.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261221_banco_horas_dispensa_aplicacao_escala.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261221_banco_horas_folgas_preflight.sql" >/dev/null
+
+# DDL barrier: hold a legacy relational write open, start guard installation,
+# and prove installation waits for that transaction to finish. No synthetic
+# business state is read or printed.
+guard_lock_sql="BEGIN; INSERT INTO public.banco_horas_solicitacoes(id,policial_id,tipo,horas_solicitadas,data_servico,turno,justificativa) VALUES ('20000000-0000-4000-8000-000000000098','10000000-0000-4000-8000-000000000003','inclusao_horas',1,'2026-12-22','A','barreira DDL sintética'); SELECT pg_catalog.pg_sleep(2); COMMIT"
+podman exec --env PGAPPNAME=bh_guard_writer "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "$guard_lock_sql" >/dev/null 2>"$guard_lock_err" &
+guard_lock_pid=$!
+sleep 0.3
+writer_active="$(podman exec "$container" psql -U postgres -d postgres -Atqc \
+  "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE datname='postgres' AND application_name='bh_guard_writer' AND state='active'")"
+[[ "$writer_active" == 1 ]] || {
+  writer_error_code="$(rg -o 'ERROR: [A-Za-z0-9_ ]+' "$guard_lock_err" | head -n 1 || true)"
+  echo "BH_FOLGAS_TEST_FAILED|condition=synthetic_writer_not_active_before_guard_ddl|writer=$writer_error_code"; exit 1;
+}
+guard_start="$(date +%s%N)"
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < "$root/supabase/manual/20261221_banco_horas_bloqueio_dispensa_folga_legada.sql" \
+  >/dev/null 2>"$guard_install_err" &
+guard_install_pid=$!
+sleep 0.5
+set +e
+wait "$guard_lock_pid"; guard_lock_status=$?
+wait "$guard_install_pid"; guard_install_status=$?
+set -e
+guard_elapsed_ms="$(( ($(date +%s%N) - guard_start) / 1000000 ))"
+if [[ "$guard_lock_status" != 0 || "$guard_install_status" != 0 || "$guard_elapsed_ms" -lt 1400 ]]; then
+  guard_error_code="$(rg -o 'BH_TRANSITION_GUARD_ABORT\|[a-z_]+' "$guard_install_err" | head -n 1 || true)"
+  guard_sql_error="$(rg -o 'ERROR: [A-Za-z0-9_ ]+' "$guard_install_err" | head -n 1 || true)"
+  guard_context="$(tail -n 4 "$guard_install_err" | tr '\n' ' ' | sed 's/[^A-Za-z0-9_ :.-]/?/g')"
+  echo "BH_FOLGAS_TEST_FAILED|condition=guard_ddl_barrier|elapsed_ms=$guard_elapsed_ms|writer_exit=$guard_lock_status|guard_exit=$guard_install_status|guard=$guard_error_code|sql=$guard_sql_error|context=$guard_context"; exit 1
+fi
+
+guard_meta="$(podman exec "$container" psql -U postgres -d postgres -Atqc \
+  "SELECT (t.tgdeferrable AND t.tginitdeferred AND t.tgenabled='O' AND p.prosecdef AND pg_catalog.pg_get_userbyid(p.proowner)='postgres' AND p.proconfig @> ARRAY['search_path=pg_catalog, pg_temp'])::text FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid WHERE t.tgrelid='public.banco_horas_solicitacoes'::regclass AND t.tgname='bh_exigir_reserva_dispensa_folga_transicao_v1' AND NOT t.tgisinternal")"
+[[ "$guard_meta" == "true" ]] || {
+  echo "BH_FOLGAS_TEST_FAILED|condition=guard_security_metadata|observed=$guard_meta"; exit 1;
+}
+if podman exec "$container" psql -U postgres -d postgres -Atqc \
+  "SELECT pg_catalog.has_function_privilege('anon','public.bh_exigir_reserva_dispensa_folga_transicao_v1()','EXECUTE') OR pg_catalog.has_function_privilege('authenticated','public.bh_exigir_reserva_dispensa_folga_transicao_v1()','EXECUTE') OR pg_catalog.has_function_privilege('service_role','public.bh_exigir_reserva_dispensa_folga_transicao_v1()','EXECUTE')" | rg -q '^t$'; then
+  echo 'BH_FOLGAS_TEST_FAILED|condition=guard_function_acl'; exit 1
+fi
+
+# An old pending folga request without a same-transaction reservation must fail
+# closed before M2 (its reservation relation is intentionally absent).
+legacy_insert_sql="BEGIN; INSERT INTO public.banco_horas_solicitacoes(id,policial_id,tipo,horas_solicitadas,data_servico,turno,justificativa,origem_dispensa,status) VALUES ('20000000-0000-4000-8000-000000000097','10000000-0000-4000-8000-000000000003','dispensa',12,'2026-12-23','A','legado sintético','folga','pendente'); SET CONSTRAINTS bh_exigir_reserva_dispensa_folga_transicao_v1 IMMEDIATE; COMMIT"
+set +e
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "$legacy_insert_sql" >/dev/null 2>"$guard_reject_err"
+legacy_insert_status=$?
+set -e
+if [[ "$legacy_insert_status" == 0 ]] || ! rg -q 'BH_FOLGA_RESERVA_OBRIGATORIA' "$guard_reject_err"; then
+  echo 'BH_FOLGAS_TEST_FAILED|condition=legacy_request_not_rejected_before_m2'; exit 1
+fi
+
+# A failed independent transaction cannot remove the committed guard.
+set +e
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  -c 'BEGIN; CREATE TABLE public.bh_guard_failure_probe(id integer); SELECT 1/0; COMMIT' >/dev/null 2>/dev/null
+guard_failure_status=$?
+set -e
+guard_present_after_failure="$(podman exec "$container" psql -U postgres -d postgres -Atqc \
+  "SELECT count(*) FROM pg_catalog.pg_trigger WHERE tgrelid='public.banco_horas_solicitacoes'::regclass AND tgname='bh_exigir_reserva_dispensa_folga_transicao_v1' AND NOT tgisinternal")"
+[[ "$guard_failure_status" != 0 && "$guard_present_after_failure" == 1 ]] || {
+  echo 'BH_FOLGAS_TEST_FAILED|condition=guard_not_persistent_after_failed_transaction'; exit 1;
+}
+
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261221_banco_horas_folgas_individuais_reservas.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261221_banco_horas_folgas_preflight.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261221_banco_horas_folgas_poscheck.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/tests/postgres/assert-banco-horas-folgas-individuais.sql"
+
+# The guard must reject the legacy path after M2 as well. A SECURITY DEFINER
+# wrapper simulates the service_role API route's privileged insert path.
+post_m2_legacy_sql="BEGIN; INSERT INTO public.banco_horas_solicitacoes(id,policial_id,tipo,horas_solicitadas,data_servico,turno,justificativa,origem_dispensa,status) VALUES ('20000000-0000-4000-8000-000000000096','10000000-0000-4000-8000-000000000003','dispensa',12,'2026-12-24','A','legado após M2 sintético','folga','pendente'); SET CONSTRAINTS bh_exigir_reserva_dispensa_folga_transicao_v1 IMMEDIATE; COMMIT"
+set +e
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "$post_m2_legacy_sql" >/dev/null 2>"$guard_reject_err"
+post_m2_insert_status=$?
+set -e
+if [[ "$post_m2_insert_status" == 0 ]] || ! rg -q 'BH_FOLGA_RESERVA_OBRIGATORIA' "$guard_reject_err"; then
+  echo 'BH_FOLGAS_TEST_FAILED|condition=legacy_request_not_rejected_after_m2'; exit 1
+fi
+
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  "CREATE FUNCTION public.bh_guard_secdef_probe() RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS \$\$ BEGIN INSERT INTO public.banco_horas_solicitacoes(id,policial_id,tipo,horas_solicitadas,data_servico,turno,justificativa,origem_dispensa,status) VALUES ('20000000-0000-4000-8000-000000000095','10000000-0000-4000-8000-000000000003','dispensa',12,'2026-12-25','A','secdef sintético','folga','pendente'); END; \$\$; ALTER FUNCTION public.bh_guard_secdef_probe() OWNER TO postgres; GRANT EXECUTE ON FUNCTION public.bh_guard_secdef_probe() TO service_role" >/dev/null
+set +e
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  'BEGIN; SET LOCAL ROLE service_role; SELECT public.bh_guard_secdef_probe(); SET CONSTRAINTS bh_exigir_reserva_dispensa_folga_transicao_v1 IMMEDIATE; COMMIT' >/dev/null 2>"$guard_reject_err"
+secdef_status=$?
+set -e
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  'DROP FUNCTION public.bh_guard_secdef_probe()' >/dev/null
+if [[ "$secdef_status" == 0 ]] || ! rg -q 'BH_FOLGA_RESERVA_OBRIGATORIA' "$guard_reject_err"; then
+  echo 'BH_FOLGAS_TEST_FAILED|condition=security_definer_bypass'; exit 1
+fi
+
+set +e
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  'SET ROLE service_role; ALTER TABLE public.banco_horas_solicitacoes DISABLE TRIGGER bh_exigir_reserva_dispensa_folga_transicao_v1' >/dev/null 2>"$guard_reject_err"
+disable_trigger_status=$?
+set -e
+if [[ "$disable_trigger_status" == 0 ]] || ! rg -q 'permission denied|must be owner' "$guard_reject_err"; then
+  echo 'BH_FOLGAS_TEST_FAILED|condition=service_role_disabled_guard'; exit 1
+fi
 
 race_grant_id='30000000-0000-4000-8000-000000000099'
-podman exec "$container" psql -U postgres -d log2cia_bh_folgas_test -v ON_ERROR_STOP=1 -c \
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
   "INSERT INTO public.banco_horas_movimentacoes(id,policial_id,tipo,horas,quantidade_folgas,descricao,registrado_por) VALUES ('$race_grant_id','10000000-0000-4000-8000-000000000003','concessao_folga',0,1,'Corrida sintética','10000000-0000-4000-8000-000000000002')" >/dev/null
-race_unit_id="$(podman exec "$container" psql -U postgres -d log2cia_bh_folgas_test -Atqc \
+race_unit_id="$(podman exec "$container" psql -U postgres -d postgres -Atqc \
   "SELECT id FROM public.banco_horas_folgas_unidades WHERE origem_movimentacao_uuid='$race_grant_id'")"
 [[ -n "$race_unit_id" ]] || { echo 'BH_FOLGAS_TEST_FAILED|condition=race_unit_missing'; exit 1; }
 
 race_sql_a="BEGIN; SELECT public.solicitar_dispensa_folga_banco_horas_v1('10000000-0000-4000-8000-000000000003','$race_unit_id',12,'2026-12-28','A',NULL,'corrida sintética A',NULL); SELECT pg_catalog.pg_sleep(1); COMMIT"
 race_sql_b="SELECT public.solicitar_dispensa_folga_banco_horas_v1('10000000-0000-4000-8000-000000000003','$race_unit_id',12,'2026-12-29','B',NULL,'corrida sintética B',NULL)"
 set +e
-podman exec "$container" psql -U postgres -d log2cia_bh_folgas_test -v ON_ERROR_STOP=1 -c "$race_sql_a" >/dev/null 2>"$race_a_err" &
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "$race_sql_a" >/dev/null 2>"$race_a_err" &
 race_a_pid=$!
 sleep 0.2
-podman exec "$container" psql -U postgres -d log2cia_bh_folgas_test -v ON_ERROR_STOP=1 -c "$race_sql_b" >/dev/null 2>"$race_b_err" &
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "$race_sql_b" >/dev/null 2>"$race_b_err" &
 race_b_pid=$!
 wait "$race_a_pid"; race_a_status=$?
 wait "$race_b_pid"; race_b_status=$?
@@ -80,4 +166,4 @@ if [[ "$race_a_status" != 0 || "$race_b_status" == 0 ]] || ! rg -q 'FOLGA_INDISP
   echo 'BH_FOLGAS_TEST_FAILED|condition=concurrent_single_unit_reservation'; exit 1
 fi
 
-echo 'BH_FOLGAS_POSTGRES17|status=PASS|sequence=dispensa_aplicacao+folgas_individuais|legacy_balance=preserved|concurrency=one_reservation|network=none|pgdata=tmpfs'
+echo 'BH_FOLGAS_POSTGRES17|status=PASS|sequence=dispensa_aplicacao+folgas_individuais|transition_guard=legacy_rejected_before_after_m2|ddl_barrier=waits_for_inflight_writer|secdef=guarded|service_role_cannot_disable=ok|legacy_balance=preserved|concurrency=one_reservation|network=none|pgdata=tmpfs'

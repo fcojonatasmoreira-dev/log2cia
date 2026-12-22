@@ -119,14 +119,227 @@ ALTER FUNCTION public.notificacoes_banco_horas_v1() OWNER TO postgres;
 CREATE TRIGGER notificacoes_banco_horas_v1 AFTER INSERT OR UPDATE OF status
 ON public.banco_horas_solicitacoes FOR EACH ROW EXECUTE FUNCTION public.notificacoes_banco_horas_v1();
 
-CREATE FUNCTION public.analisar_solicitacao_banco_horas_v3(uuid,text,text,uuid)
-RETURNS public.banco_horas_solicitacoes LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
-BEGIN RETURN NULL; END;
-$$;
-CREATE FUNCTION public.registrar_utilizacao_folga_banco_horas_v2(uuid,date,numeric,text,text,text,uuid)
-RETURNS public.banco_horas_movimentacoes LANGUAGE plpgsql SECURITY DEFINER SET search_path=public AS $$
-BEGIN RETURN NULL; END;
-$$;
+CREATE OR REPLACE FUNCTION public.analisar_solicitacao_banco_horas_v3(p_solicitacao_id uuid, p_status text, p_parecer text, p_analisada_por uuid)
+ RETURNS public.banco_horas_solicitacoes
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+    v_solicitacao public.banco_horas_solicitacoes;
+    v_disponiveis integer;
+BEGIN
+    IF p_status NOT IN ('deferida', 'indeferida') THEN
+        RAISE EXCEPTION 'STATUS_INVALIDO';
+    END IF;
+
+    SELECT *
+      INTO v_solicitacao
+      FROM public.banco_horas_solicitacoes
+     WHERE id = p_solicitacao_id
+     FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'SOLICITACAO_NAO_ENCONTRADA';
+    END IF;
+
+    IF v_solicitacao.status <> 'pendente' THEN
+        RAISE EXCEPTION 'SOLICITACAO_NAO_PENDENTE';
+    END IF;
+
+    IF p_status = 'indeferida'
+       AND length(trim(coalesce(p_parecer, ''))) = 0 THEN
+        RAISE EXCEPTION 'PARECER_OBRIGATORIO';
+    END IF;
+
+    -- Verifica a disponibilidade de folgas e evita análises
+    -- simultâneas concorrentes para o mesmo policial.
+    IF p_status = 'deferida'
+       AND v_solicitacao.tipo = 'dispensa'
+       AND v_solicitacao.origem_dispensa = 'folga' THEN
+
+        PERFORM pg_advisory_xact_lock(
+            hashtext(v_solicitacao.policial_id::text)
+        );
+
+        SELECT COALESCE(
+            SUM(
+                CASE
+                    WHEN tipo = 'concessao_folga'
+                        THEN quantidade_folgas
+                    WHEN tipo = 'utilizacao_folga'
+                        THEN -quantidade_folgas
+                    ELSE 0
+                END
+            ), 0
+        )::integer
+          INTO v_disponiveis
+          FROM public.banco_horas_movimentacoes
+         WHERE policial_id = v_solicitacao.policial_id;
+
+        IF v_disponiveis <= 0 THEN
+            RAISE EXCEPTION 'FOLGA_INDISPONIVEL';
+        END IF;
+    END IF;
+
+    UPDATE public.banco_horas_solicitacoes
+       SET status = p_status,
+           analisada_por = p_analisada_por,
+           analisada_em = now(),
+           parecer = NULLIF(trim(p_parecer), ''),
+           updated_at = now()
+     WHERE id = p_solicitacao_id;
+
+    IF p_status = 'deferida' THEN
+
+        IF v_solicitacao.tipo = 'inclusao_horas' THEN
+
+            INSERT INTO public.banco_horas_movimentacoes
+                (policial_id, tipo, horas, quantidade_folgas, descricao,
+                 data_referencia, turno, turno_descricao,
+                 solicitacao_id, registrado_por)
+            VALUES
+                (v_solicitacao.policial_id, 'credito',
+                 v_solicitacao.horas_solicitadas, 0,
+                 'Crédito de horas — solicitação deferida',
+                 v_solicitacao.data_servico, v_solicitacao.turno,
+                 v_solicitacao.turno_descricao,
+                 v_solicitacao.id, p_analisada_por);
+
+        ELSIF v_solicitacao.tipo = 'dispensa'
+          AND v_solicitacao.origem_dispensa = 'banco_horas' THEN
+
+            INSERT INTO public.banco_horas_movimentacoes
+                (policial_id, tipo, horas, quantidade_folgas, descricao,
+                 data_referencia, turno, turno_descricao,
+                 solicitacao_id, registrado_por)
+            VALUES
+                (v_solicitacao.policial_id, 'debito',
+                 v_solicitacao.horas_solicitadas, 0,
+                 'Dispensa de serviço — débito no Banco de Horas',
+                 v_solicitacao.data_servico, v_solicitacao.turno,
+                 v_solicitacao.turno_descricao,
+                 v_solicitacao.id, p_analisada_por);
+
+        ELSIF v_solicitacao.tipo = 'dispensa'
+          AND v_solicitacao.origem_dispensa = 'folga' THEN
+
+            INSERT INTO public.banco_horas_movimentacoes
+                (policial_id, tipo, horas, quantidade_folgas,
+                 horas_servico, descricao, data_referencia,
+                 turno, turno_descricao, solicitacao_id, registrado_por)
+            VALUES
+                (v_solicitacao.policial_id, 'utilizacao_folga', 0, 1,
+                 v_solicitacao.horas_solicitadas,
+                 'Dispensa de serviço — utilização de folga',
+                 v_solicitacao.data_servico, v_solicitacao.turno,
+                 v_solicitacao.turno_descricao,
+                 v_solicitacao.id, p_analisada_por);
+
+        ELSIF v_solicitacao.tipo = 'folga' THEN
+
+            INSERT INTO public.banco_horas_movimentacoes
+                (policial_id, tipo, horas, quantidade_folgas,
+                 descricao, solicitacao_id, registrado_por)
+            VALUES
+                (v_solicitacao.policial_id, 'concessao_folga', 0,
+                 v_solicitacao.quantidade_folgas,
+                 'Concessão de folga de serviço — solicitação deferida',
+                 v_solicitacao.id, p_analisada_por);
+
+        END IF;
+    END IF;
+
+    SELECT *
+      INTO v_solicitacao
+      FROM public.banco_horas_solicitacoes
+     WHERE id = p_solicitacao_id;
+
+    RETURN v_solicitacao;
+END;
+$function$;
+CREATE OR REPLACE FUNCTION public.registrar_utilizacao_folga_banco_horas_v2(p_policial_id uuid, p_data_referencia date, p_horas_servico numeric, p_turno text, p_turno_descricao text, p_descricao text, p_registrado_por uuid)
+ RETURNS public.banco_horas_movimentacoes
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+    v_disponiveis integer;
+    v_mov public.banco_horas_movimentacoes;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext(p_policial_id::text));
+
+    IF p_data_referencia IS NULL THEN
+        RAISE EXCEPTION 'DADOS_FOLGA_INVALIDOS';
+    END IF;
+
+    IF p_turno IS NOT NULL
+       AND p_turno NOT IN ('A', 'B', 'OUTRO') THEN
+        RAISE EXCEPTION 'TURNO_INVALIDO';
+    END IF;
+
+    IF p_turno = 'OUTRO'
+       AND length(trim(coalesce(p_turno_descricao, ''))) = 0 THEN
+        RAISE EXCEPTION 'TURNO_DESCRICAO_OBRIGATORIA';
+    END IF;
+
+    SELECT COALESCE(
+        SUM(
+            CASE
+                WHEN tipo = 'concessao_folga' THEN quantidade_folgas
+                WHEN tipo = 'utilizacao_folga' THEN -quantidade_folgas
+                ELSE 0
+            END
+        ),
+        0
+    )::integer
+    INTO v_disponiveis
+    FROM public.banco_horas_movimentacoes
+    WHERE policial_id = p_policial_id;
+
+    IF v_disponiveis <= 0 THEN
+        RAISE EXCEPTION 'FOLGA_INDISPONIVEL';
+    END IF;
+
+    INSERT INTO public.banco_horas_movimentacoes
+        (
+            policial_id,
+            tipo,
+            horas,
+            quantidade_folgas,
+            horas_servico,
+            descricao,
+            data_referencia,
+            turno,
+            turno_descricao,
+            registrado_por
+        )
+    VALUES
+        (
+            p_policial_id,
+            'utilizacao_folga',
+            0,
+            1,
+            NULL,
+            COALESCE(
+                NULLIF(trim(p_descricao), ''),
+                'Utilização de folga de serviço'
+            ),
+            p_data_referencia,
+            p_turno,
+            CASE
+                WHEN p_turno = 'OUTRO'
+                THEN trim(p_turno_descricao)
+                ELSE NULL
+            END,
+            p_registrado_por
+        )
+    RETURNING * INTO v_mov;
+
+    RETURN v_mov;
+END;
+$function$;
 CREATE FUNCTION public.registrar_movimentacao_banco_horas_audit_v1(uuid,text,jsonb)
 RETURNS public.banco_horas_movimentacoes LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
 BEGIN RETURN NULL; END;
@@ -177,7 +390,8 @@ ALTER FUNCTION public.conceder_folga_banco_horas_audit_v1(uuid,text,jsonb) OWNER
 ALTER FUNCTION public.utilizar_folga_banco_horas_audit_v1(uuid,text,uuid,date,numeric,text,text,text) OWNER TO postgres;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA public TO service_role;
 REVOKE EXECUTE ON FUNCTION public.analisar_solicitacao_banco_horas_v3(uuid,text,text,uuid) FROM PUBLIC,anon,authenticated;
-REVOKE EXECUTE ON FUNCTION public.registrar_utilizacao_folga_banco_horas_v2(uuid,date,numeric,text,text,text,uuid) FROM PUBLIC,anon,authenticated;
+REVOKE EXECUTE ON FUNCTION public.registrar_utilizacao_folga_banco_horas_v2(uuid,date,numeric,text,text,text,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.registrar_utilizacao_folga_banco_horas_v2(uuid,date,numeric,text,text,text,uuid) TO anon,authenticated;
 REVOKE EXECUTE ON FUNCTION public.registrar_movimentacao_banco_horas_audit_v1(uuid,text,jsonb) FROM PUBLIC,anon,authenticated;
 REVOKE EXECUTE ON FUNCTION public.editar_movimentacao_banco_horas_audit_v1(uuid,text,uuid,jsonb,text) FROM PUBLIC,anon,authenticated;
 REVOKE EXECUTE ON FUNCTION public.excluir_movimentacao_banco_horas_audit_v1(uuid,text,uuid,text) FROM PUBLIC,anon,authenticated;

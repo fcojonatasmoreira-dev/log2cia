@@ -33,16 +33,35 @@ BEGIN
      OR v_delete IS NULL OR v_grant IS NULL OR v_use IS NULL THEN
     RAISE EXCEPTION 'BH_FOLGAS_REQUIRED_RPC_MISSING';
   END IF;
-  IF md5(pg_catalog.pg_get_functiondef(v_v3)) <> 'ec67a6fc6d08b9a29c6b563cc5698a88'
-     OR md5(pg_catalog.pg_get_functiondef(v_v2)) <> 'f16208a015f3d33c2a1f43ff3f07c8ee' THEN
+  IF md5(pg_catalog.pg_get_functiondef(v_v3)) <> '8c328842e13d9e176646f596c56fa1a7'
+     OR md5(pg_catalog.pg_get_functiondef(v_v2)) <> '262a29c31bbb5dbcb116633209bb83ff' THEN
     RAISE EXCEPTION 'BH_FOLGAS_RPC_FINGERPRINT_MISMATCH';
   END IF;
   IF NOT pg_catalog.has_function_privilege('service_role',v_v3,'EXECUTE')
      OR NOT pg_catalog.has_function_privilege('service_role',v_v2,'EXECUTE')
+     OR NOT pg_catalog.has_function_privilege('anon',v_v2,'EXECUTE')
+     OR NOT pg_catalog.has_function_privilege('authenticated',v_v2,'EXECUTE')
      OR pg_catalog.has_function_privilege('anon',v_v3,'EXECUTE')
      OR pg_catalog.has_function_privilege('authenticated',v_v3,'EXECUTE')
-     OR pg_catalog.has_function_privilege('anon',v_v2,'EXECUTE')
-     OR pg_catalog.has_function_privilege('authenticated',v_v2,'EXECUTE') THEN
+     OR EXISTS (
+       SELECT 1
+       FROM (VALUES
+         (v_v2,ARRAY['anon','authenticated','postgres','service_role']::text[]),
+         (v_v3,ARRAY['postgres','service_role']::text[])
+       ) expected(function_oid,grantees)
+       JOIN pg_catalog.pg_proc p ON p.oid=expected.function_oid
+       LEFT JOIN LATERAL pg_catalog.aclexplode(
+         coalesce(p.proacl,pg_catalog.acldefault('f',p.proowner))
+       ) acl ON true
+       GROUP BY expected.function_oid,expected.grantees,p.proowner
+       HAVING pg_catalog.pg_get_userbyid(p.proowner)<>'postgres'
+          OR count(*)<>pg_catalog.cardinality(expected.grantees)
+          OR pg_catalog.array_agg(
+               CASE WHEN acl.grantee=0 THEN 'PUBLIC'::text ELSE pg_catalog.pg_get_userbyid(acl.grantee)::text END
+               ORDER BY CASE WHEN acl.grantee=0 THEN 'PUBLIC'::text ELSE pg_catalog.pg_get_userbyid(acl.grantee)::text END
+             )<>expected.grantees
+          OR pg_catalog.bool_or(acl.grantor<>p.proowner OR acl.privilege_type<>'EXECUTE' OR acl.is_grantable)
+     ) THEN
     RAISE EXCEPTION 'BH_FOLGAS_RPC_ACL_MISMATCH';
   END IF;
   IF NOT pg_catalog.has_function_privilege('service_role',v_register,'EXECUTE')
@@ -757,8 +776,10 @@ ALTER FUNCTION public.cancelar_solicitacao_banco_horas_v1(uuid,uuid) OWNER TO po
 
 REVOKE ALL ON FUNCTION public.solicitar_dispensa_folga_banco_horas_v1(uuid,uuid,numeric,date,text,text,text,text) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.cancelar_solicitacao_banco_horas_v1(uuid,uuid) FROM PUBLIC, anon, authenticated;
+REVOKE EXECUTE ON FUNCTION public.registrar_utilizacao_folga_banco_horas_v2(uuid,date,numeric,text,text,text,uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.solicitar_dispensa_folga_banco_horas_v1(uuid,uuid,numeric,date,text,text,text,text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.cancelar_solicitacao_banco_horas_v1(uuid,uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.registrar_utilizacao_folga_banco_horas_v2(uuid,date,numeric,text,text,text,uuid) TO service_role;
 
 COMMENT ON TABLE public.banco_horas_folgas_unidades IS
   'Unidades de folga identificáveis por UUID. Saldo antigo sem vínculo individual comprovável é explicitamente rotulado como origem não identificada.';
