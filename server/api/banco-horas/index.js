@@ -941,11 +941,6 @@ export default async function handler(req, res) {
 
         const policialId = texto(body.policial_id);
 
-        const horasServico =
-          body.horas_servico == null || body.horas_servico === ""
-            ? null
-            : numeroPositivo(body.horas_servico);
-
         const dataReferencia = texto(body.data_referencia);
 
         const turno =
@@ -955,18 +950,27 @@ export default async function handler(req, res) {
 
         const turnoDescricao = texto(body.turno_descricao);
         const descricao = texto(body.descricao);
+        // A v2 exige uma duração informativa. Ela não altera o saldo de horas:
+        // a movimentação de utilização grava horas=0 e consome uma folga.
+        // A/B e turno não informado usam 12h como valor convencional.
+        const horasServico = turno === "A" || turno === "B" || turno === null
+          ? 12
+          : body.horas_servico == null || body.horas_servico === ""
+            ? null
+            : numeroPositivo(body.horas_servico);
 
         if (
           !policialId ||
           !/^\d{4}-\d{2}-\d{2}$/.test(dataReferencia) ||
           !descricao ||
+          !horasServico ||
           (turno !== null && !["A", "B", "OUTRO"].includes(turno)) ||
           (turno === "OUTRO" && !turnoDescricao)
         ) {
           return respostaErro(
             res,
             400,
-            "Informe policial, data, justificativa e o turno. Se escolher Outros, descreva o turno.",
+            "Informe policial, data, duração do serviço e justificativa. Para A/B ou turno não informado são consideradas 12 horas; se escolher Outros, informe a duração e descreva o turno.",
           );
         }
 
@@ -989,6 +993,10 @@ export default async function handler(req, res) {
 
           if (error.message?.includes("TURNO_DESCRICAO_OBRIGATORIA")) {
             return respostaErro(res, 400, "Descreva o outro turno.");
+          }
+
+          if (error.message?.includes("DADOS_FOLGA_INVALIDOS")) {
+            return respostaErro(res, 400, "Informe uma duração de serviço válida para utilizar a folga.");
           }
 
           throw error;

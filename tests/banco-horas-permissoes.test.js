@@ -385,6 +385,63 @@ test("P1 executa as operações de gestão de Banco de Horas previstas no handle
   }
 });
 
+test("utilização manual de folga envia 12 horas para a RPC quando o turno é A ou B", async () => {
+  for (const turno of ["A", "B"]) {
+    const resultado = await executar({
+      role: "p1",
+      method: "POST",
+      body: {
+        acao: "utilizar_folga",
+        policial_id: "policial-2",
+        data_referencia: "2026-12-23",
+        turno,
+        horas_servico: 4,
+        descricao: "dispensa",
+      },
+    });
+    assert.equal(resultado.status, 201);
+    const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/utilizar_folga_banco_horas_audit_v1");
+    assert.equal(rpc.body.p_horas_servico, 12);
+    assert.equal(rpc.body.p_actor_id, "ator-1");
+    assert.equal(rpc.body.p_actor_role, "p1");
+  }
+});
+
+test("utilização de folga exige duração positiva para OUTRO antes de chamar a RPC", async () => {
+  const resultado = await executar({
+    role: "p1",
+    method: "POST",
+    body: {
+      acao: "utilizar_folga",
+      policial_id: "policial-2",
+      data_referencia: "2026-12-23",
+      turno: "OUTRO",
+      turno_descricao: "08h às 16h",
+      descricao: "dispensa",
+    },
+  });
+  assert.equal(resultado.status, 400);
+  assert.match(resultado.body.error, /duração do serviço/i);
+  assert.equal(resultado.chamadas.some(({ path }) => path === "/rest/v1/rpc/utilizar_folga_banco_horas_audit_v1"), false);
+});
+
+test("utilização de folga mantém turno não informado e envia duração compatível com a v2", async () => {
+  const resultado = await executar({
+    role: "p1",
+    method: "POST",
+    body: {
+      acao: "utilizar_folga",
+      policial_id: "policial-2",
+      data_referencia: "2026-12-23",
+      descricao: "dispensa",
+    },
+  });
+  assert.equal(resultado.status, 201);
+  const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/utilizar_folga_banco_horas_audit_v1");
+  assert.equal(rpc.body.p_turno, null);
+  assert.equal(rpc.body.p_horas_servico, 12);
+});
+
 test("Master e Oficial preservam os limites de escrita existentes", async () => {
   for (const acao of acoesGestao) {
     const master = await executar({ role: "master", ...acao });
