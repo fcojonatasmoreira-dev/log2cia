@@ -25,9 +25,25 @@ function texto(valor) {
   return typeof valor === "string" ? valor.trim() : "";
 }
 
+function origemFolgaExibicao(valor) {
+  const origem = texto(valor);
+  return !origem || origem === "Saldo anterior — origem não identificada" ? "Origem não registrada" : origem;
+}
+
 function numeroPositivo(valor) {
   const n = Number(valor);
   return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+async function buscarTodasPaginas(consultaPagina) {
+  const resultados = [];
+  for (let inicio = 0; ; inicio += 1000) {
+    const { data, error } = await consultaPagina(inicio, inicio + 999);
+    if (error) throw error;
+    const pagina = data || [];
+    resultados.push(...pagina);
+    if (pagina.length < 1000) return resultados;
+  }
 }
 
 function dataValida(valor) {
@@ -422,6 +438,76 @@ async function listarDispensasCalendario(db, usuario, res, query) {
   return res.status(200).json({ dispensas });
 }
 
+async function listarOpcoesFolgaDispensa(db, usuario, res, solicitacaoId) {
+  if (!PERFIS_GESTAO.includes(normalizarRole(usuario)) || usuario.modo_acesso !== "administrativo") {
+    return respostaErro(res, 403, "Somente a gestão no modo Administrativo pode consultar as folgas desta análise.");
+  }
+  if (!validarUuid(solicitacaoId)) return respostaErro(res, 400, "Identificador da solicitação inválido.");
+  const { data: solicitacao, error: erroSolicitacao } = await db.from("banco_horas_solicitacoes")
+    .select("id,policial_id,tipo,origem_dispensa,status")
+    .eq("id", solicitacaoId).maybeSingle();
+  if (erroSolicitacao) throw erroSolicitacao;
+  if (!solicitacao || solicitacao.tipo !== "dispensa" || solicitacao.origem_dispensa !== "folga") {
+    return respostaErro(res, 404, "Solicitação não encontrada.");
+  }
+  const { data: policial, error: erroPolicial } = await db.from("policiais")
+    .select("id,unidade").eq("id", solicitacao.policial_id).maybeSingle();
+  if (erroPolicial) throw erroPolicial;
+  if (!policial || !texto(usuario.unidade) || policial.unidade !== usuario.unidade) {
+    return respostaErro(res, 404, "Solicitação não encontrada.");
+  }
+  const { data: reserva, error: erroReserva } = await db.from("banco_horas_folgas_reservas")
+    .select("id,folga_unidade_id,situacao,indicada_por,indicada_em,identificada_por,identificada_em")
+    .eq("solicitacao_id", solicitacao.id).maybeSingle();
+  if (erroReserva) throw erroReserva;
+  if (!reserva || solicitacao.status !== "pendente" || reserva.situacao !== "reservada") {
+    return respostaErro(res, 409, "A solicitação não está pendente de análise de folga.");
+  }
+  const { data: unidades, error: erroUnidades } = await db.from("banco_horas_folgas_unidades")
+    .select("id,origem_descricao,data_concessao,concedida_por,legado,situacao")
+    .eq("policial_id", policial.id).eq("situacao", "disponivel")
+    .order("data_concessao", { ascending: true }).order("id", { ascending: true });
+  if (erroUnidades) throw erroUnidades;
+  const opcoesPorId = new Map((unidades || []).map((item) => [item.id, { ...item, reservada_para_solicitacao: false }]));
+  if (!opcoesPorId.has(reserva.folga_unidade_id)) {
+    const { data: unidadeReservada, error: erroUnidadeReservada } = await db.from("banco_horas_folgas_unidades")
+      .select("id,origem_descricao,data_concessao,concedida_por,legado,situacao")
+      .eq("id", reserva.folga_unidade_id).eq("policial_id", policial.id).maybeSingle();
+    if (erroUnidadeReservada) throw erroUnidadeReservada;
+    if (unidadeReservada) opcoesPorId.set(unidadeReservada.id, { ...unidadeReservada, reservada_para_solicitacao: true });
+  } else {
+    opcoesPorId.get(reserva.folga_unidade_id).reservada_para_solicitacao = true;
+  }
+  const opcoes = [...opcoesPorId.values()];
+  const idsResponsaveis = [...new Set(opcoes.map((item) => item.concedida_por).filter(Boolean))];
+  const { data: responsaveis, error: erroResponsaveis } = idsResponsaveis.length
+    ? await db.from("policiais").select("id,nome_guerra,posto_graduacao").in("id", idsResponsaveis)
+    : { data: [], error: null };
+  if (erroResponsaveis) throw erroResponsaveis;
+  const responsavelPorId = new Map((responsaveis || []).map((item) => [item.id, item]));
+  const movimentos = await buscarTodasPaginas((de, ate) => db.from("banco_horas_movimentacoes")
+    .select("tipo,quantidade_folgas").eq("policial_id", policial.id).range(de, ate));
+  const saldoFolgas = movimentos.reduce((total, item) => total
+    + (item.tipo === "concessao_folga" ? Number(item.quantidade_folgas || 0)
+      : item.tipo === "utilizacao_folga" ? -Number(item.quantidade_folgas || 0) : 0), 0);
+  return respostaPrivada(res, 200, {
+    solicitacao_id: solicitacao.id,
+    saldo_folgas: saldoFolgas,
+    unidade_reservada_id: reserva.folga_unidade_id,
+    indicada_por: reserva.indicada_por || null,
+    indicada_em: reserva.indicada_em || null,
+    folgas_disponiveis_lista: opcoes.map((item) => ({
+      id: item.id,
+      origem_descricao: origemFolgaExibicao(item.origem_descricao),
+      data_concessao: item.data_concessao || null,
+      legado: Boolean(item.legado),
+      situacao: item.situacao,
+      reservada_para_solicitacao: item.reservada_para_solicitacao,
+      responsavel: responsavelPorId.get(item.concedida_por) || null,
+    })),
+  });
+}
+
 export default async function handler(req, res) {
   try {
     const usuario = await usuarioAutenticado(req, res);
@@ -436,6 +522,9 @@ export default async function handler(req, res) {
       }
       if (texto(req.query?.acao) === "anexo_arquivo") {
         return await emitirArquivoAnexo(req, res, db, usuario);
+      }
+      if (texto(req.query?.acao) === "opcoes_folga_dispensa") {
+        return await listarOpcoesFolgaDispensa(db, usuario, res, texto(req.query?.solicitacao_id));
       }
       if (texto(req.query?.uso) === "permutas-calendario") {
         return await listarDispensasCalendario(db, usuario, res, req.query || {});
@@ -505,7 +594,7 @@ export default async function handler(req, res) {
           ...item,
           folga_unidade: unidade ? {
             id: unidade.id,
-            origem_descricao: unidade.origem_descricao || "Saldo anterior — origem não identificada",
+            origem_descricao: origemFolgaExibicao(unidade.origem_descricao),
             data_concessao: unidade.data_concessao || null,
             legado: Boolean(unidade.legado),
             situacao: unidade.situacao || null,
@@ -590,7 +679,7 @@ export default async function handler(req, res) {
             consumida_em: reserva.consumida_em,
             liberada_em: reserva.liberada_em,
             motivo_liberacao: reserva.motivo_liberacao,
-            origem_descricao: unidade?.origem_descricao || "Saldo anterior — origem não identificada",
+            origem_descricao: origemFolgaExibicao(unidade?.origem_descricao),
             data_concessao: unidade?.data_concessao || null,
             legado: Boolean(unidade?.legado),
             situacao_unidade: unidade?.situacao || null,
@@ -621,7 +710,7 @@ export default async function handler(req, res) {
         const responsavelPorId = new Map((responsaveis || []).map((item) => [item.id, item]));
         unidadesFolgaDisponiveis = (unidades || []).map((item) => ({
           id: item.id,
-          origem_descricao: item.origem_descricao || "Saldo anterior — origem não identificada",
+          origem_descricao: origemFolgaExibicao(item.origem_descricao),
           data_concessao: item.data_concessao || null,
           legado: Boolean(item.legado),
           responsavel: responsavelPorId.get(item.concedida_por) || null,
@@ -912,7 +1001,6 @@ export default async function handler(req, res) {
 
       const origemDispensa =
         tipo === "dispensa" ? texto(body.origem_dispensa) : null;
-      const folgaUnidadeId = texto(body.folga_unidade_id);
       const eDispensaFolga = tipo === "dispensa" && origemDispensa === "folga";
 
       const eFolga = tipo === "folga";
@@ -965,10 +1053,6 @@ export default async function handler(req, res) {
         );
       }
 
-      if (eDispensaFolga && !validarUuid(folgaUnidadeId)) {
-        return respostaErro(res, 400, "Selecione uma folga disponível para a dispensa.");
-      }
-
       if (tipo === "inclusao_horas" && !ocorrencia) {
         return respostaErro(
           res,
@@ -980,7 +1064,7 @@ export default async function handler(req, res) {
       if (eDispensaFolga) {
         const { data, error } = await db.rpc("solicitar_dispensa_folga_banco_horas_v1", {
           p_actor_id: usuario.id,
-          p_folga_unidade_id: folgaUnidadeId,
+          p_folga_unidade_id: null,
           p_horas_solicitadas: horas,
           p_data_servico: dataServico,
           p_turno: turno,
@@ -989,7 +1073,7 @@ export default async function handler(req, res) {
           p_numero_ocorrencia: ocorrencia || null,
         });
         if (error) {
-          if (error.message?.includes("FOLGA_INDISPONIVEL")) return respostaErro(res, 409, "A folga selecionada foi utilizada ou reservada por outra solicitação. Atualize a lista.");
+          if (error.message?.includes("FOLGA_INDISPONIVEL")) return respostaErro(res, 409, "O saldo de folgas foi reservado por outra solicitação. Atualize o Banco de Horas.");
           if (error.message?.includes("DADOS_DISPENSA_INVALIDOS")) return respostaErro(res, 400, "Os dados da dispensa são inválidos.");
           throw error;
         }
@@ -1021,6 +1105,37 @@ export default async function handler(req, res) {
 
     if (req.method === "PATCH") {
       const body = req.body;
+
+      if (body?.acao === "indicar_folga_dispensa") {
+        if (!PERFIS_GESTAO.includes(normalizarRole(usuario)) || usuario.modo_acesso !== "administrativo") {
+          return respostaErro(res, 403, "Somente a gestão no modo Administrativo pode indicar a folga da dispensa.");
+        }
+        const solicitacaoId = texto(body.solicitacao_id);
+        const folgaUnidadeId = body.folga_unidade_id == null || body.folga_unidade_id === "" ? null : texto(body.folga_unidade_id);
+        if (!validarUuid(solicitacaoId) || (folgaUnidadeId && !validarUuid(folgaUnidadeId))) {
+          return respostaErro(res, 400, "Identificador da solicitação ou da folga inválido.");
+        }
+        const { data: solicitacaoEscopo, error: erroEscopo } = await db.from("banco_horas_solicitacoes")
+          .select("id,policial_id").eq("id", solicitacaoId).maybeSingle();
+        if (erroEscopo) throw erroEscopo;
+        if (!solicitacaoEscopo) return respostaErro(res, 404, "Solicitação não encontrada.");
+        const { data: policialEscopo, error: erroPolicialEscopo } = await db.from("policiais")
+          .select("id").eq("id", solicitacaoEscopo.policial_id).eq("unidade", usuario.unidade).maybeSingle();
+        if (erroPolicialEscopo) throw erroPolicialEscopo;
+        if (!policialEscopo) return respostaErro(res, 404, "Solicitação não encontrada.");
+        const { data, error } = await db.rpc("indicar_folga_dispensa_banco_horas_v1", {
+          p_solicitacao_id: solicitacaoId,
+          p_folga_unidade_id: folgaUnidadeId,
+          p_ator_id: usuario.id,
+        });
+        if (error) {
+          if (error.message?.includes("FOLGA_INDISPONIVEL")) return respostaErro(res, 409, "A folga não está mais disponível. Atualize a lista.");
+          if (error.message?.includes("SOLICITACAO_NAO_PENDENTE")) return respostaErro(res, 409, "A solicitação já foi analisada.");
+          if (error.message?.includes("ATOR_NAO_AUTORIZADO")) return respostaErro(res, 403, "Seu perfil não pode indicar a folga.");
+          throw error;
+        }
+        return respostaPrivada(res, 200, { sucesso: true, reserva: rpcLinha(data) });
+      }
 
       if (body?.acao === "editar_movimentacao") {
         if (!["master", "p1"].includes(normalizarRole(usuario))) {

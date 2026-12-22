@@ -166,4 +166,29 @@ if [[ "$race_a_status" != 0 || "$race_b_status" == 0 ]] || ! rg -q 'FOLGA_INDISP
   echo 'BH_FOLGAS_TEST_FAILED|condition=concurrent_single_unit_reservation'; exit 1
 fi
 
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < "$root/supabase/manual/20261222_banco_horas_folga_selecao_flexivel.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < "$root/tests/postgres/assert-banco-horas-folga-selecao-flexivel.sql"
+
+# M3 must serialize two requests that do not name a particular unit. A single
+# synthetic grant can back only one request; the second must fail after the
+# first commits its reservation.
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO public.policiais(id,role) VALUES ('10000000-0000-4000-8000-000000000005','policial')" >/dev/null
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  "SELECT public.conceder_folga_banco_horas_audit_v1('10000000-0000-4000-8000-000000000002','p1',pg_catalog.jsonb_build_object('policial_id','10000000-0000-4000-8000-000000000005','quantidade_folgas',1,'descricao','Corrida de solicitação sintética','data_referencia','2026-12-22'))" >/dev/null
+null_race_a="BEGIN; SELECT public.solicitar_dispensa_folga_banco_horas_v1('10000000-0000-4000-8000-000000000005',NULL,12,'2026-12-31','A',NULL,'corrida sem unidade A',NULL); SELECT pg_catalog.pg_sleep(1); COMMIT"
+null_race_b="SELECT public.solicitar_dispensa_folga_banco_horas_v1('10000000-0000-4000-8000-000000000005',NULL,12,'2027-01-01','B',NULL,'corrida sem unidade B',NULL)"
+set +e
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "$null_race_a" >/dev/null 2>"$race_a_err" & null_race_a_pid=$!
+sleep 0.2
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "$null_race_b" >/dev/null 2>"$race_b_err" & null_race_b_pid=$!
+wait "$null_race_a_pid"; null_race_a_status=$?
+wait "$null_race_b_pid"; null_race_b_status=$?
+set -e
+if [[ "$null_race_a_status" != 0 || "$null_race_b_status" == 0 ]] || ! rg -q 'FOLGA_INDISPONIVEL' "$race_b_err"; then
+  echo 'BH_FOLGA_FLEX_FAILED|condition=concurrent_null_unit_reservation'; exit 1
+fi
+
 echo 'BH_FOLGAS_POSTGRES17|status=PASS|sequence=dispensa_aplicacao+folgas_individuais|transition_guard=legacy_rejected_before_after_m2|ddl_barrier=waits_for_inflight_writer|secdef=guarded|service_role_cannot_disable=ok|legacy_balance=preserved|concurrency=one_reservation|network=none|pgdata=tmpfs'

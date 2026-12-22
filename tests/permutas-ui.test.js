@@ -191,6 +191,12 @@ test("Controle de Escala organiza seções semânticas, mantém cards recolhidos
   assert.match(fontePermutas, /policial\?\.matricula, policial\?\.numeral/);
   assert.ok(fonteDispensasEscala.includes("Dispensa em"));
   assert.ok(fonteDispensasEscala.includes("Autorizada por"));
+  assert.ok(fonteDispensasEscala.includes("Responsável pela dispensa:"));
+  assert.ok(fonteDispensasEscala.includes("Folga cadastrada por:"));
+  assert.ok(fonteDispensasEscala.includes("Folga cadastrada em:"));
+  assert.doesNotMatch(fonteDispensasEscala, /Copiar descrição para a escala/);
+  assert.match(fonteDispensasEscala, /folga_indicada_por/);
+  assert.match(fonteDispensasEscala, /Selecione a folga utilizada antes de confirmar a aplicação/);
   assert.ok(fonteDispensasEscala.includes("Aplicada por"));
   assert.ok(fonteDispensasEscala.includes("Utilização de ${dispensa.quantidade_folgas_utilizadas ?? 1}"));
   assert.ok(fonteDispensasEscala.includes("horas disponíveis no Banco de Horas"));

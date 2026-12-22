@@ -1,8 +1,8 @@
 export function textoOpcaoFolgaDispensa(quantidade) {
   const total = Math.max(0, Number(quantidade) || 0);
   if (total === 0) return "Nenhuma folga disponível";
-  if (total === 1) return "Selecionar uma folga disponível";
-  return `Selecionar uma folga (${total} disponíveis)`;
+  if (total === 1) return "Abater do saldo de folgas (1 disponível)";
+  return `Abater do saldo de folgas (${total} disponíveis)`;
 }
 
 export function valorHorasFormularioBancoHoras(tipo, horas) {
@@ -18,8 +18,6 @@ export function validarSolicitacaoBancoHoras({
   justificativa,
   ocorrencia,
   horas,
-  origemDispensa,
-  folgaUnidadeId,
 }) {
   if (tipo === "folga") {
     if (!dataFatoFolga || !justificativa?.trim() || !ocorrencia?.trim()) {
@@ -38,10 +36,6 @@ export function validarSolicitacaoBancoHoras({
     }
   }
 
-  if (tipo === "dispensa" && origemDispensa === "folga" && !folgaUnidadeId) {
-    return "Selecione qual folga disponível deseja utilizar.";
-  }
-
   if (
     tipo === "inclusao_horas" &&
     (!Number.isFinite(Number(horas)) || Number(horas) <= 0 || !ocorrencia?.trim())
@@ -57,7 +51,6 @@ export function montarPayloadSolicitacaoBancoHoras({
   origemDispensa,
   horas,
   quantidadeFolgas,
-  folgaUnidadeId,
   dataFatoFolga,
   dataServico,
   turno,
@@ -68,7 +61,7 @@ export function montarPayloadSolicitacaoBancoHoras({
   return {
     tipo,
     origem_dispensa: tipo === "dispensa" ? origemDispensa : null,
-    folga_unidade_id: tipo === "dispensa" && origemDispensa === "folga" ? folgaUnidadeId : null,
+    folga_unidade_id: null,
     horas_solicitadas:
       tipo === "folga" ? 0 : tipo === "dispensa" ? 12 : Number(horas),
     quantidade_folgas: tipo === "folga" ? Number(quantidadeFolgas) : 0,

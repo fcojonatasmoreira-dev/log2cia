@@ -11,7 +11,6 @@ import {
 } from "../utils/bancoHorasSolicitacao";
 import { solicitarRevalidacaoSessao } from "../services/sessionService";
 import AnexoSolicitacao from "../components/banco-horas/AnexoSolicitacao.jsx";
-import SelecaoFolgaDispensa from "../components/banco-horas/SelecaoFolgaDispensa.jsx";
 
 const dataBR = (valor) => {
   if (!valor) return "—";
@@ -52,7 +51,6 @@ export default function BancoHorasPolicial({ user }) {
   const [enviando, setEnviando] = useState(false);
   const [tipo, setTipo] = useState("inclusao_horas");
   const [origemDispensa, setOrigemDispensa] = useState("banco_horas");
-  const [folgaUnidadeId, setFolgaUnidadeId] = useState("");
   const [cancelandoId, setCancelandoId] = useState("");
   const [horas, setHoras] = useState("");
   const [quantidadeFolgas, setQuantidadeFolgas] = useState("1");
@@ -114,8 +112,6 @@ export default function BancoHorasPolicial({ user }) {
       justificativa,
       ocorrencia,
       horas,
-      origemDispensa,
-      folgaUnidadeId,
     });
     if (mensagemValidacao) {
       setErro(mensagemValidacao);
@@ -132,7 +128,6 @@ export default function BancoHorasPolicial({ user }) {
           origemDispensa,
           horas,
           quantidadeFolgas,
-          folgaUnidadeId,
           dataFatoFolga,
           dataServico,
           turno,
@@ -154,7 +149,6 @@ export default function BancoHorasPolicial({ user }) {
       setFormAberto(false);
       setTipo("inclusao_horas");
       setOrigemDispensa("banco_horas");
-      setFolgaUnidadeId("");
       setHoras("");
       setQuantidadeFolgas("1");
       setDataFatoFolga("");
@@ -296,7 +290,6 @@ export default function BancoHorasPolicial({ user }) {
                   if (v === "dispensa") setHoras("");
                   else if (v === "folga") setHoras("");
                   setOrigemDispensa("banco_horas");
-                  setFolgaUnidadeId("");
                   setTurno(v === "folga" ? "" : "A");
                   setTurnoDescricao("");
                   setQuantidadeFolgas("1");
@@ -381,7 +374,6 @@ export default function BancoHorasPolicial({ user }) {
                       value={origemDispensa}
                       onChange={(e) => {
                         setOrigemDispensa(e.target.value);
-                        setFolgaUnidadeId("");
                       }}
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
                     >
@@ -398,14 +390,9 @@ export default function BancoHorasPolicial({ user }) {
                   </div>
                 )}
                 {tipo === "dispensa" && origemDispensa === "folga" && (
-                  <div className="sm:col-span-2">
-                    <SelecaoFolgaDispensa
-                      unidades={dados.unidadesFolgaDisponiveis}
-                      valor={folgaUnidadeId}
-                      onChange={setFolgaUnidadeId}
-                      disabled={enviando}
-                    />
-                  </div>
+                  <p className="sm:col-span-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                    Uma folga será reservada para esta solicitação. A unidade poderá ser definida pelo Oficial ou pelo escalante antes da aplicação na escala.
+                  </p>
                 )}
               </>
             )}
@@ -561,9 +548,9 @@ export default function BancoHorasPolicial({ user }) {
                 )}
                 {s.tipo === "dispensa" && s.origem_dispensa === "folga" && s.reserva_folga && (
                   <div className="rounded-lg border border-emerald-100 bg-emerald-50 p-3 text-sm text-emerald-950">
-                    <p><span className="font-semibold">Folga selecionada:</span> {s.reserva_folga.origem_descricao || "Saldo anterior — origem não identificada"}</p>
+                    <p><span className="font-semibold">Folga vinculada:</span> {s.reserva_folga.origem_descricao || "Origem não registrada"}</p>
                     <p className="mt-1 text-xs">Concessão: {dataBR(s.reserva_folga.data_concessao)} · Situação: {s.reserva_folga.situacao_label}</p>
-                    <p className="mt-1 text-xs">Concedida por: {s.reserva_folga.responsavel?.nome_guerra || "Responsável não registrado"}</p>
+                    <p className="mt-1 text-xs">Folga cadastrada por: {s.reserva_folga.responsavel?.nome_guerra || "Responsável não registrado"}</p>
                     {!!s.reserva_folga.historico?.length && <ol className="mt-3 space-y-1 border-t border-emerald-200 pt-2 text-xs">
                       {s.reserva_folga.historico.map((evento) => <li key={evento.id}>
                         {evento.situacao_anterior ? `${evento.situacao_anterior} → ` : "Registro inicial: "}{evento.situacao_nova} · {dataHoraBR(evento.ocorrido_em)} · {evento.responsavel?.nome_guerra || "Responsável não registrado"}{evento.motivo ? ` — ${evento.motivo}` : ""}
@@ -645,7 +632,7 @@ export default function BancoHorasPolicial({ user }) {
                     </td>
                     <td className="min-w-64 p-3">
                       {m.descricao || "—"}
-                      {m.tipo === "utilizacao_folga" && <p className="mt-1 text-xs text-slate-600">Folga: {m.folga_unidade?.origem_descricao || "Origem individual não registrada neste movimento histórico"}{m.folga_unidade?.data_concessao ? ` · Concedida em ${dataBR(m.folga_unidade.data_concessao)}` : ""}{m.folga_unidade?.responsavel?.nome_guerra ? ` · Por ${m.folga_unidade.responsavel.nome_guerra}` : ""}</p>}
+                      {m.tipo === "utilizacao_folga" && <p className="mt-1 text-xs text-slate-600">Folga: {m.folga_unidade?.origem_descricao || "Origem não registrada neste movimento histórico"}{m.folga_unidade?.data_concessao ? ` · Folga cadastrada em ${dataBR(m.folga_unidade.data_concessao)}` : ""}{m.folga_unidade?.responsavel?.nome_guerra ? ` · Folga cadastrada por ${m.folga_unidade.responsavel.nome_guerra}` : ""}</p>}
                       {m.turno ? (
                         <span className="ml-2 text-xs text-slate-500">
                           Turno {m.turno}

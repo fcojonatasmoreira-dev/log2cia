@@ -38,7 +38,7 @@ function resposta() {
   };
 }
 
-async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1", movimentacoesTeste = [], auditoriaTeste = [], solicitacoesTeste = [], unidadesTeste = [], reservasTeste = [] }) {
+async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1", movimentacoesTeste = [], auditoriaTeste = [], solicitacoesTeste = [], unidadesTeste = [], reservasTeste = [], policialUnidadeEscopo = true }) {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -60,17 +60,23 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
     });
 
     if (url.pathname === "/rest/v1/policiais") {
+      if (url.searchParams.get("select") === "id,unidade") {
+        return Response.json({ id: "10000000-0000-4000-8000-000000000003", unidade: policialUnidadeEscopo ? "Unidade sintética" : "Outra unidade" });
+      }
       if ((url.searchParams.get("id") || "").startsWith("in.")) {
         return Response.json([{
           id: actorId,
           nome_guerra: "SD Teste",
           posto_graduacao: "SD PM",
+          unidade: "Unidade sintética",
         }]);
       }
+      if (url.searchParams.has("unidade") && !policialUnidadeEscopo) return Response.json(null);
       return Response.json({
         id: actorId,
         auth_version: 0,
         role,
+        unidade: "Unidade sintética",
         credencial_provisionada: true,
         primeiro_acesso: false,
       });
@@ -148,7 +154,7 @@ test("solicitação pessoal do Banco de Horas exige modo Policial também na API
   assert.ok(policial.chamadas.some(({ path }) => path === "/rest/v1/banco_horas_solicitacoes"));
 });
 
-test("API reserva a unidade de folga selecionada atomicamente ao solicitar dispensa", async () => {
+test("API reserva atomicamente uma unidade sem aceitar escolha individual do policial", async () => {
   const resultado = await executar({
     role: "policial",
     modo: "policial",
@@ -168,12 +174,12 @@ test("API reserva a unidade de folga selecionada atomicamente ao solicitar dispe
   assert.equal(resultado.status, 201);
   const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_v1");
   assert.ok(rpc, "solicitação e reserva precisam ser feitas numa única RPC");
-  assert.equal(rpc.body.p_folga_unidade_id, "10000000-0000-4000-8000-000000000001");
+  assert.equal(rpc.body.p_folga_unidade_id, null);
   assert.equal(rpc.body.p_turno, "OUTRO");
   assert.equal(rpc.body.p_turno_descricao, "ahf");
 });
 
-test("API rejeita dispensa por folga sem UUID de unidade selecionada", async () => {
+test("API aceita dispensa por folga sem UUID individual e reserva pela RPC", async () => {
   const resultado = await executar({
     role: "policial",
     modo: "policial",
@@ -189,8 +195,38 @@ test("API rejeita dispensa por folga sem UUID de unidade selecionada", async () 
     },
   });
 
-  assert.equal(resultado.status, 400);
-  assert.equal(resultado.chamadas.some(({ path }) => path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_v1"), false);
+  assert.equal(resultado.status, 201);
+  const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_v1");
+  assert.equal(rpc.body.p_folga_unidade_id, null);
+});
+
+test("só gestão administrativa da unidade consulta saldo e unidades da solicitação pendente", async () => {
+  const solicitacao = { id: "10000000-0000-4000-8000-000000000031", policial_id: "10000000-0000-4000-8000-000000000003", tipo: "dispensa", origem_dispensa: "folga", status: "pendente" };
+  const reserva = { id: "10000000-0000-4000-8000-000000000032", solicitacao_id: solicitacao.id, folga_unidade_id: "10000000-0000-4000-8000-000000000033", situacao: "reservada", indicada_por: null, indicada_em: null };
+  const base = { method: "GET", query: { acao: "opcoes_folga_dispensa", solicitacao_id: solicitacao.id }, actorId: "10000000-0000-4000-8000-000000000001", solicitacoesTeste: [solicitacao], reservasTeste: [reserva], unidadesTeste: [
+    { id: reserva.folga_unidade_id, policial_id: solicitacao.policial_id, origem_descricao: "Origem não registrada", data_concessao: null, legado: true, situacao: "reservada" },
+  ] };
+  const negado = await executar({ ...base, role: "policial", modo: "policial" });
+  assert.equal(negado.status, 403);
+  const gestor = await executar({ ...base, role: "p1", modo: "administrativo", movimentacoesTeste: [{ tipo: "concessao_folga", quantidade_folgas: 2 }] });
+  assert.equal(gestor.status, 200);
+  assert.equal(gestor.body.saldo_folgas, 2);
+  assert.equal(gestor.body.folgas_disponiveis_lista[0].id, reserva.folga_unidade_id);
+  assert.equal(gestor.body.folgas_disponiveis_lista[0].reservada_para_solicitacao, true);
+  const foraUnidade = await executar({ ...base, role: "p1", modo: "administrativo", policialUnidadeEscopo: false });
+  assert.equal(foraUnidade.status, 404, JSON.stringify(foraUnidade.chamadas.map(({ path, search }) => ({ path, query: Object.fromEntries(search) }))));
+});
+
+test("indicação do Oficial usa identidade da sessão e RPC transacional, após validar unidade", async () => {
+  const solicitacaoId = "10000000-0000-4000-8000-000000000041";
+  const resultado = await executar({
+    role: "oficial", modo: "administrativo", method: "PATCH", actorId: "10000000-0000-4000-8000-000000000001",
+    body: { acao: "indicar_folga_dispensa", solicitacao_id: solicitacaoId, folga_unidade_id: "10000000-0000-4000-8000-000000000042", ator_id: "identidade-falsificada" },
+    solicitacoesTeste: [{ id: solicitacaoId, policial_id: "10000000-0000-4000-8000-000000000003", tipo: "dispensa", origem_dispensa: "folga", status: "pendente" }],
+  });
+  assert.equal(resultado.status, 200);
+  const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/indicar_folga_dispensa_banco_horas_v1");
+  assert.deepEqual(rpc.body, { p_solicitacao_id: solicitacaoId, p_folga_unidade_id: "10000000-0000-4000-8000-000000000042", p_ator_id: "10000000-0000-4000-8000-000000000001" });
 });
 
 test("consulta pessoal devolve apenas as unidades disponíveis do próprio policial", async () => {

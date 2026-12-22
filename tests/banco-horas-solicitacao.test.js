@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import {
   montarPayloadSolicitacaoBancoHoras,
   textoOpcaoFolgaDispensa,
@@ -8,12 +7,12 @@ import {
   valorHorasFormularioBancoHoras,
 } from "../src/utils/bancoHorasSolicitacao.js";
 
-const fonteSelecaoFolga = readFileSync(new URL("../src/components/banco-horas/SelecaoFolgaDispensa.jsx", import.meta.url), "utf8");
+import { readFileSync } from "node:fs";
+const fonteFormulario = readFileSync(new URL("../src/pages/BancoHorasPolicial.jsx", import.meta.url), "utf8");
 
 const base = {
   tipo: "dispensa",
   origemDispensa: "folga",
-  folgaUnidadeId: "10000000-0000-4000-8000-000000000001",
   horas: "24",
   quantidadeFolgas: "1",
   dataFatoFolga: "",
@@ -26,17 +25,14 @@ const base = {
 
 test("opção de folga mostra texto correto para 0, 1 e múltiplas folgas", () => {
   assert.equal(textoOpcaoFolgaDispensa(0), "Nenhuma folga disponível");
-  assert.equal(
-    textoOpcaoFolgaDispensa(1),
-    "Selecionar uma folga disponível",
-  );
+  assert.equal(textoOpcaoFolgaDispensa(1), "Abater do saldo de folgas (1 disponível)");
   assert.equal(
     textoOpcaoFolgaDispensa(2),
-    "Selecionar uma folga (2 disponíveis)",
+    "Abater do saldo de folgas (2 disponíveis)",
   );
   assert.equal(
     textoOpcaoFolgaDispensa(5),
-    "Selecionar uma folga (5 disponíveis)",
+    "Abater do saldo de folgas (5 disponíveis)",
   );
 });
 
@@ -45,7 +41,7 @@ test("dispensa exibe 12 horas fixas e mantém horas editáveis nas demais solici
   assert.equal(valorHorasFormularioBancoHoras("inclusao_horas", "24"), "24");
 });
 
-test("payload envia 12 horas para dispensa e preserva o valor em inclusão de horas", () => {
+test("payload envia 12 horas para dispensa e não solicita escolha individual da folga", () => {
   const dispensa = montarPayloadSolicitacaoBancoHoras({ ...base, horas: "24" });
   const inclusao = montarPayloadSolicitacaoBancoHoras({
     ...base,
@@ -54,7 +50,7 @@ test("payload envia 12 horas para dispensa e preserva o valor em inclusão de ho
   });
 
   assert.equal(dispensa.horas_solicitadas, 12);
-  assert.equal(dispensa.folga_unidade_id, base.folgaUnidadeId);
+  assert.equal(dispensa.folga_unidade_id, null);
   assert.equal(inclusao.horas_solicitadas, 24);
 });
 
@@ -83,18 +79,15 @@ test("turno OUTRO sem descrição é recusado no frontend", () => {
   );
 });
 
-test("dispensa compensada por folga exige a seleção explícita de uma unidade", () => {
-  assert.match(validarSolicitacaoBancoHoras({ ...base, folgaUnidadeId: "" }), /Selecione qual folga/);
-  assert.equal(validarSolicitacaoBancoHoras({ ...base, origemDispensa: "banco_horas", folgaUnidadeId: "" }), "");
+test("dispensa compensada por folga só informa a forma de abatimento", () => {
+  assert.equal(validarSolicitacaoBancoHoras(base), "");
+  assert.equal(validarSolicitacaoBancoHoras({ ...base, origemDispensa: "banco_horas" }), "");
 });
 
-test("seletor apresenta somente unidades disponíveis com origem, concessão e responsável", () => {
-  assert.match(fonteSelecaoFolga, /Escolha a folga que deseja utilizar/);
-  assert.match(fonteSelecaoFolga, /name="folga_unidade_id"/);
-  assert.match(fonteSelecaoFolga, /origem_descricao \|\| "Saldo anterior — origem não identificada"/);
-  assert.match(fonteSelecaoFolga, /Concedida em/);
-  assert.match(fonteSelecaoFolga, /responsavelLabel\(unidade\.responsavel\)/);
-  assert.match(fonteSelecaoFolga, /unidades\.map\(\(unidade\)/);
+test("formulário informa reserva e transfere a escolha individual ao Oficial ou escalante", () => {
+  assert.match(fonteFormulario, /Uma folga será reservada para esta solicitação/);
+  assert.doesNotMatch(fonteFormulario, /SelecaoFolgaDispensa/);
+  assert.match(textoOpcaoFolgaDispensa(2), /Abater do saldo de folgas/);
 });
 
 test("campos principais ausentes continuam bloqueando o envio", () => {

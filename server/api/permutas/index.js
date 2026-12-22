@@ -10,6 +10,10 @@ const TAMANHO_PAGINA = 1000;
 const TAMANHO_LOTE_IDS = 100;
 const TAMANHO_LOTE_MINI_CALENDARIO = 25;
 const texto = (valor) => typeof valor === "string" ? valor.trim() : "";
+const origemFolgaEscala = (valor) => {
+  const origem = texto(valor);
+  return !origem || origem === "Saldo anterior — origem não identificada" ? "Origem não registrada" : origem;
+};
 const ERROS_CONFIRMAR = {
   confirmacaoDuplicada: "Este policial já confirmou a permuta.",
   estadoIncompativel: "A permuta não está aguardando confirmação.",
@@ -159,22 +163,23 @@ async function listarDispensasAutorizadasUnidade(db, usuario, permissoes, dataIn
       "id,solicitacao_id,tipo,horas,quantidade_folgas,folga_unidade_id,descricao");
     for (const movimento of movimentos) movimentosPorSolicitacao.set(movimento.solicitacao_id, movimento);
     const reservas = await buscarPorIdsPaginados(db, "banco_horas_folgas_reservas", "solicitacao_id", idsDispensas,
-      "id,solicitacao_id,folga_unidade_id,situacao");
+      "id,solicitacao_id,folga_unidade_id,situacao,indicada_por,indicada_em,identificada_por,identificada_em");
     for (const reserva of reservas) reservasPorSolicitacao.set(reserva.solicitacao_id, reserva);
   }
-  const idsUnidadesFolga = [...new Set([...reservasPorSolicitacao.values()].map((item) => item.folga_unidade_id).filter(Boolean))];
-  const unidadesFolga = idsUnidadesFolga.length
-    ? await buscarPorIdsPaginados(db, "banco_horas_folgas_unidades", "id", idsUnidadesFolga,
-      "id,origem_descricao,data_concessao,concedida_por")
+  const idsPoliciaisComFolga = [...new Set(registros.filter((item) => item.origem_dispensa === "folga").map((item) => item.policial_id))];
+  const unidadesFolgaRelacionadas = idsPoliciaisComFolga.length
+    ? await buscarTodasPaginas((de, ate) => db.from("banco_horas_folgas_unidades")
+      .select("id,policial_id,origem_descricao,data_concessao,concedida_por,legado,situacao")
+      .in("policial_id", idsPoliciaisComFolga).range(de, ate))
     : [];
-  const unidadeFolgaPorId = new Map(unidadesFolga.map((item) => [item.id, item]));
+  const unidadeFolgaPorId = new Map(unidadesFolgaRelacionadas.map((item) => [item.id, item]));
 
   return registros.filter((item) => item.tipo === "dispensa" && item.status === "deferida" && dispensaSobrepoePeriodo(item, dataInicio, dataFim))
     .map((item) => {
       const movimento = movimentosPorSolicitacao.get(item.id) || null;
       const reserva = reservasPorSolicitacao.get(item.id) || null;
       const unidade = reserva ? unidadeFolgaPorId.get(reserva.folga_unidade_id) : null;
-      const origemFolga = unidade?.origem_descricao || "Origem não individualizada no registro histórico";
+      const origemFolga = origemFolgaEscala(unidade?.origem_descricao);
       const quantidadeHorasAbatidas = item.origem_dispensa === "banco_horas" && movimento?.tipo === "debito"
         ? Number(movimento.horas)
         : null;
@@ -183,8 +188,8 @@ async function listarDispensasAutorizadasUnidade(db, usuario, permissoes, dataIn
         : null;
       const descricaoAdministrativa = item.origem_dispensa === "folga"
         ? unidade
-          ? `Dispensado do serviço mediante utilização de folga concedida por ${origemFolga}`
-          : "Dispensado do serviço mediante utilização de folga; origem não individualizada no registro histórico"
+          ? `Dispensado do serviço mediante utilização de folga cadastrada por ${origemFolga}`
+          : "Dispensado do serviço mediante utilização de folga; origem não registrada"
         : quantidadeHorasAbatidas === null
           ? "Dispensa do serviço mediante compensação pelo Banco de Horas; quantidade abatida não registrada"
           : `Dispensado do serviço mediante utilização de ${quantidadeHorasAbatidas} horas disponíveis no Banco de Horas`;
@@ -203,6 +208,26 @@ async function listarDispensasAutorizadasUnidade(db, usuario, permissoes, dataIn
       data_concessao_folga: item.origem_dispensa === "folga" ? unidade?.data_concessao || null : null,
       responsavel_concessao_folga: unidade ? policialPorId.get(unidade.concedida_por) || null : null,
       situacao_reserva_folga: reserva?.situacao || null,
+      unidade_folga_id: reserva?.folga_unidade_id || null,
+      folga_indicada_por: reserva?.indicada_por || null,
+      folga_indicada_em: reserva?.indicada_em || null,
+      folga_identificada_por: reserva?.identificada_por || null,
+      folga_identificada_em: reserva?.identificada_em || null,
+      folga_identificacao_pendente: item.origem_dispensa === "folga" && !reserva?.indicada_por && !reserva?.identificada_por,
+      folgas_disponiveis_lista: item.origem_dispensa === "folga"
+        ? unidadesFolgaRelacionadas
+          .filter((candidata) => candidata.policial_id === item.policial_id
+            && (candidata.situacao === "disponivel" || candidata.id === reserva?.folga_unidade_id))
+          .map((candidata) => ({
+            id: candidata.id,
+            origem_descricao: origemFolgaEscala(candidata.origem_descricao),
+            data_concessao: candidata.data_concessao || null,
+            legado: Boolean(candidata.legado),
+            situacao: candidata.situacao,
+            reservada_para_solicitacao: candidata.id === reserva?.folga_unidade_id,
+            responsavel: policialPorId.get(candidata.concedida_por) || null,
+          }))
+        : [],
       descricao_administrativa: descricaoAdministrativa,
       status: item.status,
       analisada_em: item.analisada_em || null,
@@ -562,10 +587,12 @@ async function executarAcao(db, usuario, body, res) {
     if (operacao === "APLICAR_DISPENSA") {
       const solicitacaoId = texto(body.solicitacao_id);
       if (!UUID_VALIDO.test(solicitacaoId)) return respostaErro(res, 400, "Identificador da solicitação inválido.");
+      const folgaUnidadeId = body.folga_unidade_id == null || body.folga_unidade_id === "" ? null : texto(body.folga_unidade_id);
+      if (folgaUnidadeId && !UUID_VALIDO.test(folgaUnidadeId)) return respostaErro(res, 400, "Identificador da folga inválido.");
       if (!texto(usuario.unidade)) return respostaErro(res, 403, "A unidade da sessão não está definida para atualizar a dispensa.");
 
       const { data: solicitacao, error: erroSolicitacao } = await db.from("banco_horas_solicitacoes")
-        .select("id,policial_id,tipo,status")
+        .select("id,policial_id,tipo,status,origem_dispensa")
         .eq("id", solicitacaoId).maybeSingle();
       if (erroSolicitacao) throw erroSolicitacao;
       if (!solicitacao) return respostaErro(res, 404, "Solicitação não encontrada.");
@@ -575,6 +602,42 @@ async function executarAcao(db, usuario, body, res) {
       if (!policialUnidade) return respostaErro(res, 404, "Solicitação não encontrada.");
       if (solicitacao.tipo !== "dispensa" || solicitacao.status !== "deferida") {
         return respostaErro(res, 409, "Somente uma dispensa autorizada pode ser marcada como aplicada.");
+      }
+
+      if (solicitacao.origem_dispensa === "folga") {
+        const { data: aplicada, error: erroAplicacao } = await db.rpc("aplicar_dispensa_folga_escala_banco_horas_v1", {
+          p_solicitacao_id: solicitacaoId,
+          p_folga_unidade_id: folgaUnidadeId,
+          p_ator_id: usuario.id,
+        });
+        if (erroAplicacao) {
+          if (erroAplicacao.message?.includes("FOLGA_ESCALANTE_OBRIGATORIA")) return respostaErro(res, 409, "Selecione a folga utilizada antes de confirmar a aplicação.");
+          if (erroAplicacao.message?.includes("FOLGA_INDISPONIVEL")) return respostaErro(res, 409, "A folga selecionada não está mais disponível. Atualize a escala.");
+          if (erroAplicacao.message?.includes("FOLGA_JA_INDICADA")) return respostaErro(res, 409, "O Oficial já indicou a folga desta dispensa.");
+          if (erroAplicacao.message?.includes("DISPENSA_JA_APLICADA")) return respostaErro(res, 409, "A dispensa já foi aplicada ou não está mais pendente.");
+          if (erroAplicacao.message?.includes("ATOR_NAO_AUTORIZADO")) return respostaErro(res, 403, "Seu perfil não pode confirmar a aplicação da dispensa.");
+          throw erroAplicacao;
+        }
+        const reserva = (await db.from("banco_horas_folgas_reservas").select("folga_unidade_id,indicada_por,indicada_em,identificada_por,identificada_em")
+          .eq("solicitacao_id", solicitacaoId).maybeSingle()).data;
+        const unidade = reserva?.folga_unidade_id ? (await db.from("banco_horas_folgas_unidades")
+          .select("id,origem_descricao,data_concessao,concedida_por").eq("id", reserva.folga_unidade_id).maybeSingle()).data : null;
+        const concessor = unidade?.concedida_por ? (await db.from("policiais").select("id,nome_guerra,posto_graduacao,matricula,numeral")
+          .eq("id", unidade.concedida_por).maybeSingle()).data : null;
+        return res.status(200).json({
+          solicitacao_id: aplicada?.id || solicitacaoId,
+          autorizada_por: aplicada?.analisada_por || null,
+          autorizada_em: aplicada?.analisada_em || null,
+          aplicacao_escala_status: aplicada?.aplicacao_escala_status || "APLICADA_NA_ESCALA",
+          aplicacao_escala_por: aplicada?.aplicacao_escala_por || usuario.id,
+          aplicacao_escala_em: aplicada?.aplicacao_escala_em || new Date().toISOString(),
+          folga_unidade_id: unidade?.id || null,
+          origem_folga: origemFolgaEscala(unidade?.origem_descricao),
+          data_concessao_folga: unidade?.data_concessao || null,
+          responsavel_concessao_folga: concessor || null,
+          folga_identificada_por: reserva?.identificada_por || null,
+          folga_identificada_em: reserva?.identificada_em || null,
+        });
       }
 
       const aplicadoEm = new Date().toISOString();

@@ -57,8 +57,8 @@ export function atualizarServicoEscala(escala_id, operacao) {
   return request({ method: "POST", body: JSON.stringify({ acao: "controle_escala", escala_id, operacao }) });
 }
 
-export function marcarDispensaAplicadaNaEscala(solicitacao_id) {
-  return request({ method: "POST", body: JSON.stringify({ acao: "controle_escala", operacao: "APLICAR_DISPENSA", solicitacao_id }) });
+export function marcarDispensaAplicadaNaEscala(solicitacao_id, folga_unidade_id = null) {
+  return request({ method: "POST", body: JSON.stringify({ acao: "controle_escala", operacao: "APLICAR_DISPENSA", solicitacao_id, folga_unidade_id }) });
 }
 
 export function criarPermuta({ tipo, destinatario_id, motivo, servico }) {
