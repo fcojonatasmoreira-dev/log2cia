@@ -407,6 +407,27 @@ test("utilização manual de folga envia 12 horas para a RPC quando o turno é A
   }
 });
 
+test("API encaminha a descrição e as 10 horas do turno 14h às 00h à RPC", async () => {
+  const resultado = await executar({
+    role: "p1",
+    method: "POST",
+    body: {
+      acao: "utilizar_folga",
+      policial_id: "policial-2",
+      data_referencia: "2026-12-23",
+      turno: "OUTRO",
+      turno_descricao: "14h às 00h",
+      horas_servico: 10,
+      descricao: "dispensa",
+    },
+  });
+  assert.equal(resultado.status, 201);
+  const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/utilizar_folga_banco_horas_audit_v1");
+  assert.equal(rpc.body.p_horas_servico, 10);
+  assert.equal(rpc.body.p_turno, "OUTRO");
+  assert.equal(rpc.body.p_turno_descricao, "14h às 00h");
+});
+
 test("utilização de folga exige duração positiva para OUTRO antes de chamar a RPC", async () => {
   const resultado = await executar({
     role: "p1",
