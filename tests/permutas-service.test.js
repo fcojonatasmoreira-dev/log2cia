@@ -7,6 +7,7 @@ import {
   decidirPermuta,
   editarPermuta,
   atualizarServicoEscala,
+  retificarServicoEscala,
   listarControleEscala,
   listarCalendariosMini,
   listarPermutas,
@@ -56,6 +57,7 @@ test("serviço do Controle de Escala usa a API protegida com filtros e ações e
   try {
     await listarControleEscala({ data_inicio: "2026-11-01", data_fim: "2026-11-30", situacao: "PENDENTE_NA_ESCALA", tipo: "TROCA_RECIPROCA", policial_id: "policial", turno: "A" });
     await atualizarServicoEscala("escala-id", "APLICAR");
+    await retificarServicoEscala({ escala_id: "escala-id", data_servico: "2026-11-30", turno: "B", horario_inicio: "20:00", horario_fim: "06:00", justificativa: "Ajuste" });
   } finally {
     globalThis.fetch = anterior;
   }
@@ -66,6 +68,7 @@ test("serviço do Controle de Escala usa a API protegida com filtros e ações e
   assert.equal(consulta.searchParams.get("data_fim"), "2026-11-30");
   assert.equal(consulta.searchParams.get("situacao"), "PENDENTE_NA_ESCALA");
   assert.deepEqual(chamadas[1].body, { acao: "controle_escala", escala_id: "escala-id", operacao: "APLICAR" });
+  assert.deepEqual(chamadas[2].body, { acao: "controle_escala", operacao: "RETIFICAR", escala_id: "escala-id", data_servico: "2026-11-30", turno: "B", horario_inicio: "20:00", horario_fim: "06:00", justificativa: "Ajuste" });
   assert.equal(chamadas[1].options.credentials, "include");
 });
 

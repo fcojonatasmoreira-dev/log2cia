@@ -63,7 +63,7 @@ criar_banco_novo() {
   podman exec "$container_name" createdb -U postgres "$1"
 }
 
-banco="log2cia_permutas_validation"
+banco="${2:-log2cia_permutas_validation}"
 criar_banco_novo "$banco"
 psql_db "$banco" < "$raiz/tests/postgres/fixture-permutas-schema.sql"
 psql_db "$banco" < "$raiz/supabase/manual/20261123_permutas_servico.sql"
@@ -93,6 +93,53 @@ psql_db "$banco" < "$raiz/supabase/manual/20261125_permutas_controle_escala.sql"
 esperar_falha_comando "$banco" "set role service_role; select public.permutas_notificacoes_reconciliar_v1('10000000-0000-4000-8000-000000000003')" 'no unique or exclusion constraint matching the ON CONFLICT specification'
 psql_db "$banco" < "$raiz/supabase/manual/20261125_permutas_notificacoes_reconciliacao_indice_parcial.sql"
 psql_db "$banco" < "$raiz/tests/postgres/assert-notificacoes-reconciliacao-indice-parcial.sql"
+psql_db "$banco" < "$raiz/supabase/manual/20261223_permutas_retificacao_servico.sql"
+psql_db "$banco" < "$raiz/tests/postgres/assert-permutas-retificacao.sql"
+psql_db "$banco" -c "insert into public.permutas_servico (id,tipo,status,solicitante_id,destinatario_id,motivo) values ('90000000-0000-4000-8000-000000000008','SUBSTITUICAO_SIMPLES','DEFERIDA','10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','corrida de concorrência'); insert into public.permutas_servico_manifestacoes (id,permuta_id,policial_id,substituto_id,data_servico,turno,horario_inicio,horario_fim,descricao) values ('91000000-0000-4000-8000-000000000008','90000000-0000-4000-8000-000000000008','10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','2028-01-01','A','08:00','16:00','corrida de concorrência'); insert into public.permutas_servico_escala (manifestacao_id,permuta_id) values ('91000000-0000-4000-8000-000000000008','90000000-0000-4000-8000-000000000008');"
+
+# A retificação e a aplicação disputam a mesma linha de escala. Se a aplicação
+# vence, a retificação aguarda o lock e rejeita o estado já aplicado.
+saida_aplicar="$(mktemp /tmp/log2cia-permutas-retificacao-aplicar.XXXXXX)"
+saida_retificar="$(mktemp /tmp/log2cia-permutas-retificacao-editar.XXXXXX)"
+trap 'rm -f "$saida_aplicar" "$saida_retificar"' EXIT
+set +e
+podman exec "$container_name" psql -U postgres -d "$banco" -v ON_ERROR_STOP=1 -c \
+  "set role service_role; begin; select id from public.permutas_servico_escala where manifestacao_id='91000000-0000-4000-8000-000000000008' for update; select pg_sleep(1); select public.permutas_servico_escala_atualizar_v1((select id from public.permutas_servico_escala where manifestacao_id='91000000-0000-4000-8000-000000000008'),'10000000-0000-4000-8000-000000000004','APLICAR'); commit;" >"$saida_aplicar" 2>&1 &
+pid_aplicar=$!
+sleep 0.2
+podman exec "$container_name" psql -U postgres -d "$banco" -v ON_ERROR_STOP=1 -c \
+  "set role service_role; select public.permutas_servico_escala_retificar_v1((select id from public.permutas_servico_escala where manifestacao_id='91000000-0000-4000-8000-000000000008'),'10000000-0000-4000-8000-000000000003','2028-01-02','Corrigido','20:00','06:00','concorrência sintética');" >"$saida_retificar" 2>&1
+status_retificar=$?
+wait "$pid_aplicar"; status_aplicar=$?
+set -e
+if [[ "$status_aplicar" -ne 0 || "$status_retificar" -eq 0 ]] || ! grep -q 'Somente serviço pendente e não aplicado pode ser retificado' "$saida_retificar"; then
+  printf 'Falha no teste concorrente de aplicação/retificação (apply=%s, retify=%s).\n' "$status_aplicar" "$status_retificar" >&2
+  exit 1
+fi
+printf 'PERMUTAS_RETIFICACAO_CONCORRENCIA|status=PASS\n'
+rm -f "$saida_aplicar" "$saida_retificar"
+trap - EXIT
+psql_db "$banco" -c "insert into public.permutas_servico (id,tipo,status,solicitante_id,destinatario_id,motivo) values ('90000000-0000-4000-8000-000000000007','SUBSTITUICAO_SIMPLES','DEFERIDA','10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','corrida retificação/criação'); insert into public.permutas_servico_manifestacoes (id,permuta_id,policial_id,substituto_id,data_servico,turno,horario_inicio,horario_fim,descricao) values ('91000000-0000-4000-8000-000000000007','90000000-0000-4000-8000-000000000007','10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','2028-01-01','A','08:00','16:00','corrida retificação/criação'); insert into public.permutas_servico_escala (manifestacao_id,permuta_id) values ('91000000-0000-4000-8000-000000000007','90000000-0000-4000-8000-000000000007');"
+saida_criar="$(mktemp /tmp/log2cia-permutas-retificacao-criar.XXXXXX)"
+saida_retificar_criar="$(mktemp /tmp/log2cia-permutas-retificacao-conflito.XXXXXX)"
+trap 'rm -f "$saida_criar" "$saida_retificar_criar"' EXIT
+set +e
+podman exec "$container_name" psql -U postgres -d "$banco" -v ON_ERROR_STOP=1 -c \
+  "set role service_role; begin; select pg_catalog.pg_advisory_xact_lock(chave) from (select distinct pg_catalog.hashtextextended('permutas:' || policial_id::text,0) as chave from unnest(array['10000000-0000-4000-8000-000000000001'::uuid,'10000000-0000-4000-8000-000000000002'::uuid]) as ids(policial_id) order by 1) locks; select pg_sleep(1); select public.permutas_servico_criar_v1('SUBSTITUICAO_SIMPLES','10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','2028-01-03','A','08:00','12:00','criação concorrente','corrida sintética de retificação'); commit;" >"$saida_criar" 2>&1 &
+pid_criar=$!
+sleep 0.2
+podman exec "$container_name" psql -U postgres -d "$banco" -v ON_ERROR_STOP=1 -c \
+  "set role service_role; select public.permutas_servico_escala_retificar_v1((select id from public.permutas_servico_escala where manifestacao_id='91000000-0000-4000-8000-000000000007'),'10000000-0000-4000-8000-000000000003','2028-01-03','A','08:00','12:00','retificação concorrente');" >"$saida_retificar_criar" 2>&1
+status_retificar_criar=$?
+wait "$pid_criar"; status_criar=$?
+set -e
+if [[ "$status_criar" -ne 0 || "$status_retificar_criar" -eq 0 ]] || ! grep -q 'Há conflito de horário com outro serviço ativo' "$saida_retificar_criar"; then
+  printf 'Falha no teste concorrente de criação/retificação (create=%s, retify=%s).\n' "$status_criar" "$status_retificar_criar" >&2
+  exit 1
+fi
+printf 'PERMUTAS_RETIFICACAO_CRIACAO_CONCORRENCIA|status=PASS\n'
+rm -f "$saida_criar" "$saida_retificar_criar"
+trap - EXIT
 psql_db "$banco" < "$raiz/tests/postgres/assert-permutas-controle-escala.sql"
 esperar_falha_comando "$banco" "set role anon; select * from public.permutas_servico" 'permission denied'
 esperar_falha_comando "$banco" "set role authenticated; select public.permutas_servico_criar_v1('SUBSTITUICAO_SIMPLES','10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','2027-06-01','A','08:00','09:00','Sem acesso','Sem motivo')" 'permission denied'
@@ -141,12 +188,12 @@ if [[ "$quantidade" != "1" ]]; then
 fi
 printf 'Concorrência confirmada: uma operação reservou o horário e a outra encontrou conflito.\n'
 
-banco_rollback="log2cia_permutas_rollback"
+banco_rollback="${banco}_rollback"
 criar_banco_novo "$banco_rollback"
 esperar_falha_sql "$banco_rollback" "$raiz/supabase/manual/20261123_permutas_servico.sql" 'relation "public.policiais" does not exist'
 psql_db "$banco_rollback" < "$raiz/tests/postgres/assert-permutas-rollback.sql"
 
-banco_rollback_motivo="log2cia_permutas_motivo_rollback"
+banco_rollback_motivo="${banco}_motivo_rollback"
 criar_banco_novo "$banco_rollback_motivo"
 psql_db "$banco_rollback_motivo" < "$raiz/tests/postgres/fixture-permutas-schema.sql"
 psql_db "$banco_rollback_motivo" < "$raiz/supabase/manual/20261123_permutas_servico.sql"

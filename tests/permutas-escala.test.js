@@ -46,19 +46,30 @@ test("serviços são agrupados por data e ordenados por data, turno e horário",
   ]);
 });
 
-test("classificação conserva pendências fora do período, revisões, aplicados e encerrados", () => {
+test("atrasos contêm somente serviços deferidos pendentes anteriores a hoje em Fortaleza", () => {
   const periodo = { inicio: "2027-01-01", fim: "2027-01-01" };
   const itens = [
     item("amanha", "2027-01-01", "A", "PENDENTE_NA_ESCALA"),
-    item("anterior", "2026-12-31", "A", "PENDENTE_NA_ESCALA"),
+    item("ontem", "2026-12-31", "A", "PENDENTE_NA_ESCALA"),
+    item("hoje", "2027-01-01", "A", "PENDENTE_NA_ESCALA"),
+    item("atrasado-aplicado", "2026-12-30", "A", "APLICADA_NA_ESCALA"),
+    item("atrasado-nao-deferido", "2026-12-29", "A", "PENDENTE_NA_ESCALA", "AGUARDANDO_ANALISE"),
     item("aplicado", "2026-12-01", "A", "APLICADA_NA_ESCALA"),
     item("revisao", "2026-11-01", "A", "REVISAO_NECESSARIA", "CANCELADA", { revisao_concluida_em: null }),
     item("concluida", "2026-10-01", "A", "REVISAO_NECESSARIA", "CANCELADA", { revisao_concluida_em: "2026-11-01T12:00:00Z" }),
     item("encerrado", "2026-09-01", "A", "PENDENTE_NA_ESCALA", "CANCELADA", { encerrada_em: "2026-08-30T12:00:00Z" }),
   ];
-  const listas = separarServicosControleEscala(itens, periodo);
-  assert.deepEqual(listas.pendentesPeriodo.map((servico) => servico.id), ["amanha"]);
-  assert.deepEqual(listas.aplicados.map((servico) => servico.id), ["aplicado"]);
-  assert.deepEqual(listas.anterioresERevisoes.map((servico) => servico.id), ["concluida", "revisao", "anterior"]);
+  const listas = separarServicosControleEscala(itens, periodo, "2027-01-01");
+  assert.deepEqual(listas.pendentesPeriodo.map((servico) => servico.id), ["amanha", "hoje"]);
+  assert.deepEqual(listas.pendentesAtrasadas.map((servico) => servico.id), ["ontem"]);
+  assert.deepEqual(listas.aplicados.map((servico) => servico.id), ["aplicado", "atrasado-aplicado"]);
+  assert.deepEqual(listas.anterioresERevisoes.map((servico) => servico.id), ["concluida", "revisao"]);
+  assert.deepEqual(listas.outros.map((servico) => servico.id), ["atrasado-nao-deferido"]);
   assert.deepEqual(listas.encerrados.map((servico) => servico.id), ["encerrado"]);
+});
+
+test("sem data de referência não classifica serviço como atraso", () => {
+  const listas = separarServicosControleEscala([item("antigo", "2020-01-01", "A", "PENDENTE_NA_ESCALA")], { inicio: "2026-01-01", fim: "2026-01-31" });
+  assert.deepEqual(listas.pendentesAtrasadas, []);
+  assert.deepEqual(listas.outros.map(({ id }) => id), ["antigo"]);
 });

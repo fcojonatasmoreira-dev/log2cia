@@ -30,7 +30,7 @@ function dataLocal() {
 async function indicadoresLicencas(db, usuario, proprio) {
   const registros = [];
   for (let inicio = 0; ; inicio += 1000) {
-    let consulta = db.from("licencas_registros").select("id,categoria,estado,entrega_fisica_status,data_inicio,data_fim,retorno_previsto,tipo_documental,excluido_em")
+    let consulta = db.from("licencas_registros").select("id,policial_id,categoria,estado,entrega_fisica_status,data_inicio,data_fim,retorno_previsto,tipo_documental,excluido_em")
       .is("excluido_em", null).range(inicio, inicio + 999);
     if (proprio) consulta = consulta.eq("policial_id", usuario.id);
     const { data, error } = await consulta;
@@ -71,7 +71,22 @@ async function indicadoresLicencas(db, usuario, proprio) {
     if (error) throw error;
     pericias.push(...(data || []));
   }
-  return calcularIndicadoresLicencas(registros, pericias, { hoje: dataLocal(), proprio });
+  const indicadores = calcularIndicadoresLicencas(registros, pericias, { hoje: dataLocal(), proprio });
+  const idsRetornos = [...new Set(indicadores.proximosRetornos.map((item) =>
+    registros.find((registro) => registro.id === item.id)?.policial_id).filter(Boolean))];
+  const policiaisPorId = new Map();
+  for (let inicio = 0; inicio < idsRetornos.length; inicio += 200) {
+    const { data, error } = await db.from("policiais").select("id,posto_graduacao,nome_guerra")
+      .in("id", idsRetornos.slice(inicio, inicio + 200));
+    if (error) throw error;
+    for (const policial of data || []) policiaisPorId.set(policial.id, policial);
+  }
+  indicadores.proximosRetornos = indicadores.proximosRetornos.map((item) => {
+    const policialId = registros.find((registro) => registro.id === item.id)?.policial_id;
+    const policial = policiaisPorId.get(policialId);
+    return { ...item, policial: policial ? { posto_graduacao: policial.posto_graduacao || "", nome_guerra: policial.nome_guerra || "" } : null };
+  });
+  return indicadores;
 }
 
 export default async function handler(req, res) {

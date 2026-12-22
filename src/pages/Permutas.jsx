@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AlertCircle, ArrowRightLeft, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, History, MessageSquareText, Plus, RefreshCw, Search, Send, UserRound, X, XCircle } from "lucide-react";
-import { atualizarServicoEscala, cancelarPermuta, confirmarPermuta, criarPermuta, decidirPermuta, editarPermuta, listarCalendariosMini, listarControleEscala, listarPermutas, marcarDispensaAplicadaNaEscala } from "../services/permutasService";
+import { atualizarServicoEscala, cancelarPermuta, confirmarPermuta, criarPermuta, decidirPermuta, editarPermuta, listarCalendariosMini, listarControleEscala, listarPermutas, marcarDispensaAplicadaNaEscala, retificarServicoEscala } from "../services/permutasService";
 import { listarDispensasDeferidasCalendario } from "../services/bancoHorasService";
 import { getPoliciaisPermutas, getPoliciaisPermutasCalendario } from "../services/policiaisService";
 import { calcularIndicadoresCalendario, criarEventosCalendarioCompleto, dataLocalHoje, deslocarData, deslocarReferenciaCalendario, filtrarPermutasDeferidas, obterDiasCalendario } from "../utils/permutasCalendar";
 import { agruparServicosControleEscala, obterPeriodoControleEscala, separarServicosControleEscala } from "../utils/permutasEscala";
 import { dataHojeFortaleza, dispensaConflitaServico, filtrarDispensasEscala, normalizarBuscaDispensa } from "../utils/bancoHorasDispensasEscala.js";
 import { filtrarPoliciaisPorBusca, filtrarPoliciaisSubstitutos, formatarIdentificacaoPolicial } from "../utils/hierarquiaPolicial";
-import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala as podeOperarControleEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../utils/permutasUi";
+import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala as podeOperarControleEscala, podeRetificarServicoEscala as podeRetificarEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../utils/permutasUi";
 import DispensasAutorizadasEscala from "../components/DispensasAutorizadasEscala";
 import ControleEscalaSection from "../components/ControleEscalaSection";
 import FilterPanel from "../components/ui/FilterPanel";
@@ -299,6 +299,7 @@ export default function Permutas({ user }) {
   const listagemOperacionalP1 = user?.modo_acesso === "administrativo" && (role === "p1" || role === "p1_escalante_servico_ordinario");
   const podeAdministrar = user?.modo_acesso === "administrativo" && (isMaster || role === "oficial");
   const podeAtualizarControleEscala = podeOperarControleEscala(user);
+  const podeRetificarServicoEscala = podeRetificarEscala(user);
   const statusInicial = podeAdministrar ? "AGUARDANDO_ANALISE" : "";
   const [permutasArmazenadas, setPermutas] = useState([]);
   const [contextoPermutasCarregadas, setContextoPermutasCarregadas] = useState("");
@@ -369,6 +370,8 @@ export default function Permutas({ user }) {
   const [erroEscala, setErroEscala] = useState("");
   const [atualizacaoEscala, setAtualizacaoEscala] = useState(0);
   const [aplicandoDispensaId, setAplicandoDispensaId] = useState("");
+  const [retificacaoEscala, setRetificacaoEscala] = useState(null);
+  const [salvandoRetificacao, setSalvandoRetificacao] = useState(false);
 
   const permutas = contextoPermutasCarregadas === contextoPermutas ? permutasArmazenadas : LISTA_VAZIA;
   const servicosEscala = contextoEscalaCarregado === contextoPermutas ? servicosEscalaArmazenados : LISTA_VAZIA;
@@ -380,7 +383,8 @@ export default function Permutas({ user }) {
   const [escalasExpandidas, setEscalasExpandidas] = useState({});
   const versaoControleEscala = useRef(0);
   const intervaloEscala = useMemo(() => obterPeriodoControleEscala(periodoEscala, dataHojeFortaleza(), dataInicioEscala, dataFimEscala), [periodoEscala, dataInicioEscala, dataFimEscala]);
-  const listasEscala = useMemo(() => separarServicosControleEscala(servicosEscala, intervaloEscala), [servicosEscala, intervaloEscala]);
+  const hojeOperacional = dataHojeFortaleza();
+  const listasEscala = useMemo(() => separarServicosControleEscala(servicosEscala, intervaloEscala, hojeOperacional), [servicosEscala, intervaloEscala, hojeOperacional]);
   const listasEscalaVisiveis = useMemo(() => {
     const termo = normalizarBuscaDispensa(buscaEscala);
     if (!termo) return listasEscala;
@@ -1192,6 +1196,24 @@ export default function Permutas({ user }) {
     }
   }
 
+  async function salvarRetificacaoEscala(evento) {
+    evento.preventDefault();
+    if (!retificacaoEscala || salvandoRetificacao) return;
+    setErroEscala("");
+    setSucesso("");
+    setSalvandoRetificacao(true);
+    try {
+      await retificarServicoEscala(retificacaoEscala);
+      setRetificacaoEscala(null);
+      setSucesso("Serviço retificado no Controle de Escala.");
+      setAtualizacaoEscala((atual) => atual + 1);
+    } catch (error) {
+      setErroEscala(error.message || "Não foi possível retificar este serviço.");
+    } finally {
+      setSalvandoRetificacao(false);
+    }
+  }
+
   async function executarAplicacaoDispensa(dispensa, folgaUnidadeId = null) {
     if (!window.confirm("Confirma que esta dispensa autorizada foi aplicada na escala?")) return;
     setErroEscala("");
@@ -1298,8 +1320,21 @@ export default function Permutas({ user }) {
               {podeAtualizarControleEscala && item.situacao === "PENDENTE_NA_ESCALA" && item.permuta.status === "DEFERIDA" && <button type="button" onClick={() => executarOperacaoEscala(item, "APLICAR")} className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700">Marcar como aplicada</button>}
               {podeAtualizarControleEscala && item.situacao === "APLICADA_NA_ESCALA" && item.permuta.status === "DEFERIDA" && <button type="button" onClick={() => executarOperacaoEscala(item, "REABRIR")} className="rounded-lg border border-amber-300 px-3 py-2 text-xs font-semibold text-amber-800 hover:bg-amber-50">Reabrir</button>}
               {podeAtualizarControleEscala && item.situacao === "REVISAO_NECESSARIA" && !item.revisao_concluida_em && <button type="button" onClick={() => executarOperacaoEscala(item, "CONCLUIR_REVISAO")} className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700">Concluir revisão</button>}
+              {podeRetificarServicoEscala && item.situacao === "PENDENTE_NA_ESCALA" && !item.encerrada_em && item.permuta.status === "DEFERIDA" && <button type="button" onClick={() => setRetificacaoEscala({ escala_id: item.id, data_servico: item.manifestacao.data_servico, turno: item.manifestacao.turno || "", horario_inicio: String(item.manifestacao.horario_inicio || "").slice(0, 5), horario_fim: String(item.manifestacao.horario_fim || "").slice(0, 5), justificativa: "" })} className="rounded-lg border border-indigo-200 px-3 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-50">Retificar permuta</button>}
             </div>
           </div>
+          {retificacaoEscala?.escala_id === item.id && <form onSubmit={salvarRetificacaoEscala} className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3">
+            <h4 className="text-sm font-bold text-indigo-950">Retificar serviço selecionado</h4>
+            <p className="mt-1 text-xs text-indigo-900">A alteração vale somente para este serviço. Em troca recíproca, o outro serviço permanece como está.</p>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="grid gap-1 text-xs font-semibold text-slate-700">Data<input required type="date" value={retificacaoEscala.data_servico} onChange={(e) => setRetificacaoEscala((atual) => ({ ...atual, data_servico: e.target.value }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" /></label>
+              <label className="grid gap-1 text-xs font-semibold text-slate-700">Turno<input required maxLength={80} value={retificacaoEscala.turno} onChange={(e) => setRetificacaoEscala((atual) => ({ ...atual, turno: e.target.value }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" /></label>
+              <label className="grid gap-1 text-xs font-semibold text-slate-700">Horário inicial<input required type="time" value={retificacaoEscala.horario_inicio} onChange={(e) => setRetificacaoEscala((atual) => ({ ...atual, horario_inicio: e.target.value }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" /></label>
+              <label className="grid gap-1 text-xs font-semibold text-slate-700">Horário final<input required type="time" value={retificacaoEscala.horario_fim} onChange={(e) => setRetificacaoEscala((atual) => ({ ...atual, horario_fim: e.target.value }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" /></label>
+            </div>
+            <label className="mt-2 grid gap-1 text-xs font-semibold text-slate-700">Justificativa<input required minLength={3} maxLength={500} value={retificacaoEscala.justificativa} onChange={(e) => setRetificacaoEscala((atual) => ({ ...atual, justificativa: e.target.value }))} className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-sm" placeholder="Motivo administrativo da retificação" /></label>
+            <div className="mt-3 flex justify-end gap-2"><button type="button" onClick={() => setRetificacaoEscala(null)} className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">Cancelar</button><button disabled={salvandoRetificacao} className="rounded-lg bg-indigo-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-60">{salvandoRetificacao ? "Salvando…" : "Salvar retificação"}</button></div>
+          </form>}
           {escalaExpandida && <div className="mt-4 space-y-4 border-t border-slate-100 pt-4">
             <div className="grid gap-3 lg:grid-cols-2">
               <section className="rounded-lg bg-slate-50 p-3">
@@ -1325,6 +1360,10 @@ export default function Permutas({ user }) {
                   {evento.mensagem_policial_2 && <p className="mt-1"><span className="font-semibold">Mensagem ao destinatário:</span> {evento.mensagem_policial_2}</p>}
                 </div>)}
               </section>
+              {(item.retificacoes || []).length > 0 && <section className="rounded-lg border border-indigo-100 bg-indigo-50/40 p-3">
+                <h4 className="text-xs font-bold uppercase tracking-wide text-indigo-900">Histórico de retificações</h4>
+                <ul className="mt-2 space-y-2">{item.retificacoes.map((evento) => <li key={evento.id} className="border-t border-indigo-100 pt-2 text-xs text-slate-700"><p className="font-semibold">{evento.ator ? formatarIdentificacaoPolicial(evento.ator) : "Responsável não identificado"} · {dataHoraBrasileira(evento.ocorrido_em)}</p><p className="mt-1">{evento.justificativa}</p><p className="mt-1">Antes: {dataBrasileira(evento.valores_anteriores?.data_servico)} · turno {evento.valores_anteriores?.turno} · {horarioBrasileiro(evento.valores_anteriores?.horario_inicio)}–{horarioBrasileiro(evento.valores_anteriores?.horario_fim)}</p><p>Depois: {dataBrasileira(evento.valores_novos?.data_servico)} · turno {evento.valores_novos?.turno} · {horarioBrasileiro(evento.valores_novos?.horario_inicio)}–{horarioBrasileiro(evento.valores_novos?.horario_fim)}</p></li>)}</ul>
+              </section>}
               <section className="rounded-lg bg-slate-50 p-3">
                 <h4 className="text-xs font-bold uppercase tracking-wide text-slate-600">Histórico operacional</h4>
                 {item.historico.length ? <ol className="mt-2 space-y-2">{item.historico.map((evento) => <li key={evento.id} className="text-xs text-slate-700">{evento.acao.replaceAll("_", " ")} · {evento.ator ? formatarIdentificacaoPolicial(evento.ator) : "Registro do sistema"} · {dataHoraBrasileira(evento.ocorrido_em)} · {evento.situacao_anterior || "—"} → {evento.situacao_nova}</li>)}</ol> : <p className="mt-2 text-xs text-slate-500">Nenhuma atualização operacional registrada.</p>}
@@ -1502,7 +1541,7 @@ export default function Permutas({ user }) {
           {!escalaDoContexto && !erroEscala ? <div className="space-y-3" aria-busy="true" aria-label="Carregando serviços do Controle de Escala"><SkeletonCard lines={4} /><SkeletonCard lines={4} /><SkeletonCard lines={4} /></div> : erroEscala && !escalaDoContexto ? null : <div className="space-y-3">
             {renderSecaoControleEscala({ id: "dispensas", titulo: "Dispensas de serviço autorizadas", itens: dispensasPendentesVisiveis, Icone: CalendarDays, estilo: { borda: "border-emerald-200", cabecalho: "bg-[#DCFCE7] text-[#166534]" }, children: <DispensasAutorizadasEscala dispensas={dispensasEscalaArmazenadas} busca={buscaEscala} carregando={!escalaDoContexto && !erroEscala} podeAplicar={podeAtualizarControleEscala} aplicandoId={aplicandoDispensaId} onAplicar={executarAplicacaoDispensa} /> })}
             {renderSecaoControleEscala({ id: "pendentes", titulo: "Escalas pendentes", itens: listasEscalaVisiveis.pendentesPeriodo, Icone: Clock3, estilo: { borda: "border-blue-200", cabecalho: "bg-[#DBEAFE] text-[#1E40AF]" }, children: renderListaEscala(listasEscalaVisiveis.pendentesPeriodo, periodoEscala === "personalizado" && intervaloEscala.erro ? "Informe um período válido para listar os serviços pendentes." : "Nenhum serviço pendente de aplicação neste período.") })}
-            {renderSecaoControleEscala({ id: "foraPeriodo", titulo: "Escalas pendentes fora do período", itens: listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao !== "REVISAO_NECESSARIA"), Icone: AlertCircle, estilo: { borda: "border-amber-200", cabecalho: "bg-[#FEF3C7] text-[#92400E]" }, children: renderListaEscala(listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao !== "REVISAO_NECESSARIA"), "Nenhuma pendência fora do período selecionado.") })}
+            {renderSecaoControleEscala({ id: "foraPeriodo", titulo: "Permutas pendentes em atraso", itens: listasEscalaVisiveis.pendentesAtrasadas, Icone: AlertCircle, estilo: { borda: "border-amber-200", cabecalho: "bg-[#FEF3C7] text-[#92400E]" }, children: renderListaEscala(listasEscalaVisiveis.pendentesAtrasadas, "Nenhuma permuta deferida pendente de aplicação está em atraso.") })}
             {renderSecaoControleEscala({ id: "revisoes", titulo: "Revisão necessária", itens: listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao === "REVISAO_NECESSARIA"), Icone: AlertCircle, estilo: listasEscalaVisiveis.anterioresERevisoes.some((item) => item.situacao === "REVISAO_NECESSARIA") ? { borda: "border-rose-200", cabecalho: "bg-rose-50 text-rose-900" } : { borda: "border-slate-200", cabecalho: "bg-slate-100 text-slate-700" }, children: renderListaEscala(listasEscalaVisiveis.anterioresERevisoes.filter((item) => item.situacao === "REVISAO_NECESSARIA"), "Nenhuma revisão necessária.") })}
             {renderSecaoControleEscala({ id: "aplicados", titulo: "Escalas aplicadas", itens: [...listasEscalaVisiveis.aplicados, ...dispensasAplicadasVisiveis], Icone: Check, estilo: { borda: "border-slate-300", cabecalho: "bg-slate-100 text-slate-800" }, children: <div className="space-y-3">{listasEscalaVisiveis.aplicados.length > 0 && renderListaEscala(listasEscalaVisiveis.aplicados, "")}{dispensasAplicadasVisiveis.length > 0 && <DispensasAutorizadasEscala dispensas={dispensasAplicadasVisiveis} busca={buscaEscala} aplicadas />}{listasEscalaVisiveis.aplicados.length === 0 && dispensasAplicadasVisiveis.length === 0 && <div className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-sm text-slate-500">Nenhum serviço aplicado registrado.</div>}</div> })}
             {listasEscalaVisiveis.encerrados.length > 0 && renderSecaoControleEscala({ id: "encerrados", titulo: "Histórico encerrado", itens: listasEscalaVisiveis.encerrados, Icone: History, estilo: { borda: "border-slate-200", cabecalho: "bg-slate-50 text-slate-700" }, children: renderListaEscala(listasEscalaVisiveis.encerrados, "Nenhum serviço encerrado.") })}
