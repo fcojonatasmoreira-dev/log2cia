@@ -138,7 +138,7 @@ async function listarDispensasAutorizadasUnidade(db, usuario, permissoes, dataIn
   if (!idsPoliciais.length) return [];
 
   const inicioBusca = somarDiasIso(dataInicio, -1);
-  const camposSolicitacao = "id,policial_id,tipo,status,data_servico,turno,turno_descricao,horas_solicitadas,origem_dispensa,analisada_por,analisada_em"
+  const camposSolicitacao = "id,policial_id,tipo,status,data_servico,turno,turno_descricao,horas_solicitadas,origem_dispensa,analisada_por,analisada_em,aplicacao_escala_status,aplicacao_escala_por,aplicacao_escala_em"
     + (permissoes.decidir ? ",parecer" : "");
   const registros = [];
   for (let inicioIds = 0; inicioIds < idsPoliciais.length; inicioIds += TAMANHO_LOTE_IDS) {
@@ -151,8 +151,44 @@ async function listarDispensasAutorizadasUnidade(db, usuario, permissoes, dataIn
       .range(de, ate)));
   }
 
+  const idsDispensas = registros.map((item) => item.id).filter(Boolean);
+  const movimentosPorSolicitacao = new Map();
+  const reservasPorSolicitacao = new Map();
+  if (idsDispensas.length) {
+    const movimentos = await buscarPorIdsPaginados(db, "banco_horas_movimentacoes", "solicitacao_id", idsDispensas,
+      "id,solicitacao_id,tipo,horas,quantidade_folgas,folga_unidade_id,descricao");
+    for (const movimento of movimentos) movimentosPorSolicitacao.set(movimento.solicitacao_id, movimento);
+    const reservas = await buscarPorIdsPaginados(db, "banco_horas_folgas_reservas", "solicitacao_id", idsDispensas,
+      "id,solicitacao_id,folga_unidade_id,situacao");
+    for (const reserva of reservas) reservasPorSolicitacao.set(reserva.solicitacao_id, reserva);
+  }
+  const idsUnidadesFolga = [...new Set([...reservasPorSolicitacao.values()].map((item) => item.folga_unidade_id).filter(Boolean))];
+  const unidadesFolga = idsUnidadesFolga.length
+    ? await buscarPorIdsPaginados(db, "banco_horas_folgas_unidades", "id", idsUnidadesFolga,
+      "id,origem_descricao,data_concessao,concedida_por")
+    : [];
+  const unidadeFolgaPorId = new Map(unidadesFolga.map((item) => [item.id, item]));
+
   return registros.filter((item) => item.tipo === "dispensa" && item.status === "deferida" && dispensaSobrepoePeriodo(item, dataInicio, dataFim))
-    .map((item) => ({
+    .map((item) => {
+      const movimento = movimentosPorSolicitacao.get(item.id) || null;
+      const reserva = reservasPorSolicitacao.get(item.id) || null;
+      const unidade = reserva ? unidadeFolgaPorId.get(reserva.folga_unidade_id) : null;
+      const origemFolga = unidade?.origem_descricao || "Origem não individualizada no registro histórico";
+      const quantidadeHorasAbatidas = item.origem_dispensa === "banco_horas" && movimento?.tipo === "debito"
+        ? Number(movimento.horas)
+        : null;
+      const quantidadeFolgasUtilizadas = item.origem_dispensa === "folga" && movimento?.tipo === "utilizacao_folga"
+        ? Number(movimento.quantidade_folgas)
+        : null;
+      const descricaoAdministrativa = item.origem_dispensa === "folga"
+        ? unidade
+          ? `Dispensado do serviço mediante utilização de folga concedida por ${origemFolga}`
+          : "Dispensado do serviço mediante utilização de folga; origem não individualizada no registro histórico"
+        : quantidadeHorasAbatidas === null
+          ? "Dispensa do serviço mediante compensação pelo Banco de Horas; quantidade abatida não registrada"
+          : `Dispensado do serviço mediante utilização de ${quantidadeHorasAbatidas} horas disponíveis no Banco de Horas`;
+      return ({
       id: item.id,
       policial: policialPorId.get(item.policial_id) || null,
       data_servico: item.data_servico,
@@ -160,11 +196,24 @@ async function listarDispensasAutorizadasUnidade(db, usuario, permissoes, dataIn
       turno_descricao: item.turno_descricao || null,
       horas_solicitadas: item.horas_solicitadas,
       origem_dispensa: item.origem_dispensa || null,
+      duracao_dispensa_horas: item.horas_solicitadas == null ? null : Number(item.horas_solicitadas),
+      quantidade_horas_abatidas: quantidadeHorasAbatidas,
+      quantidade_folgas_utilizadas: quantidadeFolgasUtilizadas,
+      origem_folga: item.origem_dispensa === "folga" ? origemFolga : null,
+      data_concessao_folga: item.origem_dispensa === "folga" ? unidade?.data_concessao || null : null,
+      responsavel_concessao_folga: unidade ? policialPorId.get(unidade.concedida_por) || null : null,
+      situacao_reserva_folga: reserva?.situacao || null,
+      descricao_administrativa: descricaoAdministrativa,
       status: item.status,
       analisada_em: item.analisada_em || null,
       responsavel: policialPorId.get(item.analisada_por) || null,
+      aplicacao_escala_status: item.aplicacao_escala_status || "PENDENTE_NA_ESCALA",
+      aplicacao_escala_por: item.aplicacao_escala_por || null,
+      aplicacao_escala_em: item.aplicacao_escala_em || null,
+      aplicador: policialPorId.get(item.aplicacao_escala_por) || null,
       ...(permissoes.decidir ? { parecer: item.parecer || null } : {}),
-    }))
+    });
+    })
     .sort((a, b) => a.data_servico.localeCompare(b.data_servico) || String(a.turno || "").localeCompare(String(b.turno || "")) || a.id.localeCompare(b.id));
 }
 
@@ -304,6 +353,7 @@ async function listarControleEscala(db, usuario, res, query = {}) {
     ...escalas.map((item) => item.responsavel_id),
     ...historicoResult.map((item) => item.ator_id),
     ...decisoes.map((item) => item.ator_id),
+    ...dispensasAutorizadas.map((item) => item.aplicacao_escala_por),
   ].filter(Boolean))]);
   const policialPorId = new Map(policiais.map((item) => [item.id, item]));
   const historicoPorEscala = new Map();
@@ -508,8 +558,49 @@ async function executarAcao(db, usuario, body, res) {
     const master = role === "master" || usuario.is_master === true;
     const p1 = ["p1", "p1_escalante_servico_ordinario"].includes(role);
     if (usuario.modo_acesso !== "administrativo" || (!master && !p1)) return respostaErro(res, 403, "Somente P1 ou Master no modo Administrativo pode atualizar o Controle de Escala.");
-    const escalaId = texto(body.escala_id);
     const operacao = texto(body.operacao);
+    if (operacao === "APLICAR_DISPENSA") {
+      const solicitacaoId = texto(body.solicitacao_id);
+      if (!UUID_VALIDO.test(solicitacaoId)) return respostaErro(res, 400, "Identificador da solicitação inválido.");
+      if (!texto(usuario.unidade)) return respostaErro(res, 403, "A unidade da sessão não está definida para atualizar a dispensa.");
+
+      const { data: solicitacao, error: erroSolicitacao } = await db.from("banco_horas_solicitacoes")
+        .select("id,policial_id,tipo,status")
+        .eq("id", solicitacaoId).maybeSingle();
+      if (erroSolicitacao) throw erroSolicitacao;
+      if (!solicitacao) return respostaErro(res, 404, "Solicitação não encontrada.");
+      const { data: policialUnidade, error: erroPolicialUnidade } = await db.from("policiais")
+        .select("id").eq("id", solicitacao.policial_id).eq("unidade", usuario.unidade).maybeSingle();
+      if (erroPolicialUnidade) throw erroPolicialUnidade;
+      if (!policialUnidade) return respostaErro(res, 404, "Solicitação não encontrada.");
+      if (solicitacao.tipo !== "dispensa" || solicitacao.status !== "deferida") {
+        return respostaErro(res, 409, "Somente uma dispensa autorizada pode ser marcada como aplicada.");
+      }
+
+      const aplicadoEm = new Date().toISOString();
+      const { data: aplicada, error: erroAplicacao } = await db.from("banco_horas_solicitacoes")
+        .update({
+          aplicacao_escala_status: "APLICADA_NA_ESCALA",
+          aplicacao_escala_por: usuario.id,
+          aplicacao_escala_em: aplicadoEm,
+        })
+        .eq("id", solicitacaoId).eq("policial_id", solicitacao.policial_id)
+        .eq("tipo", "dispensa").eq("status", "deferida")
+        .eq("aplicacao_escala_status", "PENDENTE_NA_ESCALA")
+        .select("id,status,analisada_por,analisada_em,aplicacao_escala_status,aplicacao_escala_por,aplicacao_escala_em")
+        .maybeSingle();
+      if (erroAplicacao) throw erroAplicacao;
+      if (!aplicada) return respostaErro(res, 409, "A dispensa já foi aplicada ou não está mais pendente.");
+      return res.status(200).json({
+        solicitacao_id: aplicada.id,
+        autorizada_por: aplicada.analisada_por || null,
+        autorizada_em: aplicada.analisada_em || null,
+        aplicacao_escala_status: aplicada.aplicacao_escala_status,
+        aplicacao_escala_por: aplicada.aplicacao_escala_por,
+        aplicacao_escala_em: aplicada.aplicacao_escala_em,
+      });
+    }
+    const escalaId = texto(body.escala_id);
     if (!UUID_VALIDO.test(escalaId) || !["APLICAR", "REABRIR", "CONCLUIR_REVISAO"].includes(operacao)) return respostaErro(res, 400, "Ação do Controle de Escala inválida.");
     const { data, error } = await db.rpc("permutas_servico_escala_atualizar_v1", {
       p_escala_id: escalaId, p_ator_id: usuario.id, p_acao: operacao,

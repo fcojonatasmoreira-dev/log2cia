@@ -59,6 +59,11 @@ async function executarRota({ role = "policial", modo = "policial", method = "GE
     if (url.pathname === "/rest/v1/banco_horas_solicitacoes") return response(200, [pedido]);
     if (url.pathname === "/rest/v1/banco_horas_solicitacao_anexos") return response(200, anexo ? [anexo] : []);
     if (url.pathname === "/rest/v1/banco_horas_movimentacoes") return response(200, []);
+    if ([
+      "/rest/v1/banco_horas_folgas_reservas",
+      "/rest/v1/banco_horas_folgas_unidades",
+      "/rest/v1/banco_horas_folgas_unidades_historico",
+    ].includes(url.pathname)) return response(200, []);
     if (url.pathname.startsWith("/storage/v1/object/")) {
       if (!bytes) return response(404, { message: "not found" });
       chamadas[chamadas.length - 1].objectPath = url.pathname;

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   montarPayloadSolicitacaoBancoHoras,
   textoOpcaoFolgaDispensa,
@@ -7,9 +8,12 @@ import {
   valorHorasFormularioBancoHoras,
 } from "../src/utils/bancoHorasSolicitacao.js";
 
+const fonteSelecaoFolga = readFileSync(new URL("../src/components/banco-horas/SelecaoFolgaDispensa.jsx", import.meta.url), "utf8");
+
 const base = {
   tipo: "dispensa",
   origemDispensa: "folga",
+  folgaUnidadeId: "10000000-0000-4000-8000-000000000001",
   horas: "24",
   quantidadeFolgas: "1",
   dataFatoFolga: "",
@@ -24,15 +28,15 @@ test("opção de folga mostra texto correto para 0, 1 e múltiplas folgas", () =
   assert.equal(textoOpcaoFolgaDispensa(0), "Nenhuma folga disponível");
   assert.equal(
     textoOpcaoFolgaDispensa(1),
-    "Utilizar folga disponível (1 disponível)",
+    "Selecionar uma folga disponível",
   );
   assert.equal(
     textoOpcaoFolgaDispensa(2),
-    "Utilizar folga disponível (2 disponíveis)",
+    "Selecionar uma folga (2 disponíveis)",
   );
   assert.equal(
     textoOpcaoFolgaDispensa(5),
-    "Utilizar folga disponível (5 disponíveis)",
+    "Selecionar uma folga (5 disponíveis)",
   );
 });
 
@@ -50,6 +54,7 @@ test("payload envia 12 horas para dispensa e preserva o valor em inclusão de ho
   });
 
   assert.equal(dispensa.horas_solicitadas, 12);
+  assert.equal(dispensa.folga_unidade_id, base.folgaUnidadeId);
   assert.equal(inclusao.horas_solicitadas, 24);
 });
 
@@ -76,6 +81,20 @@ test("turno OUTRO sem descrição é recusado no frontend", () => {
     validarSolicitacaoBancoHoras({ ...base, turno: "OUTRO", turnoDescricao: "  " }),
     "Descreva o outro turno.",
   );
+});
+
+test("dispensa compensada por folga exige a seleção explícita de uma unidade", () => {
+  assert.match(validarSolicitacaoBancoHoras({ ...base, folgaUnidadeId: "" }), /Selecione qual folga/);
+  assert.equal(validarSolicitacaoBancoHoras({ ...base, origemDispensa: "banco_horas", folgaUnidadeId: "" }), "");
+});
+
+test("seletor apresenta somente unidades disponíveis com origem, concessão e responsável", () => {
+  assert.match(fonteSelecaoFolga, /Escolha a folga que deseja utilizar/);
+  assert.match(fonteSelecaoFolga, /name="folga_unidade_id"/);
+  assert.match(fonteSelecaoFolga, /origem_descricao \|\| "Saldo anterior — origem não identificada"/);
+  assert.match(fonteSelecaoFolga, /Concedida em/);
+  assert.match(fonteSelecaoFolga, /responsavelLabel\(unidade\.responsavel\)/);
+  assert.match(fonteSelecaoFolga, /unidades\.map\(\(unidade\)/);
 });
 
 test("campos principais ausentes continuam bloqueando o envio", () => {

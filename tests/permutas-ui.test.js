@@ -171,10 +171,11 @@ test("cards do Controle de Escala iniciam recolhidos e mantêm ações nos detal
 test("Controle de Escala organiza seções semânticas, mantém cards recolhidos e centraliza a busca", () => {
   assert.ok(fontePermutas.includes("<DispensasAutorizadasEscala dispensas={dispensasEscalaArmazenadas}"));
   assert.ok(fontePermutas.includes("Indisponibilidade por dispensa autorizada"));
+  assert.match(fontePermutas, /const alertasDispensa = dispensasEscalaArmazenadas\.filter/);
   assert.ok(fontePermutas.includes("A escala não foi alterada automaticamente."));
   assert.match(fontePermutas, /useState\(\{ dispensas: true, pendentes: true \}\)/);
   assert.match(fontePermutas, /aria-label="Buscar policial por nome de guerra, matrícula ou numeral"/);
-  assert.match(fontePermutas, /Pendências fora do período/);
+  assert.match(fontePermutas, /Escalas pendentes fora do período/);
   assert.match(fontePermutas, /Revisão necessária/);
   assert.match(fonteSecaoControleEscala, /Mostrar.*serviços aplicados \(\$\{quantidade\}\)/);
   assert.match(fonteSecaoControleEscala, /aria-expanded=\{aberta\}/);
@@ -186,11 +187,19 @@ test("Controle de Escala organiza seções semânticas, mantém cards recolhidos
   assert.match(fontePermutas, /setSecoesControleEscalaAbertas\(\(atual\) => \(\{ \.\.\.atual, \[id\]: !atual\[id\] \}\)\)/);
   assert.match(fontePermutas, /listasEscalaVisiveis\.anterioresERevisoes\.filter\(\(item\) => item\.situacao !== "REVISAO_NECESSARIA"\)/);
   assert.match(fontePermutas, /listasEscalaVisiveis\.anterioresERevisoes\.filter\(\(item\) => item\.situacao === "REVISAO_NECESSARIA"\)/);
-  assert.match(fontePermutas, /itens: listasEscalaVisiveis\.aplicados/);
+  assert.match(fontePermutas, /titulo: "Escalas aplicadas", itens: \[\.\.\.listasEscalaVisiveis\.aplicados, \.\.\.dispensasAplicadasVisiveis\]/);
   assert.match(fontePermutas, /policial\?\.matricula, policial\?\.numeral/);
   assert.ok(fonteDispensasEscala.includes("Dispensa em"));
   assert.ok(fonteDispensasEscala.includes("Autorizada por"));
-  assert.ok(fontePermutas.indexOf("titulo: \"Dispensas de serviço autorizadas\"") < fontePermutas.indexOf("titulo: \"Pendentes de aplicar na escala\"") && fontePermutas.indexOf("titulo: \"Pendentes de aplicar na escala\"") < fontePermutas.indexOf("titulo: \"Pendências fora do período\"") && fontePermutas.indexOf("titulo: \"Pendências fora do período\"") < fontePermutas.indexOf("titulo: \"Revisão necessária\"") && fontePermutas.indexOf("titulo: \"Revisão necessária\"") < fontePermutas.indexOf("titulo: \"Serviços já aplicados\""));
+  assert.ok(fonteDispensasEscala.includes("Aplicada por"));
+  assert.ok(fonteDispensasEscala.includes("Utilização de ${dispensa.quantidade_folgas_utilizadas ?? 1}"));
+  assert.ok(fonteDispensasEscala.includes("horas disponíveis no Banco de Horas"));
+  assert.ok(fonteDispensasEscala.includes("Duração da dispensa:"));
+  assert.ok(fontePermutas.indexOf("titulo: \"Dispensas de serviço autorizadas\"") < fontePermutas.indexOf("titulo: \"Escalas pendentes\"") && fontePermutas.indexOf("titulo: \"Escalas pendentes\"") < fontePermutas.indexOf("titulo: \"Escalas pendentes fora do período\"") && fontePermutas.indexOf("titulo: \"Escalas pendentes fora do período\"") < fontePermutas.indexOf("titulo: \"Revisão necessária\"") && fontePermutas.indexOf("titulo: \"Revisão necessária\"") < fontePermutas.indexOf("titulo: \"Escalas aplicadas\""));
+  assert.ok(fonteDispensasEscala.includes("Marcar como aplicada na escala"));
+  assert.ok(fonteDispensasEscala.includes("Aplicação pendente"));
+  assert.ok(fontePermutas.includes("aplicacao_escala_status: resultado.aplicacao_escala_status"));
+  assert.ok(fontePermutas.includes("setAtualizacaoEscala((atual) => atual + 1)"));
   assert.ok(fonteDispensasEscala.includes("aria-expanded={expandida}"));
   assert.ok(fonteDispensasEscala.includes("setExpandidas((atual)"));
   assert.ok(fontePermutas.includes("dataHojeFortaleza()"));

@@ -476,6 +476,44 @@ export default async function handler(req, res) {
       if (erroMov) throw erroMov;
       if (erroSol) throw erroSol;
 
+      const unidadesPorId = new Map();
+      const idsUnidadesMovimentadas = [...new Set((movimentacoes || [])
+        .map((item) => item.folga_unidade_id)
+        .filter(Boolean))];
+      for (let inicio = 0; inicio < idsUnidadesMovimentadas.length; inicio += 200) {
+        const { data: unidades, error: erroUnidades } = await db
+          .from("banco_horas_folgas_unidades")
+          .select("id,origem_descricao,data_concessao,concedida_por,legado,situacao")
+          .in("id", idsUnidadesMovimentadas.slice(inicio, inicio + 200));
+        if (erroUnidades) throw erroUnidades;
+        for (const unidade of unidades || []) unidadesPorId.set(unidade.id, unidade);
+      }
+      const idsConcedentesMovimentacoes = [...new Set([...unidadesPorId.values()]
+        .map((item) => item.concedida_por)
+        .filter(Boolean))];
+      const { data: concedentesMovimentacoes, error: erroConcedentesMovimentacoes } = idsConcedentesMovimentacoes.length
+        ? await db.from("policiais")
+          .select("id,nome_guerra,posto_graduacao")
+          .in("id", idsConcedentesMovimentacoes)
+        : { data: [], error: null };
+      if (erroConcedentesMovimentacoes) throw erroConcedentesMovimentacoes;
+      const concedenteMovimentacaoPorId = new Map((concedentesMovimentacoes || []).map((item) => [item.id, item]));
+      const movimentacoesComFolga = (movimentacoes || []).map((item) => {
+        if (!item.folga_unidade_id) return item;
+        const unidade = unidadesPorId.get(item.folga_unidade_id);
+        return {
+          ...item,
+          folga_unidade: unidade ? {
+            id: unidade.id,
+            origem_descricao: unidade.origem_descricao || "Saldo anterior — origem não identificada",
+            data_concessao: unidade.data_concessao || null,
+            legado: Boolean(unidade.legado),
+            situacao: unidade.situacao || null,
+            responsavel: concedenteMovimentacaoPorId.get(unidade.concedida_por) || null,
+          } : null,
+        };
+      });
+
       const anexosPorSolicitacao = new Map();
       const solicitacoesLista = solicitacoes || [];
       for (let inicio = 0; inicio < solicitacoesLista.length; inicio += 200) {
@@ -495,7 +533,102 @@ export default async function handler(req, res) {
         anexo_comprobatorio: anexosPorSolicitacao.get(item.id) || null,
       }));
 
-      const movimentacoesAtivas = movimentacoes || [];
+      const idsSolicitacoes = solicitacoesLista.map((item) => item.id).filter(Boolean);
+      const reservasPorSolicitacao = new Map();
+      if (idsSolicitacoes.length) {
+        const { data: reservas, error: erroReservas } = await db
+          .from("banco_horas_folgas_reservas")
+          .select("id,solicitacao_id,folga_unidade_id,situacao,reservada_em,consumida_em,liberada_em,motivo_liberacao")
+          .in("solicitacao_id", idsSolicitacoes);
+        if (erroReservas) throw erroReservas;
+        const idsUnidades = [...new Set((reservas || []).map((item) => item.folga_unidade_id).filter(Boolean))];
+        const { data: unidadesReservadas, error: erroUnidadesReservadas } = idsUnidades.length
+          ? await db.from("banco_horas_folgas_unidades")
+            .select("id,origem_descricao,data_concessao,concedida_por,legado,situacao")
+            .in("id", idsUnidades)
+          : { data: [], error: null };
+        if (erroUnidadesReservadas) throw erroUnidadesReservadas;
+        const { data: historicoUnidades, error: erroHistoricoUnidades } = idsUnidades.length
+          ? await db.from("banco_horas_folgas_unidades_historico")
+            .select("id,folga_unidade_id,reserva_id,situacao_anterior,situacao_nova,ator_id,ocorrido_em,motivo")
+            .in("folga_unidade_id", idsUnidades)
+            .order("ocorrido_em", { ascending: true })
+          : { data: [], error: null };
+        if (erroHistoricoUnidades) throw erroHistoricoUnidades;
+        const idsResponsaveis = [...new Set([
+          ...(unidadesReservadas || []).map((item) => item.concedida_por),
+          ...(historicoUnidades || []).map((item) => item.ator_id),
+        ].filter(Boolean))];
+        const { data: responsaveis, error: erroResponsaveis } = idsResponsaveis.length
+          ? await db.from("policiais").select("id,nome_guerra,posto_graduacao").in("id", idsResponsaveis)
+          : { data: [], error: null };
+        if (erroResponsaveis) throw erroResponsaveis;
+        const unidadePorId = new Map((unidadesReservadas || []).map((item) => [item.id, item]));
+        const responsavelPorId = new Map((responsaveis || []).map((item) => [item.id, item]));
+        const historicoPorUnidade = new Map();
+        for (const evento of historicoUnidades || []) {
+          const eventos = historicoPorUnidade.get(evento.folga_unidade_id) || [];
+          eventos.push({
+            id: evento.id,
+            reserva_id: evento.reserva_id || null,
+            situacao_anterior: evento.situacao_anterior || null,
+            situacao_nova: evento.situacao_nova,
+            ocorrido_em: evento.ocorrido_em,
+            motivo: evento.motivo || null,
+            responsavel: responsavelPorId.get(evento.ator_id) || null,
+          });
+          historicoPorUnidade.set(evento.folga_unidade_id, eventos);
+        }
+        for (const reserva of reservas || []) {
+          const unidade = unidadePorId.get(reserva.folga_unidade_id);
+          reservasPorSolicitacao.set(reserva.solicitacao_id, {
+            id: reserva.id,
+            folga_unidade_id: reserva.folga_unidade_id,
+            situacao: reserva.situacao,
+            situacao_label: reserva.situacao === "reservada" ? "Reservada" : reserva.situacao === "consumida" ? "Utilizada" : "Liberada",
+            reservada_em: reserva.reservada_em,
+            consumida_em: reserva.consumida_em,
+            liberada_em: reserva.liberada_em,
+            motivo_liberacao: reserva.motivo_liberacao,
+            origem_descricao: unidade?.origem_descricao || "Saldo anterior — origem não identificada",
+            data_concessao: unidade?.data_concessao || null,
+            legado: Boolean(unidade?.legado),
+            situacao_unidade: unidade?.situacao || null,
+            responsavel: responsavelPorId.get(unidade?.concedida_por) || null,
+            historico: historicoPorUnidade.get(reserva.folga_unidade_id) || [],
+          });
+        }
+      }
+      const solicitacoesComDetalhes = solicitacoesComAnexo.map((item) => ({
+        ...item,
+        reserva_folga: reservasPorSolicitacao.get(item.id) || null,
+      }));
+
+      let unidadesFolgaDisponiveis = [];
+      if (policialId) {
+        const { data: unidades, error: erroUnidades } = await db
+          .from("banco_horas_folgas_unidades")
+          .select("id,origem_descricao,data_concessao,concedida_por,legado")
+          .eq("policial_id", policialId)
+          .eq("situacao", "disponivel")
+          .order("data_concessao", { ascending: true });
+        if (erroUnidades) throw erroUnidades;
+        const idsResponsaveis = [...new Set((unidades || []).map((item) => item.concedida_por).filter(Boolean))];
+        const { data: responsaveis, error: erroResponsaveis } = idsResponsaveis.length
+          ? await db.from("policiais").select("id,nome_guerra,posto_graduacao").in("id", idsResponsaveis)
+          : { data: [], error: null };
+        if (erroResponsaveis) throw erroResponsaveis;
+        const responsavelPorId = new Map((responsaveis || []).map((item) => [item.id, item]));
+        unidadesFolgaDisponiveis = (unidades || []).map((item) => ({
+          id: item.id,
+          origem_descricao: item.origem_descricao || "Saldo anterior — origem não identificada",
+          data_concessao: item.data_concessao || null,
+          legado: Boolean(item.legado),
+          responsavel: responsavelPorId.get(item.concedida_por) || null,
+        }));
+      }
+
+      const movimentacoesAtivas = movimentacoesComFolga;
 
       const saldo = movimentacoesAtivas.reduce((total, item) => {
         const horas = Number(item.horas || 0);
@@ -507,7 +640,7 @@ export default async function handler(req, res) {
         return total;
       }, 0);
 
-      const folgasDisponiveis = movimentacoesAtivas.reduce((total, item) => {
+      const folgasHistoricas = movimentacoesAtivas.reduce((total, item) => {
         if (item.tipo === "concessao_folga") {
           return total + Number(item.quantidade_folgas || 0);
         }
@@ -520,10 +653,11 @@ export default async function handler(req, res) {
       }, 0);
 
       return respostaPrivada(res, 200, {
-        movimentacoes: movimentacoes || [],
-        solicitacoes: solicitacoesComAnexo,
+        movimentacoes: movimentacoesComFolga,
+        solicitacoes: solicitacoesComDetalhes,
         saldo: Number(saldo.toFixed(2)),
-        folgas_disponiveis: Math.max(0, folgasDisponiveis),
+        folgas_disponiveis: policialId ? unidadesFolgaDisponiveis.length : Math.max(0, folgasHistoricas),
+        folgas_disponiveis_lista: unidadesFolgaDisponiveis,
         permissoes: {
           editar_movimentacao: ["master", "p1"].includes(
             normalizarRole(usuario),
@@ -564,7 +698,15 @@ export default async function handler(req, res) {
         p_justificativa: justificativa || null,
       });
 
-      if (error) throw error;
+      if (error) {
+        if (error.message?.includes("FOLGA_COM_RESERVA_OU_UTILIZACAO")) {
+          return respostaErro(res, 409, "A concessão possui folga reservada, utilizada ou sem conciliação histórica; a movimentação foi preservada.");
+        }
+        if (error.message?.includes("UTILIZACAO_FOLGA_CONTABIL_IMUTAVEL")) {
+          return respostaErro(res, 409, "Uma utilização de folga não pode ser editada ou excluída; preserve o histórico contábil e solicite uma correção autorizada.");
+        }
+        throw error;
+      }
 
       if (!data) {
         return respostaErro(res, 404, "Movimentação não encontrada.");
@@ -586,6 +728,24 @@ export default async function handler(req, res) {
       if (body.acao === "anexo_reservar") return await reservarAnexo(req, res, db, usuario);
       if (body.acao === "anexo_validar_upload") return await validarUploadAnexo(req, res, db, usuario);
       if (body.acao === "anexo_cancelar") return await cancelarAnexoPendente(req, res, db, usuario);
+      if (body.acao === "cancelar_solicitacao") {
+        if (usuario.modo_acesso !== "policial") {
+          return respostaErro(res, 403, "Somente o modo Policial pode cancelar solicitações próprias.");
+        }
+        const solicitacaoId = texto(body.solicitacao_id);
+        if (!validarUuid(solicitacaoId)) return respostaErro(res, 400, "Informe uma solicitação válida.");
+        const { data, error } = await db.rpc("cancelar_solicitacao_banco_horas_v1", {
+          p_solicitacao_id: solicitacaoId,
+          p_actor_id: usuario.id,
+        });
+        if (error) {
+          if (error.message?.includes("SOLICITACAO_NAO_ENCONTRADA")) return respostaErro(res, 404, "Solicitação não encontrada.");
+          if (error.message?.includes("SOLICITACAO_NAO_PERTENCE_AO_POLICIAL")) return respostaErro(res, 403, "Você só pode cancelar solicitações próprias.");
+          if (error.message?.includes("SOLICITACAO_NAO_PENDENTE")) return respostaErro(res, 409, "Somente solicitações pendentes podem ser canceladas.");
+          throw error;
+        }
+        return res.status(200).json({ solicitacao: rpcLinha(data) });
+      }
 
       if (body.acao === "movimentar") {
         if (!["master", "p1"].includes(normalizarRole(usuario))) {
@@ -752,6 +912,8 @@ export default async function handler(req, res) {
 
       const origemDispensa =
         tipo === "dispensa" ? texto(body.origem_dispensa) : null;
+      const folgaUnidadeId = texto(body.folga_unidade_id);
+      const eDispensaFolga = tipo === "dispensa" && origemDispensa === "folga";
 
       const eFolga = tipo === "folga";
       const horas = eFolga ? 0 : numeroPositivo(body.horas_solicitadas);
@@ -803,6 +965,10 @@ export default async function handler(req, res) {
         );
       }
 
+      if (eDispensaFolga && !validarUuid(folgaUnidadeId)) {
+        return respostaErro(res, 400, "Selecione uma folga disponível para a dispensa.");
+      }
+
       if (tipo === "inclusao_horas" && !ocorrencia) {
         return respostaErro(
           res,
@@ -811,32 +977,23 @@ export default async function handler(req, res) {
         );
       }
 
-      if (tipo === "dispensa" && origemDispensa === "folga") {
-        const { data: movimentos, error: erroMov } = await db
-          .from("banco_horas_movimentacoes")
-          .select("tipo, quantidade_folgas")
-          .eq("policial_id", usuario.id);
-
-        if (erroMov) throw erroMov;
-
-        const disponiveis = (movimentos || []).reduce(
-          (total, item) =>
-            total +
-            (item.tipo === "concessao_folga"
-              ? Number(item.quantidade_folgas || 0)
-              : item.tipo === "utilizacao_folga"
-                ? -Number(item.quantidade_folgas || 0)
-                : 0),
-          0,
-        );
-
-        if (disponiveis < 1) {
-          return respostaErro(
-            res,
-            409,
-            "Você não possui folga de serviço disponível para solicitar esta dispensa.",
-          );
+      if (eDispensaFolga) {
+        const { data, error } = await db.rpc("solicitar_dispensa_folga_banco_horas_v1", {
+          p_actor_id: usuario.id,
+          p_folga_unidade_id: folgaUnidadeId,
+          p_horas_solicitadas: horas,
+          p_data_servico: dataServico,
+          p_turno: turno,
+          p_turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
+          p_justificativa: justificativa,
+          p_numero_ocorrencia: ocorrencia || null,
+        });
+        if (error) {
+          if (error.message?.includes("FOLGA_INDISPONIVEL")) return respostaErro(res, 409, "A folga selecionada foi utilizada ou reservada por outra solicitação. Atualize a lista.");
+          if (error.message?.includes("DADOS_DISPENSA_INVALIDOS")) return respostaErro(res, 400, "Os dados da dispensa são inválidos.");
+          throw error;
         }
+        return res.status(201).json({ solicitacao: rpcLinha(data) });
       }
 
       const { data, error } = await db
@@ -933,7 +1090,15 @@ export default async function handler(req, res) {
           p_justificativa: justificativa || null,
         });
 
-        if (error) throw error;
+        if (error) {
+          if (error.message?.includes("FOLGA_COM_RESERVA_OU_UTILIZACAO")) {
+            return respostaErro(res, 409, "A concessão possui folga reservada, utilizada ou sem conciliação histórica; a movimentação foi preservada.");
+          }
+          if (error.message?.includes("UTILIZACAO_FOLGA_CONTABIL_IMUTAVEL")) {
+            return respostaErro(res, 409, "Uma utilização de folga não pode ser editada ou excluída; preserve o histórico contábil e solicite uma correção autorizada.");
+          }
+          throw error;
+        }
 
         const movimentacaoAtualizada = rpcLinha(data);
         if (!movimentacaoAtualizada) {

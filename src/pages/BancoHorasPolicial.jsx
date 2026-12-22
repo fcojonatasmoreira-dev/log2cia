@@ -11,6 +11,7 @@ import {
 } from "../utils/bancoHorasSolicitacao";
 import { solicitarRevalidacaoSessao } from "../services/sessionService";
 import AnexoSolicitacao from "../components/banco-horas/AnexoSolicitacao.jsx";
+import SelecaoFolgaDispensa from "../components/banco-horas/SelecaoFolgaDispensa.jsx";
 
 const dataBR = (valor) => {
   if (!valor) return "—";
@@ -19,15 +20,21 @@ const dataBR = (valor) => {
     ? valor
     : data.toLocaleDateString("pt-BR");
 };
+const dataHoraBR = (valor) => {
+  if (!valor) return "Sem registro";
+  const data = new Date(valor);
+  return Number.isNaN(data.getTime()) ? "Sem registro" : data.toLocaleString("pt-BR", { timeZone: "America/Fortaleza" });
+};
 const horasBR = (valor) =>
   `${Number(valor || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} h`;
 const statusInfo = {
   pendente: { label: "Pendente", classe: "bg-amber-100 text-amber-700" },
   deferida: { label: "Deferida", classe: "bg-emerald-100 text-emerald-700" },
   indeferida: { label: "Indeferida", classe: "bg-rose-100 text-rose-700" },
+  cancelada: { label: "Cancelada", classe: "bg-slate-100 text-slate-700" },
 };
 
-const DADOS_VAZIOS = { saldo: 0, folgasDisponiveis: 0, movimentacoes: [], solicitacoes: [] };
+const DADOS_VAZIOS = { saldo: 0, folgasDisponiveis: 0, unidadesFolgaDisponiveis: [], movimentacoes: [], solicitacoes: [] };
 
 export default function BancoHorasPolicial({ user }) {
   const contextoAtual = chaveContextoSessao(user);
@@ -45,6 +52,8 @@ export default function BancoHorasPolicial({ user }) {
   const [enviando, setEnviando] = useState(false);
   const [tipo, setTipo] = useState("inclusao_horas");
   const [origemDispensa, setOrigemDispensa] = useState("banco_horas");
+  const [folgaUnidadeId, setFolgaUnidadeId] = useState("");
+  const [cancelandoId, setCancelandoId] = useState("");
   const [horas, setHoras] = useState("");
   const [quantidadeFolgas, setQuantidadeFolgas] = useState("1");
   const [dataFatoFolga, setDataFatoFolga] = useState("");
@@ -71,6 +80,7 @@ export default function BancoHorasPolicial({ user }) {
         setEstadoDados({ contexto: contextoAtual, valor: {
           saldo: Number(json.saldo || 0),
           folgasDisponiveis: Number(json.folgas_disponiveis || 0),
+          unidadesFolgaDisponiveis: json.folgas_disponiveis_lista || [],
           movimentacoes: json.movimentacoes || [],
           solicitacoes: json.solicitacoes || [],
         } });
@@ -104,6 +114,8 @@ export default function BancoHorasPolicial({ user }) {
       justificativa,
       ocorrencia,
       horas,
+      origemDispensa,
+      folgaUnidadeId,
     });
     if (mensagemValidacao) {
       setErro(mensagemValidacao);
@@ -120,6 +132,7 @@ export default function BancoHorasPolicial({ user }) {
           origemDispensa,
           horas,
           quantidadeFolgas,
+          folgaUnidadeId,
           dataFatoFolga,
           dataServico,
           turno,
@@ -141,6 +154,7 @@ export default function BancoHorasPolicial({ user }) {
       setFormAberto(false);
       setTipo("inclusao_horas");
       setOrigemDispensa("banco_horas");
+      setFolgaUnidadeId("");
       setHoras("");
       setQuantidadeFolgas("1");
       setDataFatoFolga("");
@@ -154,6 +168,29 @@ export default function BancoHorasPolicial({ user }) {
       setErro(e2.message || "Não foi possível enviar a solicitação.");
     } finally {
       setEnviando(false);
+    }
+  };
+
+  const cancelarSolicitacao = async (solicitacao) => {
+    if (!solicitacao?.id || !window.confirm("Cancelar esta solicitação pendente? A folga reservada será liberada.")) return;
+    setErro("");
+    setSucesso("");
+    setCancelandoId(solicitacao.id);
+    try {
+      const response = await fetch("/api/banco-horas", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ acao: "cancelar_solicitacao", solicitacao_id: solicitacao.id }),
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(json.error || "Não foi possível cancelar a solicitação.");
+      setSucesso("Solicitação cancelada. A folga, se reservada, foi liberada.");
+      await carregar();
+    } catch (error) {
+      setErro(error.message || "Não foi possível cancelar a solicitação.");
+    } finally {
+      setCancelandoId("");
     }
   };
 
@@ -259,6 +296,7 @@ export default function BancoHorasPolicial({ user }) {
                   if (v === "dispensa") setHoras("");
                   else if (v === "folga") setHoras("");
                   setOrigemDispensa("banco_horas");
+                  setFolgaUnidadeId("");
                   setTurno(v === "folga" ? "" : "A");
                   setTurnoDescricao("");
                   setQuantidadeFolgas("1");
@@ -341,7 +379,10 @@ export default function BancoHorasPolicial({ user }) {
                     </label>
                     <select
                       value={origemDispensa}
-                      onChange={(e) => setOrigemDispensa(e.target.value)}
+                      onChange={(e) => {
+                        setOrigemDispensa(e.target.value);
+                        setFolgaUnidadeId("");
+                      }}
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
                     >
                       <option value="banco_horas">
@@ -354,6 +395,16 @@ export default function BancoHorasPolicial({ user }) {
                         {textoOpcaoFolgaDispensa(dados.folgasDisponiveis)}
                       </option>
                     </select>
+                  </div>
+                )}
+                {tipo === "dispensa" && origemDispensa === "folga" && (
+                  <div className="sm:col-span-2">
+                    <SelecaoFolgaDispensa
+                      unidades={dados.unidadesFolgaDisponiveis}
+                      valor={folgaUnidadeId}
+                      onChange={setFolgaUnidadeId}
+                      disabled={enviando}
+                    />
                   </div>
                 )}
               </>
@@ -508,6 +559,24 @@ export default function BancoHorasPolicial({ user }) {
                     </p>
                   </div>
                 )}
+                {s.tipo === "dispensa" && s.origem_dispensa === "folga" && s.reserva_folga && (
+                  <div className="rounded-lg border border-emerald-100 bg-emerald-50 p-3 text-sm text-emerald-950">
+                    <p><span className="font-semibold">Folga selecionada:</span> {s.reserva_folga.origem_descricao || "Saldo anterior — origem não identificada"}</p>
+                    <p className="mt-1 text-xs">Concessão: {dataBR(s.reserva_folga.data_concessao)} · Situação: {s.reserva_folga.situacao_label}</p>
+                    <p className="mt-1 text-xs">Concedida por: {s.reserva_folga.responsavel?.nome_guerra || "Responsável não registrado"}</p>
+                    {!!s.reserva_folga.historico?.length && <ol className="mt-3 space-y-1 border-t border-emerald-200 pt-2 text-xs">
+                      {s.reserva_folga.historico.map((evento) => <li key={evento.id}>
+                        {evento.situacao_anterior ? `${evento.situacao_anterior} → ` : "Registro inicial: "}{evento.situacao_nova} · {dataHoraBR(evento.ocorrido_em)} · {evento.responsavel?.nome_guerra || "Responsável não registrado"}{evento.motivo ? ` — ${evento.motivo}` : ""}
+                      </li>)}
+                    </ol>}
+                  </div>
+                )}
+                {s.status === "pendente" && (
+                  <button type="button" disabled={cancelandoId === s.id} onClick={() => cancelarSolicitacao(s)}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-60">
+                    {cancelandoId === s.id ? "Cancelando…" : "Cancelar solicitação"}
+                  </button>
+                )}
                 {s.tipo === "inclusao_horas" && (
                   <AnexoSolicitacao
                     anexo={s.anexo_comprobatorio}
@@ -576,6 +645,7 @@ export default function BancoHorasPolicial({ user }) {
                     </td>
                     <td className="min-w-64 p-3">
                       {m.descricao || "—"}
+                      {m.tipo === "utilizacao_folga" && <p className="mt-1 text-xs text-slate-600">Folga: {m.folga_unidade?.origem_descricao || "Origem individual não registrada neste movimento histórico"}{m.folga_unidade?.data_concessao ? ` · Concedida em ${dataBR(m.folga_unidade.data_concessao)}` : ""}{m.folga_unidade?.responsavel?.nome_guerra ? ` · Por ${m.folga_unidade.responsavel.nome_guerra}` : ""}</p>}
                       {m.turno ? (
                         <span className="ml-2 text-xs text-slate-500">
                           Turno {m.turno}
