@@ -1,4 +1,5 @@
 import { respostaErro, supabaseAdmin, usuarioAutenticado } from "../_server.js";
+import { enriquecerUnidadesFolgaComConcessoes } from "../_bancoHorasFolgas.js";
 import { permissoesPermuta, validarServicoInformado } from "./rules.js";
 import { ehPostoOficial } from "../../../src/utils/hierarquiaPolicial.js";
 import { dataHojeFortaleza, dispensaSobrepoePeriodo, periodoDispensasEscala, somarDiasIso } from "../../../src/utils/bancoHorasDispensasEscala.js";
@@ -169,16 +170,18 @@ async function listarDispensasAutorizadasUnidade(db, usuario, permissoes, dataIn
   const idsPoliciaisComFolga = [...new Set(registros.filter((item) => item.origem_dispensa === "folga").map((item) => item.policial_id))];
   const unidadesFolgaRelacionadas = idsPoliciaisComFolga.length
     ? await buscarTodasPaginas((de, ate) => db.from("banco_horas_folgas_unidades")
-      .select("id,policial_id,origem_descricao,data_concessao,concedida_por,legado,situacao")
+      .select("id,policial_id,concessao_movimentacao_id,origem_movimentacao_uuid,origem_descricao,data_concessao,concedida_por,legado,situacao")
       .in("policial_id", idsPoliciaisComFolga).range(de, ate))
     : [];
-  const unidadeFolgaPorId = new Map(unidadesFolgaRelacionadas.map((item) => [item.id, item]));
+  const unidadesFolgaEnriquecidas = await enriquecerUnidadesFolgaComConcessoes(db, unidadesFolgaRelacionadas);
+  const unidadeFolgaPorId = new Map(unidadesFolgaEnriquecidas.map((item) => [item.id, item]));
 
   return registros.filter((item) => item.tipo === "dispensa" && item.status === "deferida" && dispensaSobrepoePeriodo(item, dataInicio, dataFim))
     .map((item) => {
       const movimento = movimentosPorSolicitacao.get(item.id) || null;
       const reserva = reservasPorSolicitacao.get(item.id) || null;
-      const unidade = reserva ? unidadeFolgaPorId.get(reserva.folga_unidade_id) : null;
+      const unidadeRelacionada = reserva ? unidadeFolgaPorId.get(reserva.folga_unidade_id) : null;
+      const unidade = unidadeRelacionada?.policial_id === item.policial_id ? unidadeRelacionada : null;
       const origemFolga = origemFolgaEscala(unidade?.origem_descricao);
       const quantidadeHorasAbatidas = item.origem_dispensa === "banco_horas" && movimento?.tipo === "debito"
         ? Number(movimento.horas)
@@ -621,9 +624,13 @@ async function executarAcao(db, usuario, body, res) {
         const reserva = (await db.from("banco_horas_folgas_reservas").select("folga_unidade_id,indicada_por,indicada_em,identificada_por,identificada_em")
           .eq("solicitacao_id", solicitacaoId).maybeSingle()).data;
         const unidade = reserva?.folga_unidade_id ? (await db.from("banco_horas_folgas_unidades")
-          .select("id,origem_descricao,data_concessao,concedida_por").eq("id", reserva.folga_unidade_id).maybeSingle()).data : null;
-        const concessor = unidade?.concedida_por ? (await db.from("policiais").select("id,nome_guerra,posto_graduacao,matricula,numeral")
-          .eq("id", unidade.concedida_por).maybeSingle()).data : null;
+          .select("id,policial_id,concessao_movimentacao_id,origem_movimentacao_uuid,origem_descricao,data_concessao,concedida_por")
+          .eq("id", reserva.folga_unidade_id).eq("policial_id", solicitacao.policial_id).maybeSingle()).data : null;
+        const unidadeEnriquecida = unidade
+          ? (await enriquecerUnidadesFolgaComConcessoes(db, [unidade]))[0]
+          : null;
+        const concessor = unidadeEnriquecida?.concedida_por ? (await db.from("policiais").select("id,nome_guerra,posto_graduacao,matricula,numeral")
+          .eq("id", unidadeEnriquecida.concedida_por).maybeSingle()).data : null;
         return res.status(200).json({
           solicitacao_id: aplicada?.id || solicitacaoId,
           autorizada_por: aplicada?.analisada_por || null,
@@ -631,9 +638,9 @@ async function executarAcao(db, usuario, body, res) {
           aplicacao_escala_status: aplicada?.aplicacao_escala_status || "APLICADA_NA_ESCALA",
           aplicacao_escala_por: aplicada?.aplicacao_escala_por || usuario.id,
           aplicacao_escala_em: aplicada?.aplicacao_escala_em || new Date().toISOString(),
-          folga_unidade_id: unidade?.id || null,
-          origem_folga: origemFolgaEscala(unidade?.origem_descricao),
-          data_concessao_folga: unidade?.data_concessao || null,
+          folga_unidade_id: unidadeEnriquecida?.id || null,
+          origem_folga: origemFolgaEscala(unidadeEnriquecida?.origem_descricao),
+          data_concessao_folga: unidadeEnriquecida?.data_concessao || null,
           responsavel_concessao_folga: concessor || null,
           folga_identificada_por: reserva?.identificada_por || null,
           folga_identificada_em: reserva?.identificada_em || null,

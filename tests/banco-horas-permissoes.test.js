@@ -217,6 +217,47 @@ test("só gestão administrativa da unidade consulta saldo e unidades da solicit
   assert.equal(foraUnidade.status, 404, JSON.stringify(foraUnidade.chamadas.map(({ path, search }) => ({ path, query: Object.fromEntries(search) }))));
 });
 
+test("opções administrativas usam a descrição da concessão ligada por UUID", async () => {
+  const solicitacao = { id: "10000000-0000-4000-8000-000000000051", policial_id: "10000000-0000-4000-8000-000000000003", tipo: "dispensa", origem_dispensa: "folga", status: "pendente" };
+  const unidadeId = "10000000-0000-4000-8000-000000000052";
+  const concessaoId = "10000000-0000-4000-8000-000000000053";
+  const resultado = await executar({
+    role: "p1", modo: "administrativo", method: "GET", actorId: "10000000-0000-4000-8000-000000000001",
+    query: { acao: "opcoes_folga_dispensa", solicitacao_id: solicitacao.id },
+    solicitacoesTeste: [solicitacao],
+    reservasTeste: [{ id: "reserva-1", solicitacao_id: solicitacao.id, folga_unidade_id: unidadeId, situacao: "reservada" }],
+    unidadesTeste: [{ id: unidadeId, policial_id: solicitacao.policial_id, concessao_movimentacao_id: concessaoId, origem_movimentacao_uuid: concessaoId, origem_descricao: "Saldo anterior — origem não identificada", data_concessao: null, concedida_por: null, legado: true, situacao: "reservada" }],
+    movimentacoesTeste: [{ id: concessaoId, policial_id: solicitacao.policial_id, tipo: "concessao_folga", descricao: "Folga por apreensão de arma de fogo", created_at: "2026-12-20T12:00:00.000Z", registrado_por: "10000000-0000-4000-8000-000000000001", quantidade_folgas: 1 }],
+  });
+
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.folgas_disponiveis_lista[0].origem_descricao, "Folga por apreensão de arma de fogo");
+  assert.equal(resultado.body.folgas_disponiveis_lista[0].data_concessao, "2026-12-20T12:00:00.000Z");
+  assert.equal(resultado.body.folgas_disponiveis_lista[0].responsavel.id, "10000000-0000-4000-8000-000000000001");
+  const consultaOrigem = resultado.chamadas.find(({ path, search }) => path === "/rest/v1/banco_horas_movimentacoes" && search.has("id"));
+  assert.equal(consultaOrigem.search.get("id"), `in.(${concessaoId})`);
+  assert.equal(consultaOrigem.search.get("tipo"), "eq.concessao_folga");
+});
+
+test("descrição de concessão de outro policial não é associada à unidade", async () => {
+  const solicitacao = { id: "10000000-0000-4000-8000-000000000061", policial_id: "10000000-0000-4000-8000-000000000003", tipo: "dispensa", origem_dispensa: "folga", status: "pendente" };
+  const unidadeId = "10000000-0000-4000-8000-000000000062";
+  const concessaoId = "10000000-0000-4000-8000-000000000063";
+  const resultado = await executar({
+    role: "p1", modo: "administrativo", method: "GET",
+    query: { acao: "opcoes_folga_dispensa", solicitacao_id: solicitacao.id },
+    solicitacoesTeste: [solicitacao],
+    reservasTeste: [{ id: "reserva-2", solicitacao_id: solicitacao.id, folga_unidade_id: unidadeId, situacao: "reservada" }],
+    unidadesTeste: [{ id: unidadeId, policial_id: solicitacao.policial_id, concessao_movimentacao_id: concessaoId, origem_movimentacao_uuid: concessaoId, origem_descricao: "Saldo anterior — origem não identificada", legado: true, situacao: "reservada" }],
+    movimentacoesTeste: [{ id: concessaoId, policial_id: "10000000-0000-4000-8000-000000000099", tipo: "concessao_folga", descricao: "Origem de outro policial", created_at: "2026-12-20T12:00:00.000Z", registrado_por: "10000000-0000-4000-8000-000000000001" }],
+  });
+
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.folgas_disponiveis_lista[0].origem_descricao, "Origem não registrada");
+  assert.equal(resultado.body.folgas_disponiveis_lista[0].data_concessao, null);
+  assert.equal(resultado.body.folgas_disponiveis_lista[0].responsavel, null);
+});
+
 test("indicação do Oficial usa identidade da sessão e RPC transacional, após validar unidade", async () => {
   const solicitacaoId = "10000000-0000-4000-8000-000000000041";
   const resultado = await executar({

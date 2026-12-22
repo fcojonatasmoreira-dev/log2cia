@@ -551,11 +551,6 @@ export default function BancoHorasPolicial({ user }) {
                     <p><span className="font-semibold">Folga vinculada:</span> {s.reserva_folga.origem_descricao || "Origem não registrada"}</p>
                     <p className="mt-1 text-xs">Concessão: {dataBR(s.reserva_folga.data_concessao)} · Situação: {s.reserva_folga.situacao_label}</p>
                     <p className="mt-1 text-xs">Folga cadastrada por: {s.reserva_folga.responsavel?.nome_guerra || "Responsável não registrado"}</p>
-                    {!!s.reserva_folga.historico?.length && <ol className="mt-3 space-y-1 border-t border-emerald-200 pt-2 text-xs">
-                      {s.reserva_folga.historico.map((evento) => <li key={evento.id}>
-                        {evento.situacao_anterior ? `${evento.situacao_anterior} → ` : "Registro inicial: "}{evento.situacao_nova} · {dataHoraBR(evento.ocorrido_em)} · {evento.responsavel?.nome_guerra || "Responsável não registrado"}{evento.motivo ? ` — ${evento.motivo}` : ""}
-                      </li>)}
-                    </ol>}
                   </div>
                 )}
                 {s.status === "pendente" && (

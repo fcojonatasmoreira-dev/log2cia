@@ -61,6 +61,21 @@ export default function HistoricoAdministrativoSolicitacao({ solicitacao, solici
         )) : <p className="text-xs text-slate-500">Sem movimentação vinculada registrada.</p>}
       </div>
 
+      {!!solicitacao?.reserva_folga?.historico?.length && (
+        <div className="space-y-2 border-t border-blue-100 pt-3">
+          <h5 className="text-xs font-bold uppercase tracking-wide text-slate-800">Histórico administrativo da reserva de folga</h5>
+          <ol className="space-y-2">
+            {solicitacao.reserva_folga.historico.map((evento) => (
+              <li key={evento.id} className="rounded-xl border border-blue-100 bg-blue-50/50 p-3 text-sm text-slate-800">
+                <p className="font-semibold">{evento.situacao_anterior ? `${evento.situacao_anterior} → ` : "Registro inicial: "}{evento.situacao_nova}</p>
+                <p className="mt-1 text-xs text-slate-600">{dataHora(evento.ocorrido_em)} · {evento.responsavel?.nome_guerra || "Responsável não registrado"}</p>
+                {evento.motivo && <p className="mt-1 text-sm text-slate-700">{evento.motivo}</p>}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+
       {mostrarAnexo && solicitacao?.tipo === "inclusao_horas" && (
         <div className="space-y-2 border-t border-blue-100 pt-3">
           <h5 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-800"><FileText aria-hidden="true" className="h-4 w-4 text-blue-700" /> Comprovante da solicitação</h5>
