@@ -18,7 +18,7 @@ function dataHoraBrasileira(valor) {
 
 export default function DispensasAutorizadasEscala({ dispensas = [], carregando = false, busca = "", aplicadas = false, podeAplicar = false, aplicandoId = "", onAplicar }) {
   const [expandidas, setExpandidas] = useState({});
-  const [copiadaId, setCopiadaId] = useState("");
+  const [folgasEscolhidas, setFolgasEscolhidas] = useState({});
   const filtradas = useMemo(() => filtrarDispensasEscala(dispensas, busca)
     .filter((dispensa) => (dispensa.aplicacao_escala_status === "APLICADA_NA_ESCALA") === aplicadas), [dispensas, busca, aplicadas]);
 
@@ -42,11 +42,11 @@ export default function DispensasAutorizadasEscala({ dispensas = [], carregando 
               <p className="text-slate-700"><span className="font-semibold">Compensação:</span> {dispensa.origem_dispensa === "folga" ? `Utilização de ${dispensa.quantidade_folgas_utilizadas ?? 1} ${Number(dispensa.quantidade_folgas_utilizadas ?? 1) === 1 ? "folga disponível" : "folgas disponíveis"} no saldo de folgas` : dispensa.origem_dispensa === "banco_horas" ? (dispensa.quantidade_horas_abatidas == null ? "Quantidade abatida não registrada no Banco de Horas" : `Utilização de ${dispensa.quantidade_horas_abatidas} horas disponíveis no Banco de Horas`) : "Não registrada"}</p>
               {dispensa.origem_dispensa === "folga" && <>
                 <p className="text-slate-700 sm:col-span-2"><span className="font-semibold">Origem da folga:</span> {dispensa.origem_folga || "Origem não individualizada no registro histórico"}</p>
-                <p className="text-slate-700"><span className="font-semibold">Concedida em:</span> {dataHoraBrasileira(dispensa.data_concessao_folga)}</p>
-                <p className="text-slate-700"><span className="font-semibold">Concedida por:</span> {dispensa.responsavel_concessao_folga ? formatarIdentificacaoPolicial(dispensa.responsavel_concessao_folga) : "Responsável pela concessão não registrado"}</p>
+                <p className="text-slate-700"><span className="font-semibold">Folga cadastrada em:</span> {dataHoraBrasileira(dispensa.data_concessao_folga)}</p>
+                <p className="text-slate-700"><span className="font-semibold">Folga cadastrada por:</span> {dispensa.responsavel_concessao_folga ? formatarIdentificacaoPolicial(dispensa.responsavel_concessao_folga) : "Responsável não registrado"}</p>
               </>}
               <p className="text-slate-700"><span className="font-semibold">Decisão:</span> {dataHoraBrasileira(dispensa.analisada_em)}</p>
-              <p className="text-slate-700"><span className="font-semibold">Responsável:</span> {responsavel ? formatarIdentificacaoPolicial(responsavel) : "Responsável não registrado"}</p>
+              <p className="text-slate-700"><span className="font-semibold">Responsável pela dispensa:</span> {responsavel ? formatarIdentificacaoPolicial(responsavel) : "Responsável não registrado"}</p>
               {dispensa.aplicacao_escala_status === "APLICADA_NA_ESCALA" && <>
                 <p className="text-slate-700"><span className="font-semibold">Aplicação na escala:</span> {dataHoraBrasileira(dispensa.aplicacao_escala_em)}</p>
                 <p className="text-slate-700"><span className="font-semibold">Aplicada por:</span> {aplicador ? formatarIdentificacaoPolicial(aplicador) : "Responsável pela aplicação não registrado"}</p>
@@ -55,20 +55,21 @@ export default function DispensasAutorizadasEscala({ dispensas = [], carregando 
               <div className="rounded-lg border border-blue-100 bg-blue-50 p-3 sm:col-span-2">
                 <p className="text-xs font-bold uppercase text-blue-900">Descrição administrativa para a escala</p>
                 <p className="mt-1 text-sm text-blue-950">{descricaoEscala}</p>
-                <button type="button" onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(descricaoEscala);
-                    setCopiadaId(dispensa.id);
-                    window.setTimeout(() => setCopiadaId((atual) => atual === dispensa.id ? "" : atual), 1800);
-                  } catch {
-                    setCopiadaId("");
-                  }
-                }} className="mt-2 rounded-lg border border-blue-300 bg-white px-3 py-1.5 text-xs font-semibold text-blue-900 hover:bg-blue-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-700">
-                  {copiadaId === dispensa.id ? "Descrição copiada" : "Copiar descrição para a escala"}
-                </button>
               </div>
               <p className="text-xs text-slate-500 sm:col-span-2">Referência da solicitação: {dispensa.id}</p>
-              {!aplicadas && podeAplicar && <div className="sm:col-span-2"><button type="button" disabled={aplicandoId === dispensa.id} onClick={() => onAplicar?.(dispensa)} className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-60">{aplicandoId === dispensa.id ? "Registrando aplicação…" : "Marcar como aplicada na escala"}</button></div>}
+              {!aplicadas && podeAplicar && <div className="sm:col-span-2">
+                {dispensa.origem_dispensa === "folga" && <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3">
+                  {dispensa.folga_indicada_por ? <p className="text-sm text-emerald-950"><strong>Folga indicada pelo Oficial:</strong> {dispensa.origem_folga || "Origem não registrada"} · cadastrada em {dataBrasileira(dispensa.data_concessao_folga)}.</p> : <>
+                    <label htmlFor={`folga-escalante-${dispensa.id}`} className="block text-sm font-semibold text-emerald-950">Selecione a folga utilizada antes de confirmar a aplicação</label>
+                    <select id={`folga-escalante-${dispensa.id}`} value={folgasEscolhidas[dispensa.id] || ""} onChange={(event) => setFolgasEscolhidas((atual) => ({ ...atual, [dispensa.id]: event.target.value }))} className="mt-2 w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-sm text-slate-800">
+                      <option value="">Selecione uma folga</option>
+                      {(dispensa.folgas_disponiveis_lista || []).map((folga) => <option key={folga.id} value={folga.id}>{folga.origem_descricao || "Origem não registrada"} · cadastrada em {dataBrasileira(folga.data_concessao)}{folga.reservada_para_solicitacao ? " · reservada para esta solicitação" : ""}</option>)}
+                    </select>
+                    {!!(dispensa.folgas_disponiveis_lista || []).length && <ul className="mt-2 space-y-1 text-xs text-emerald-950">{dispensa.folgas_disponiveis_lista.map((folga) => <li key={`folga-${folga.id}`}>{folga.origem_descricao || "Origem não registrada"} · cadastrada em {dataBrasileira(folga.data_concessao)} · cadastrada por {folga.responsavel ? formatarIdentificacaoPolicial(folga.responsavel) : "responsável não registrado"}</li>)}</ul>}
+                  </>}
+                </div>}
+                <button type="button" disabled={aplicandoId === dispensa.id || (dispensa.origem_dispensa === "folga" && !dispensa.folga_indicada_por && !folgasEscolhidas[dispensa.id])} onClick={() => onAplicar?.(dispensa, dispensa.origem_dispensa === "folga" && !dispensa.folga_indicada_por ? folgasEscolhidas[dispensa.id] : null)} className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white transition hover:bg-emerald-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-700 focus-visible:ring-offset-2 disabled:cursor-wait disabled:opacity-60">{aplicandoId === dispensa.id ? "Registrando aplicação…" : "Marcar como aplicada na escala"}</button>
+              </div>}
             </div>}
           </article>;
         })}</div>}

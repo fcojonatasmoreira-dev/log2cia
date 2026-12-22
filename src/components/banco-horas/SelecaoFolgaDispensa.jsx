@@ -25,7 +25,7 @@ export default function SelecaoFolgaDispensa({ unidades = [], valor = "", onChan
     <legend className="mb-2 block text-xs font-bold uppercase text-slate-600">Escolha a folga que deseja utilizar</legend>
     {unidades.map((unidade) => {
       const selecionada = valor === unidade.id;
-      const origem = unidade.origem_descricao || "Saldo anterior — origem não identificada";
+      const origem = unidade.origem_descricao || "Origem não registrada";
       return <label key={unidade.id} className={`block cursor-pointer rounded-xl border p-3 transition ${selecionada ? "border-blue-500 bg-blue-50 ring-1 ring-blue-500" : "border-slate-200 bg-white hover:border-blue-300"}`}>
         <input type="radio" name="folga_unidade_id" value={unidade.id} checked={selecionada} disabled={disabled}
           onChange={() => onChange?.(unidade.id)} className="sr-only" />
@@ -34,7 +34,7 @@ export default function SelecaoFolgaDispensa({ unidades = [], valor = "", onChan
           <span className="min-w-0 flex-1">
             <span className="block font-semibold text-slate-900">{origem}</span>
             <span className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
-              <span className="inline-flex items-center gap-1"><CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />Concedida em {dataPt(unidade.data_concessao)}</span>
+              <span className="inline-flex items-center gap-1"><CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />Cadastrada em {dataPt(unidade.data_concessao)}</span>
               <span className="inline-flex items-center gap-1"><UserRound className="h-3.5 w-3.5" aria-hidden="true" />{responsavelLabel(unidade.responsavel)}</span>
             </span>
             <span className="mt-2 inline-flex rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-bold text-emerald-800">Disponível para esta solicitação</span>

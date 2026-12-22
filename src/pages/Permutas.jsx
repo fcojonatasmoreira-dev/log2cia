@@ -1192,15 +1192,20 @@ export default function Permutas({ user }) {
     }
   }
 
-  async function executarAplicacaoDispensa(dispensa) {
+  async function executarAplicacaoDispensa(dispensa, folgaUnidadeId = null) {
     if (!window.confirm("Confirma que esta dispensa autorizada foi aplicada na escala?")) return;
     setErroEscala("");
     setSucesso("");
     setAplicandoDispensaId(dispensa.id);
     try {
-      const resultado = await marcarDispensaAplicadaNaEscala(dispensa.id);
+      const resultado = await marcarDispensaAplicadaNaEscala(dispensa.id, folgaUnidadeId);
       setDispensasEscala((atuais) => atuais.map((item) => item.id === dispensa.id ? {
         ...item,
+        unidade_folga_id: resultado.folga_unidade_id || item.unidade_folga_id,
+        origem_folga: resultado.origem_folga || item.origem_folga,
+        data_concessao_folga: resultado.data_concessao_folga || item.data_concessao_folga,
+        folga_identificada_por: resultado.folga_identificada_por || item.folga_identificada_por,
+        folga_identificada_em: resultado.folga_identificada_em || item.folga_identificada_em,
         aplicacao_escala_status: resultado.aplicacao_escala_status,
         aplicacao_escala_por: resultado.aplicacao_escala_por,
         aplicacao_escala_em: resultado.aplicacao_escala_em,

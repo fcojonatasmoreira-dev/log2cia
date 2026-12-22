@@ -21,7 +21,7 @@ function resposta() {
   };
 }
 
-async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInfo = {}, destinatarioInfo, sessaoValida = true, contaSuspensa = false, erroRpc, capturarLogs = false, dispensaAplicacao, aplicacaoJaConfirmada = false, policialSolicitacaoNaUnidade = true }) {
+async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInfo = {}, destinatarioInfo, sessaoValida = true, contaSuspensa = false, erroRpc, capturarLogs = false, dispensaAplicacao, aplicacaoFolga = null, reservaFolga = null, unidadeFolga = null, aplicacaoJaConfirmada = false, policialSolicitacaoNaUnidade = true }) {
   const anterior = {
     fetch: globalThis.fetch,
     consoleWarn: console.warn,
@@ -64,10 +64,17 @@ async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInf
         analisada_em: "2026-11-20T12:00:00Z", aplicacao_escala_status: "PENDENTE_NA_ESCALA",
       });
     }
+    if (url.pathname === "/rest/v1/banco_horas_folgas_reservas") return Response.json(reservaFolga || null);
+    if (url.pathname === "/rest/v1/banco_horas_folgas_unidades") return Response.json(unidadeFolga || null);
     if (url.pathname === "/rest/v1/permutas_servico") {
       return Response.json({ id: PERMUTA_ID, tipo: "SUBSTITUICAO_SIMPLES", solicitante_id: OUTRO_ID, destinatario_id: ATOR_ID, status: "AGUARDANDO_CONFIRMACAO", ...permutaInfo });
     }
     if (url.pathname.startsWith("/rest/v1/rpc/")) {
+      if (url.pathname.endsWith("aplicar_dispensa_folga_escala_banco_horas_v1")) return Response.json(aplicacaoFolga || {
+        id: dispensaAplicacao?.id, status: "deferida", analisada_por: QUARTO_ID,
+        analisada_em: "2026-11-20T12:00:00Z", aplicacao_escala_status: "APLICADA_NA_ESCALA",
+        aplicacao_escala_por: actorId, aplicacao_escala_em: "2026-11-22T13:00:00Z",
+      });
       if (url.pathname.endsWith("permutas_servico_criar_v1")) return Response.json(PERMUTA_ID);
       if (url.pathname.endsWith("permutas_servico_escala_atualizar_v1")) return Response.json("APLICADA_NA_ESCALA");
       if (url.pathname.endsWith("permutas_servico_confirmar_v1") && erroRpc) return Response.json(erroRpc, { status: 409 });
@@ -833,6 +840,27 @@ test("P1 confirma uma dispensa da própria unidade sem substituir o Oficial que 
   assert.equal(patch.query.aplicacao_escala_status, "eq.PENDENTE_NA_ESCALA");
   assert.equal(patch.query.status, "eq.deferida");
   assert.equal(patch.query.tipo, "eq.dispensa");
+});
+
+test("aplicação de dispensa por folga usa a RPC protegida, vincula a escolha posterior e não atualiza o ledger via API", async () => {
+  const solicitacaoId = "80000000-0000-4000-8000-000000000021";
+  const unidadeId = "80000000-0000-4000-8000-000000000022";
+  const resultado = await executar({
+    role: "p1_escalante_servico_ordinario",
+    body: { acao: "controle_escala", operacao: "APLICAR_DISPENSA", solicitacao_id: solicitacaoId, folga_unidade_id: unidadeId, ator_id: TERCEIRO_ID },
+    dispensaAplicacao: { id: solicitacaoId, policial_id: ATOR_ID, tipo: "dispensa", origem_dispensa: "folga", status: "deferida" },
+    reservaFolga: { folga_unidade_id: unidadeId, indicada_por: null, identificada_por: ATOR_ID, identificada_em: "2026-11-22T12:59:00Z" },
+    unidadeFolga: { id: unidadeId, origem_descricao: "Saldo anterior — origem não identificada", data_concessao: null, concedida_por: null },
+  });
+  assert.equal(resultado.status, 200);
+  const rpc = resultado.chamadas.find((item) => item.path.endsWith("aplicar_dispensa_folga_escala_banco_horas_v1"));
+  assert.deepEqual(rpc.body, { p_solicitacao_id: solicitacaoId, p_folga_unidade_id: unidadeId, p_ator_id: ATOR_ID });
+  assert.equal(resultado.chamadas.some((item) => item.path === "/rest/v1/banco_horas_solicitacoes" && item.metodo === "PATCH"), false);
+  assert.equal(resultado.chamadas.some((item) => item.path === "/rest/v1/banco_horas_movimentacoes" && item.metodo !== "GET"), false);
+  assert.equal(resultado.body.origem_folga, "Origem não registrada");
+  assert.equal(resultado.body.data_concessao_folga, null);
+  assert.equal(resultado.body.autorizada_por, QUARTO_ID);
+  assert.equal(resultado.body.aplicacao_escala_por, ATOR_ID);
 });
 
 test("confirmação de dispensa nega Oficial, policial comum e modo policial", async () => {

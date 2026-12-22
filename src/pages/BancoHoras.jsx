@@ -101,6 +101,10 @@ export default function BancoHoras() {
   const [erro, setErro] = useState("");
   const [sucesso, setSucesso] = useState("");
   const [pareceres, setPareceres] = useState({});
+  const [opcoesFolgaPorSolicitacao, setOpcoesFolgaPorSolicitacao] = useState({});
+  const [carregandoOpcoesFolgaId, setCarregandoOpcoesFolgaId] = useState("");
+  const [salvandoIndicacaoFolgaId, setSalvandoIndicacaoFolgaId] = useState("");
+  const [folgaEscolhidaPorSolicitacao, setFolgaEscolhidaPorSolicitacao] = useState({});
   const [podeExcluirMovimentacao, setPodeExcluirMovimentacao] = useState(false);
   const [podeEditarMovimentacao, setPodeEditarMovimentacao] = useState(false);
   const [excluindoMovimentacao, setExcluindoMovimentacao] = useState("");
@@ -324,6 +328,44 @@ export default function BancoHoras() {
     }
   };
 
+  const carregarOpcoesFolga = async (solicitacaoId) => {
+    setCarregandoOpcoesFolgaId(solicitacaoId);
+    try {
+      const response = await fetch(`/api/banco-horas?acao=opcoes_folga_dispensa&solicitacao_id=${encodeURIComponent(solicitacaoId)}`, { credentials: "include" });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(json.error || "Não foi possível carregar as folgas disponíveis.");
+      setOpcoesFolgaPorSolicitacao((atual) => ({ ...atual, [solicitacaoId]: json }));
+      setFolgaEscolhidaPorSolicitacao((atual) => ({ ...atual, [solicitacaoId]: json.indicada_por ? json.unidade_reservada_id : "" }));
+    } catch (error) {
+      setErro(error.message);
+    } finally {
+      setCarregandoOpcoesFolgaId("");
+    }
+  };
+
+  const indicarFolga = async (solicitacao, folgaUnidadeId) => {
+    setSalvandoIndicacaoFolgaId(solicitacao.id);
+    setErro("");
+    setSucesso("");
+    try {
+      const response = await fetch("/api/banco-horas", {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ acao: "indicar_folga_dispensa", solicitacao_id: solicitacao.id, folga_unidade_id: folgaUnidadeId || null }),
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(json.error || "Não foi possível salvar a indicação da folga.");
+      setSucesso(folgaUnidadeId ? "Folga indicada para esta dispensa." : "A escolha da folga foi deixada para o escalante.");
+      await carregarOpcoesFolga(solicitacao.id);
+      await carregar();
+    } catch (error) {
+      setErro(error.message);
+    } finally {
+      setSalvandoIndicacaoFolgaId("");
+    }
+  };
+
   const selecionarPolicialConsulta = (policial) => {
     consultaIndividualRequestRef.current += 1;
     setConsultandoIndividual(false);
@@ -515,7 +557,10 @@ export default function BancoHoras() {
                     aria-expanded={expandida}
                     aria-controls={expandida ? `detalhes-solicitacao-${s.id}` : undefined}
                     aria-label={`${expandida ? "Recolher" : "Expandir"} solicitação de ${p?.nome_guerra || p?.nome_completo || "policial sem identificação"}`}
-                    onClick={() => setSolicitacoesExpandidas((atual) => ({ ...atual, [s.id]: !atual[s.id] }))}
+                    onClick={() => {
+                      setSolicitacoesExpandidas((atual) => ({ ...atual, [s.id]: !atual[s.id] }));
+                      if (s.status === "pendente" && s.tipo === "dispensa" && s.origem_dispensa === "folga" && !opcoesFolgaPorSolicitacao[s.id] && carregandoOpcoesFolgaId !== s.id) void carregarOpcoesFolga(s.id);
+                    }}
                     className="flex w-full min-w-0 flex-col gap-2 rounded-xl px-2 py-2 text-left transition hover:bg-blue-50/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 sm:flex-row sm:items-center sm:gap-3"
                   >
                     <span className="flex min-w-0 flex-1 items-start gap-3 sm:items-center">
@@ -570,6 +615,26 @@ export default function BancoHoras() {
                       </li>)}
                     </ol>}
                   </div>}
+                  {pendente && s.tipo === "dispensa" && s.origem_dispensa === "folga" && (
+                    <section className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3" aria-label="Indicação da folga">
+                      <h4 className="font-bold text-emerald-950">Saldo e unidade de folga</h4>
+                      {carregandoOpcoesFolgaId === s.id ? <p className="mt-1 text-sm text-emerald-900" aria-live="polite">Carregando saldo e folgas…</p> : opcoesFolgaPorSolicitacao[s.id] ? <>
+                        <p className="mt-1 text-sm text-emerald-900">Saldo contabilizado: <strong>{opcoesFolgaPorSolicitacao[s.id].saldo_folgas ?? "—"} folgas</strong>. A solicitação reserva uma unidade; o saldo só será abatido no deferimento.</p>
+                        <label className="mt-3 block text-xs font-bold uppercase tracking-wide text-emerald-900" htmlFor={`folga-oficial-${s.id}`}>Unidade da folga</label>
+                        <select id={`folga-oficial-${s.id}`} value={folgaEscolhidaPorSolicitacao[s.id] || ""} onChange={(event) => setFolgaEscolhidaPorSolicitacao((atual) => ({ ...atual, [s.id]: event.target.value }))} disabled={salvandoIndicacaoFolgaId === s.id} className="mt-1 w-full rounded-lg border border-emerald-300 bg-white px-3 py-2 text-sm text-slate-800">
+                          <option value="">Deixar escolha para o escalante</option>
+                          {(opcoesFolgaPorSolicitacao[s.id].folgas_disponiveis_lista || []).map((folga) => <option key={folga.id} value={folga.id}>
+                            {folga.origem_descricao || "Origem não registrada"} · cadastro {dataBR(folga.data_concessao)}{folga.responsavel?.nome_guerra ? ` · ${folga.responsavel.nome_guerra}` : ""}{folga.reservada_para_solicitacao ? " · reservada para esta solicitação" : ""}
+                          </option>)}
+                        </select>
+                        {!!(opcoesFolgaPorSolicitacao[s.id].folgas_disponiveis_lista || []).length && <ul className="mt-2 space-y-1 text-xs text-emerald-950">{opcoesFolgaPorSolicitacao[s.id].folgas_disponiveis_lista.map((folga) => <li key={`info-${folga.id}`}>{folga.origem_descricao || "Origem não registrada"} · cadastrada em {dataBR(folga.data_concessao)} · cadastrada por {folga.responsavel?.nome_guerra || "responsável não registrado"}{folga.legado ? " · saldo legado" : ""}</li>)}</ul>}
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button type="button" disabled={salvandoIndicacaoFolgaId === s.id || !folgaEscolhidaPorSolicitacao[s.id]} onClick={() => indicarFolga(s, folgaEscolhidaPorSolicitacao[s.id])} className="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-50">{salvandoIndicacaoFolgaId === s.id ? "Salvando…" : "Indicar folga"}</button>
+                          <button type="button" disabled={salvandoIndicacaoFolgaId === s.id || !opcoesFolgaPorSolicitacao[s.id].indicada_por} onClick={() => indicarFolga(s, null)} className="rounded-lg border border-emerald-300 bg-white px-3 py-2 text-sm font-semibold text-emerald-900 disabled:opacity-50">Deixar escolha para o escalante</button>
+                        </div>
+                      </> : <button type="button" onClick={() => carregarOpcoesFolga(s.id)} className="mt-2 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-sm font-semibold text-emerald-900">Carregar saldo e folgas</button>}
+                    </section>
+                  )}
                   {s.tipo === "inclusao_horas" && (
                     <div className="rounded-xl border border-slate-200 p-3">
                       <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Comprovante</p>
