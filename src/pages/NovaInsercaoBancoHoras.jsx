@@ -8,6 +8,8 @@ import {
 } from "lucide-react";
 import { getPoliciaisBancoHoras } from "../services/policiaisService";
 import { Skeleton, SkeletonPage, SkeletonTable } from "../components/ui/Skeleton";
+import CampoDuracaoUtilizacaoFolga from "../components/banco-horas/CampoDuracaoUtilizacaoFolga.js";
+import { criarPayloadUtilizacaoFolga } from "../utils/bancoHorasManual";
 
 const formatarData = (valor) => {
   if (!valor) return "—";
@@ -180,15 +182,14 @@ export default function NovaInsercaoBancoHoras() {
           data_referencia: dataReferencia || null,
         };
       } else if (tipo === "utilizacao_folga") {
-        body = {
-          acao: "utilizar_folga",
-          policial_id: policialId,
-          data_referencia: dataReferencia,
-          horas_servico: turno === "OUTRO" ? Number(horasServico) : 12,
-          turno: turno || null,
-          turno_descricao: turno === "OUTRO" ? turnoDescricao.trim() : null,
-          descricao: descricao.trim(),
-        };
+        body = criarPayloadUtilizacaoFolga({
+          policialId,
+          dataReferencia,
+          turno,
+          turnoDescricao,
+          horasServico,
+          descricao,
+        });
       } else {
         const tipoApi = tipo === "credito" ? "credito" : "debito";
         const descricaoFinal =
@@ -467,24 +468,12 @@ export default function NovaInsercaoBancoHoras() {
                 />
               </div>
             )}
-            {tipo === "utilizacao_folga" && turno === "OUTRO" && (
-              <div>
-                <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
-                  Duração do serviço (horas)
-                </label>
-                <input
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  max="9999"
-                  value={horasServico}
-                  onChange={(e) => setHorasServico(e.target.value)}
-                  required
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm bg-white"
-                  placeholder="Ex.: 8"
-                />
-              </div>
-            )}
+            <CampoDuracaoUtilizacaoFolga
+              tipo={tipo}
+              turno={turno}
+              horasServico={horasServico}
+              onChange={(e) => setHorasServico(e.target.value)}
+            />
             <div className="sm:col-span-2">
               <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
                 Descrição / justificativa
