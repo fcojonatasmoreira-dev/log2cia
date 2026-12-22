@@ -13,6 +13,7 @@ import {
   podeAcessarAnexoBancoHoras,
   validarMetadadosAnexoBancoHoras,
 } from "../../../src/utils/bancoHorasAnexos.js";
+import { enriquecerUnidadesFolgaComConcessoes } from "../_bancoHorasFolgas.js";
 
 const PERFIS_GESTAO = ["master", "p1", "oficial"];
 const TIPOS_SOLICITACAO = ["inclusao_horas", "dispensa", "folga"];
@@ -464,21 +465,21 @@ async function listarOpcoesFolgaDispensa(db, usuario, res, solicitacaoId) {
     return respostaErro(res, 409, "A solicitação não está pendente de análise de folga.");
   }
   const { data: unidades, error: erroUnidades } = await db.from("banco_horas_folgas_unidades")
-    .select("id,origem_descricao,data_concessao,concedida_por,legado,situacao")
+    .select("id,policial_id,concessao_movimentacao_id,origem_movimentacao_uuid,origem_descricao,data_concessao,concedida_por,legado,situacao")
     .eq("policial_id", policial.id).eq("situacao", "disponivel")
     .order("data_concessao", { ascending: true }).order("id", { ascending: true });
   if (erroUnidades) throw erroUnidades;
   const opcoesPorId = new Map((unidades || []).map((item) => [item.id, { ...item, reservada_para_solicitacao: false }]));
   if (!opcoesPorId.has(reserva.folga_unidade_id)) {
     const { data: unidadeReservada, error: erroUnidadeReservada } = await db.from("banco_horas_folgas_unidades")
-      .select("id,origem_descricao,data_concessao,concedida_por,legado,situacao")
+      .select("id,policial_id,concessao_movimentacao_id,origem_movimentacao_uuid,origem_descricao,data_concessao,concedida_por,legado,situacao")
       .eq("id", reserva.folga_unidade_id).eq("policial_id", policial.id).maybeSingle();
     if (erroUnidadeReservada) throw erroUnidadeReservada;
     if (unidadeReservada) opcoesPorId.set(unidadeReservada.id, { ...unidadeReservada, reservada_para_solicitacao: true });
   } else {
     opcoesPorId.get(reserva.folga_unidade_id).reservada_para_solicitacao = true;
   }
-  const opcoes = [...opcoesPorId.values()];
+  const opcoes = await enriquecerUnidadesFolgaComConcessoes(db, [...opcoesPorId.values()]);
   const idsResponsaveis = [...new Set(opcoes.map((item) => item.concedida_por).filter(Boolean))];
   const { data: responsaveis, error: erroResponsaveis } = idsResponsaveis.length
     ? await db.from("policiais").select("id,nome_guerra,posto_graduacao").in("id", idsResponsaveis)
@@ -572,10 +573,11 @@ export default async function handler(req, res) {
       for (let inicio = 0; inicio < idsUnidadesMovimentadas.length; inicio += 200) {
         const { data: unidades, error: erroUnidades } = await db
           .from("banco_horas_folgas_unidades")
-          .select("id,origem_descricao,data_concessao,concedida_por,legado,situacao")
+          .select("id,policial_id,concessao_movimentacao_id,origem_movimentacao_uuid,origem_descricao,data_concessao,concedida_por,legado,situacao")
           .in("id", idsUnidadesMovimentadas.slice(inicio, inicio + 200));
         if (erroUnidades) throw erroUnidades;
-        for (const unidade of unidades || []) unidadesPorId.set(unidade.id, unidade);
+        const enriquecidas = await enriquecerUnidadesFolgaComConcessoes(db, unidades || []);
+        for (const unidade of enriquecidas) unidadesPorId.set(unidade.id, unidade);
       }
       const idsConcedentesMovimentacoes = [...new Set([...unidadesPorId.values()]
         .map((item) => item.concedida_por)
@@ -633,10 +635,11 @@ export default async function handler(req, res) {
         const idsUnidades = [...new Set((reservas || []).map((item) => item.folga_unidade_id).filter(Boolean))];
         const { data: unidadesReservadas, error: erroUnidadesReservadas } = idsUnidades.length
           ? await db.from("banco_horas_folgas_unidades")
-            .select("id,origem_descricao,data_concessao,concedida_por,legado,situacao")
+            .select("id,policial_id,concessao_movimentacao_id,origem_movimentacao_uuid,origem_descricao,data_concessao,concedida_por,legado,situacao")
             .in("id", idsUnidades)
           : { data: [], error: null };
         if (erroUnidadesReservadas) throw erroUnidadesReservadas;
+        const unidadesReservadasEnriquecidas = await enriquecerUnidadesFolgaComConcessoes(db, unidadesReservadas || []);
         const { data: historicoUnidades, error: erroHistoricoUnidades } = idsUnidades.length
           ? await db.from("banco_horas_folgas_unidades_historico")
             .select("id,folga_unidade_id,reserva_id,situacao_anterior,situacao_nova,ator_id,ocorrido_em,motivo")
@@ -645,14 +648,14 @@ export default async function handler(req, res) {
           : { data: [], error: null };
         if (erroHistoricoUnidades) throw erroHistoricoUnidades;
         const idsResponsaveis = [...new Set([
-          ...(unidadesReservadas || []).map((item) => item.concedida_por),
+          ...unidadesReservadasEnriquecidas.map((item) => item.concedida_por),
           ...(historicoUnidades || []).map((item) => item.ator_id),
         ].filter(Boolean))];
         const { data: responsaveis, error: erroResponsaveis } = idsResponsaveis.length
           ? await db.from("policiais").select("id,nome_guerra,posto_graduacao").in("id", idsResponsaveis)
           : { data: [], error: null };
         if (erroResponsaveis) throw erroResponsaveis;
-        const unidadePorId = new Map((unidadesReservadas || []).map((item) => [item.id, item]));
+        const unidadePorId = new Map(unidadesReservadasEnriquecidas.map((item) => [item.id, item]));
         const responsavelPorId = new Map((responsaveis || []).map((item) => [item.id, item]));
         const historicoPorUnidade = new Map();
         for (const evento of historicoUnidades || []) {
@@ -697,18 +700,19 @@ export default async function handler(req, res) {
       if (policialId) {
         const { data: unidades, error: erroUnidades } = await db
           .from("banco_horas_folgas_unidades")
-          .select("id,origem_descricao,data_concessao,concedida_por,legado")
+          .select("id,policial_id,concessao_movimentacao_id,origem_movimentacao_uuid,origem_descricao,data_concessao,concedida_por,legado")
           .eq("policial_id", policialId)
           .eq("situacao", "disponivel")
           .order("data_concessao", { ascending: true });
         if (erroUnidades) throw erroUnidades;
-        const idsResponsaveis = [...new Set((unidades || []).map((item) => item.concedida_por).filter(Boolean))];
+        const unidadesEnriquecidas = await enriquecerUnidadesFolgaComConcessoes(db, unidades || []);
+        const idsResponsaveis = [...new Set(unidadesEnriquecidas.map((item) => item.concedida_por).filter(Boolean))];
         const { data: responsaveis, error: erroResponsaveis } = idsResponsaveis.length
           ? await db.from("policiais").select("id,nome_guerra,posto_graduacao").in("id", idsResponsaveis)
           : { data: [], error: null };
         if (erroResponsaveis) throw erroResponsaveis;
         const responsavelPorId = new Map((responsaveis || []).map((item) => [item.id, item]));
-        unidadesFolgaDisponiveis = (unidades || []).map((item) => ({
+        unidadesFolgaDisponiveis = unidadesEnriquecidas.map((item) => ({
           id: item.id,
           origem_descricao: origemFolgaExibicao(item.origem_descricao),
           data_concessao: item.data_concessao || null,

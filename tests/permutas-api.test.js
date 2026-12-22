@@ -21,7 +21,7 @@ function resposta() {
   };
 }
 
-async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInfo = {}, destinatarioInfo, sessaoValida = true, contaSuspensa = false, erroRpc, capturarLogs = false, dispensaAplicacao, aplicacaoFolga = null, reservaFolga = null, unidadeFolga = null, aplicacaoJaConfirmada = false, policialSolicitacaoNaUnidade = true }) {
+async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInfo = {}, destinatarioInfo, policiaisPorIdTeste = [], sessaoValida = true, contaSuspensa = false, erroRpc, capturarLogs = false, dispensaAplicacao, aplicacaoFolga = null, reservaFolga = null, unidadeFolga = null, movimentacoesFolgaTeste = [], aplicacaoJaConfirmada = false, policialSolicitacaoNaUnidade = true }) {
   const anterior = {
     fetch: globalThis.fetch,
     consoleWarn: console.warn,
@@ -40,6 +40,8 @@ async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInf
     const metodo = (init.method || "GET").toUpperCase();
     chamadas.push({ path: url.pathname, metodo, body: init.body ? JSON.parse(init.body) : null, query: Object.fromEntries(url.searchParams) });
     if (url.pathname === "/rest/v1/policiais") {
+      const policialPorId = policiaisPorIdTeste.find((item) => url.searchParams.get("id") === `eq.${item.id}`);
+      if (policialPorId) return Response.json(policialPorId);
       if (url.searchParams.get("select") === "id,status,posto_graduacao") {
         return Response.json(destinatarioInfo || { id: OUTRO_ID, status: "EM ATIVIDADE", posto_graduacao: "Soldado" });
       }
@@ -65,7 +67,11 @@ async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInf
       });
     }
     if (url.pathname === "/rest/v1/banco_horas_folgas_reservas") return Response.json(reservaFolga || null);
-    if (url.pathname === "/rest/v1/banco_horas_folgas_unidades") return Response.json(unidadeFolga || null);
+    if (url.pathname === "/rest/v1/banco_horas_folgas_unidades") {
+      if (url.searchParams.has("policial_id") && url.searchParams.get("policial_id") !== `eq.${unidadeFolga?.policial_id}`) return Response.json(null);
+      return Response.json(unidadeFolga || null);
+    }
+    if (url.pathname === "/rest/v1/banco_horas_movimentacoes") return Response.json(movimentacoesFolgaTeste);
     if (url.pathname === "/rest/v1/permutas_servico") {
       return Response.json({ id: PERMUTA_ID, tipo: "SUBSTITUICAO_SIMPLES", solicitante_id: OUTRO_ID, destinatario_id: ATOR_ID, status: "AGUARDANDO_CONFIRMACAO", ...permutaInfo });
     }
@@ -168,7 +174,7 @@ test("ações pessoais e administrativas de Permutas obedecem ao modo assinado",
   assert.equal(policialDecidir.chamadas.some((item) => item.path.endsWith("permutas_servico_decidir_v2")), false);
 });
 
-async function executarListagem({ role = "oficial", query = {}, calendarioGrande = false, actorId = ATOR_ID, controleEscalaFixture = false, unidadePerfil = "15ª CIPM" } = {}) {
+async function executarListagem({ role = "oficial", query = {}, calendarioGrande = false, actorId = ATOR_ID, controleEscalaFixture = false, unidadePerfil = "15ª CIPM", reservasFolgaTeste = [], unidadesFolgaTeste = [], movimentacoesFolgaTeste = [] } = {}) {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -237,9 +243,9 @@ async function executarListagem({ role = "oficial", query = {}, calendarioGrande
         { id: "80000000-0000-4000-8000-000000000003", policial_id: TERCEIRO_ID, tipo: "dispensa", status: "pendente", data_servico: "2026-11-26", turno: "A", horas_solicitadas: 8, analisada_por: null, analisada_em: null, parecer: null },
         { id: "80000000-0000-4000-8000-000000000004", policial_id: TERCEIRO_ID, tipo: "dispensa", status: "deferida", data_servico: "2026-12-01", turno: "C", horas_solicitadas: 8, analisada_por: null, analisada_em: "2026-11-20T12:00:00Z", parecer: null },
       ]);
-      if (url.pathname === "/rest/v1/banco_horas_movimentacoes") return Response.json([]);
-      if (url.pathname === "/rest/v1/banco_horas_folgas_reservas") return Response.json([]);
-      if (url.pathname === "/rest/v1/banco_horas_folgas_unidades") return Response.json([]);
+      if (url.pathname === "/rest/v1/banco_horas_movimentacoes") return Response.json(movimentacoesFolgaTeste);
+      if (url.pathname === "/rest/v1/banco_horas_folgas_reservas") return Response.json(reservasFolgaTeste);
+      if (url.pathname === "/rest/v1/banco_horas_folgas_unidades") return Response.json(unidadesFolgaTeste);
       if (url.pathname === "/rest/v1/permutas_servico_manifestacoes") return Response.json([
         { id: "manifestacao-1", permuta_id: PERMUTA_ID, policial_id: ATOR_ID, substituto_id: OUTRO_ID, data_servico: "2026-11-25", turno: "A", horario_inicio: "08:00", horario_fim: "16:00", descricao: "Serviço original do solicitante" },
         { id: "manifestacao-2", permuta_id: PERMUTA_ID, policial_id: OUTRO_ID, substituto_id: ATOR_ID, data_servico: "2026-11-28", turno: "B", horario_inicio: "18:00", horario_fim: "06:00", descricao: "Serviço original do destinatário" },
@@ -863,6 +869,46 @@ test("aplicação de dispensa por folga usa a RPC protegida, vincula a escolha p
   assert.equal(resultado.body.aplicacao_escala_por, ATOR_ID);
 });
 
+test("retorno da aplicação identifica a origem somente pela concessão vinculada à unidade", async () => {
+  const solicitacaoId = "80000000-0000-4000-8000-000000000031";
+  const unidadeId = "80000000-0000-4000-8000-000000000032";
+  const concessaoId = "80000000-0000-4000-8000-000000000033";
+  const resultado = await executar({
+    role: "p1_escalante_servico_ordinario",
+    body: { acao: "controle_escala", operacao: "APLICAR_DISPENSA", solicitacao_id: solicitacaoId, folga_unidade_id: unidadeId },
+    dispensaAplicacao: { id: solicitacaoId, policial_id: ATOR_ID, tipo: "dispensa", origem_dispensa: "folga", status: "deferida" },
+    reservaFolga: { folga_unidade_id: unidadeId, indicada_por: null, identificada_por: ATOR_ID },
+    unidadeFolga: { id: unidadeId, policial_id: ATOR_ID, concessao_movimentacao_id: concessaoId, origem_movimentacao_uuid: concessaoId, origem_descricao: "Saldo anterior — origem não identificada", data_concessao: null, concedida_por: null },
+    movimentacoesFolgaTeste: [{ id: concessaoId, policial_id: ATOR_ID, tipo: "concessao_folga", descricao: "Folga por apreensão de arma de fogo", created_at: "2026-12-19T09:15:00.000Z", registrado_por: TERCEIRO_ID }],
+    policiaisPorIdTeste: [{ id: TERCEIRO_ID, nome_guerra: "Sargento responsável", posto_graduacao: "SGT PM", matricula: "12345", numeral: "12" }],
+  });
+
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.origem_folga, "Folga por apreensão de arma de fogo");
+  assert.equal(resultado.body.data_concessao_folga, "2026-12-19T09:15:00.000Z");
+  assert.equal(resultado.body.responsavel_concessao_folga.id, TERCEIRO_ID);
+});
+
+test("retorno da aplicação não expõe origem quando a unidade pertence a outro policial", async () => {
+  const solicitacaoId = "80000000-0000-4000-8000-000000000034";
+  const unidadeId = "80000000-0000-4000-8000-000000000035";
+  const resultado = await executar({
+    role: "p1_escalante_servico_ordinario",
+    body: { acao: "controle_escala", operacao: "APLICAR_DISPENSA", solicitacao_id: solicitacaoId, folga_unidade_id: unidadeId },
+    dispensaAplicacao: { id: solicitacaoId, policial_id: ATOR_ID, tipo: "dispensa", origem_dispensa: "folga", status: "deferida" },
+    reservaFolga: { folga_unidade_id: unidadeId, indicada_por: null, identificada_por: ATOR_ID },
+    unidadeFolga: { id: unidadeId, policial_id: OUTRO_ID, concessao_movimentacao_id: "80000000-0000-4000-8000-000000000036", origem_descricao: "Origem de outro policial" },
+  });
+
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.folga_unidade_id, null);
+  assert.equal(resultado.body.origem_folga, "Origem não registrada");
+  assert.equal(resultado.body.data_concessao_folga, null);
+  assert.equal(resultado.body.responsavel_concessao_folga, null);
+  const consultaUnidade = resultado.chamadas.find((item) => item.path === "/rest/v1/banco_horas_folgas_unidades");
+  assert.equal(consultaUnidade.query.policial_id, `eq.${ATOR_ID}`);
+});
+
 test("confirmação de dispensa nega Oficial, policial comum e modo policial", async () => {
   for (const [role, modo] of [["oficial", null], ["policial", null], ["p1", "policial"]]) {
     const resultado = await executar({ role, modo, body: { acao: "controle_escala", operacao: "APLICAR_DISPENSA", solicitacao_id: "80000000-0000-4000-8000-000000000001" } });
@@ -930,6 +976,43 @@ test("dispensas deferidas são consultadas na unidade, incluem a sobreposição 
   assert.equal(consultaDispensas.searchParams.get("status"), "eq.deferida");
   assert.equal(consultaDispensas.searchParams.get("select")?.includes("parecer"), false);
   assert.deepEqual(consultaDispensas.searchParams.getAll("data_servico"), ["gte.2026-11-24", "lte.2026-11-30"]);
+});
+
+test("Controle de Escala mostra a descrição original da concessão ligada à folga", async () => {
+  const unidadeId = "80000000-0000-4000-8000-000000000041";
+  const concessaoId = "80000000-0000-4000-8000-000000000042";
+  const resultado = await executarListagem({
+    role: "p1",
+    query: { controle_escala: "1", dispensas_data_inicio: "2026-11-25", dispensas_data_fim: "2026-11-30" },
+    controleEscalaFixture: true,
+    reservasFolgaTeste: [{ solicitacao_id: "80000000-0000-4000-8000-000000000002", folga_unidade_id: unidadeId, situacao: "consumida" }],
+    unidadesFolgaTeste: [{ id: unidadeId, policial_id: OUTRO_ID, concessao_movimentacao_id: concessaoId, origem_movimentacao_uuid: concessaoId, origem_descricao: "Saldo anterior — origem não identificada", data_concessao: null, concedida_por: null, legado: true, situacao: "utilizada" }],
+    movimentacoesFolgaTeste: [{ id: concessaoId, policial_id: OUTRO_ID, tipo: "concessao_folga", descricao: "Folga por cumprimento de mandado de prisão", created_at: "2026-11-18T15:30:00.000Z", registrado_por: TERCEIRO_ID }],
+  });
+
+  const dispensa = resultado.body.dispensas_autorizadas.find((item) => item.id === "80000000-0000-4000-8000-000000000002");
+  assert.equal(dispensa.origem_folga, "Folga por cumprimento de mandado de prisão");
+  assert.equal(dispensa.data_concessao_folga, "2026-11-18T15:30:00.000Z");
+  assert.equal(dispensa.responsavel_concessao_folga.id, TERCEIRO_ID);
+});
+
+test("Controle de Escala não associa reserva à unidade de outro policial", async () => {
+  const unidadeId = "80000000-0000-4000-8000-000000000051";
+  const concessaoId = "80000000-0000-4000-8000-000000000052";
+  const resultado = await executarListagem({
+    role: "p1",
+    query: { controle_escala: "1", dispensas_data_inicio: "2026-11-25", dispensas_data_fim: "2026-11-30" },
+    controleEscalaFixture: true,
+    reservasFolgaTeste: [{ solicitacao_id: "80000000-0000-4000-8000-000000000002", folga_unidade_id: unidadeId, situacao: "consumida" }],
+    unidadesFolgaTeste: [{ id: unidadeId, policial_id: ATOR_ID, concessao_movimentacao_id: concessaoId, origem_movimentacao_uuid: concessaoId, origem_descricao: "Saldo anterior — origem não identificada", legado: true, situacao: "utilizada" }],
+    movimentacoesFolgaTeste: [{ id: concessaoId, policial_id: ATOR_ID, tipo: "concessao_folga", descricao: "Origem que pertence a outro policial", created_at: "2026-11-18T15:30:00.000Z", registrado_por: TERCEIRO_ID }],
+  });
+
+  const dispensa = resultado.body.dispensas_autorizadas.find((item) => item.id === "80000000-0000-4000-8000-000000000002");
+  assert.equal(dispensa.origem_folga, "Origem não registrada");
+  assert.equal(dispensa.data_concessao_folga, null);
+  assert.equal(dispensa.responsavel_concessao_folga, null);
+  assert.deepEqual(dispensa.folgas_disponiveis_lista, []);
 });
 
 test("Oficial e Master podem ver parecer da decisão existente, sem inventar responsável ausente", async () => {

@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 
 const base = new URL("..", import.meta.url);
 const paginaUrl = new URL("src/pages/BancoHoras.jsx", base);
+const dispensasEscalaUrl = new URL("src/components/DispensasAutorizadasEscala.jsx", base);
 const auditoriaUrl = new URL("src/components/banco-horas/HistoricoAuditoria.jsx", base);
 const historicoUrl = new URL("src/components/banco-horas/HistoricoAdministrativoSolicitacao.jsx", base);
 
@@ -79,6 +80,26 @@ test("solicitações iniciam recolhidas individualmente e preservam o parecer ao
   for (const marker of ["posto_graduacao", "nome_guerra", "quantidade_folgas", "horas_solicitadas", "Solicitada em", "Justificativa", "Comprovante", "Ver Banco de Horas", "Histórico administrativo", "Indeferir", "Deferir"]) {
     assert.ok(source.includes(marker), `informação ou ação ausente: ${marker}`);
   }
+});
+
+test("seletores de folga mantêm uma escolha compacta nos painéis administrativo e do escalante", async () => {
+  const [admin, escalante] = await Promise.all([
+    readFile(paginaUrl, "utf8"),
+    readFile(dispensasEscalaUrl, "utf8"),
+  ]);
+  assert.match(admin, /Saldo contabilizado: \{opcoesFolga\.saldo_folgas/);
+  assert.match(admin, /<option value="">Deixar escolha para o escalante<\/option>/);
+  assert.match(admin, /onClick=\{\(\) => indicarFolga\(s, escolhaFolga \|\| null\)\}/);
+  assert.match(admin, /Salvar escolha/);
+  assert.doesNotMatch(admin, />Indicar folga<\/button>|Deixar escolha para o escalante<\/button>/);
+  assert.doesNotMatch(admin, /key=\{`info-\$\{folga\.id\}`\}/);
+  assert.match(admin, /s\.reserva_folga && !pendente/);
+  assert.match(admin, /<HistoricoAdministrativoSolicitacao solicitacao=\{s\}/);
+  assert.match(escalante, /formatarIdentificacaoPolicial\(folga\.responsavel\)/);
+  assert.doesNotMatch(escalante, /key=\{`folga-\$\{folga\.id\}`\}/);
+  const historico = await readFile(historicoUrl, "utf8");
+  assert.match(historico, /Histórico administrativo da reserva de folga/);
+  assert.match(historico, /solicitacao\.reserva_folga\.historico\.map/);
 });
 
 test("auditoria mantém filtros funcionais e apresentação humanizada das operações", async () => {
