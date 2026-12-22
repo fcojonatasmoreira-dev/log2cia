@@ -29,6 +29,7 @@ export default function NovaInsercaoBancoHoras() {
   const [folgasDisponiveis, setFolgasDisponiveis] = useState(0);
   const [tipo, setTipo] = useState("credito");
   const [horas, setHoras] = useState("");
+  const [horasServico, setHorasServico] = useState("");
   const [quantidadeFolgas, setQuantidadeFolgas] = useState("1");
   const [descricao, setDescricao] = useState("");
   const [dataReferencia, setDataReferencia] = useState("");
@@ -156,6 +157,13 @@ export default function NovaInsercaoBancoHoras() {
       setErro("Informe a data de referência do serviço.");
       return;
     }
+    if (
+      tipo === "utilizacao_folga" && turno === "OUTRO" &&
+      (!Number.isFinite(Number(horasServico)) || Number(horasServico) <= 0)
+    ) {
+      setErro("Informe a duração do serviço para o outro turno.");
+      return;
+    }
     if (turno === "OUTRO" && !turnoDescricao.trim()) {
       setErro("Descreva o outro turno.");
       return;
@@ -176,6 +184,7 @@ export default function NovaInsercaoBancoHoras() {
           acao: "utilizar_folga",
           policial_id: policialId,
           data_referencia: dataReferencia,
+          horas_servico: turno === "OUTRO" ? Number(horasServico) : 12,
           turno: turno || null,
           turno_descricao: turno === "OUTRO" ? turnoDescricao.trim() : null,
           descricao: descricao.trim(),
@@ -342,6 +351,7 @@ export default function NovaInsercaoBancoHoras() {
                   const v = e.target.value;
                   setTipo(v);
                   setHoras("");
+                  setHorasServico("");
                   setQuantidadeFolgas("1");
                   setTurno(v === "concessao_folga" ? "" : "A");
                   setTurnoDescricao("");
@@ -454,6 +464,24 @@ export default function NovaInsercaoBancoHoras() {
                   maxLength={200}
                   placeholder="Ex.: 08h às 16h"
                   className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm bg-white"
+                />
+              </div>
+            )}
+            {tipo === "utilizacao_folga" && turno === "OUTRO" && (
+              <div>
+                <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
+                  Duração do serviço (horas)
+                </label>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  max="9999"
+                  value={horasServico}
+                  onChange={(e) => setHorasServico(e.target.value)}
+                  required
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm bg-white"
+                  placeholder="Ex.: 8"
                 />
               </div>
             )}
