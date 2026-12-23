@@ -15,7 +15,7 @@ export function dispensaSobrepoePeriodo(dispensa, dataInicio, dataFim) {
   if (dataServico >= dataInicio && dataServico <= dataFim) return true;
   // O turno B começa às 18h e termina às 6h do dia seguinte. Assim, a dispensa
   // iniciada na véspera ainda se sobrepõe ao primeiro dia consultado.
-  return dispensa.turno === "B" && dataServico === somarDiasIso(dataInicio, -1);
+  return ["B", "A+B"].includes(dispensa.turno) && dataServico === somarDiasIso(dataInicio, -1);
 }
 
 export function normalizarBuscaDispensa(valor) {
@@ -31,12 +31,13 @@ export function filtrarDispensasEscala(dispensas, busca) {
 
 export function dispensaConflitaServico(dispensa, servico) {
   const dataServicoEscala = servico?.manifestacao?.data_servico;
+  const turnoManifestacao = servico?.manifestacao?.turno;
   const dispensaMesmaDataTurno = dispensa?.data_servico === dataServicoEscala
-    && dispensa?.turno === servico?.manifestacao?.turno;
+    && (dispensa?.turno === "A+B" || dispensa?.turno === turnoManifestacao);
   if (dispensaMesmaDataTurno) return true;
-  // Um serviço que começa antes das 6h do dia seguinte pode sobrepor o turno B
-  // da véspera. Não sinaliza serviços diurnos apenas por compartilharem a data.
-  return dispensa?.turno === "B"
+  // B e A+B terminam às 6h do dia seguinte; serviços que comecem antes disso
+  // ainda se sobrepõem ao intervalo liberado pela dispensa.
+  return ["B", "A+B"].includes(dispensa?.turno)
     && dispensa?.data_servico === somarDiasIso(dataServicoEscala, -1)
     && /^0[0-5]:/.test(String(servico?.manifestacao?.horario_inicio || ""));
 }

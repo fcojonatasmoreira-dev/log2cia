@@ -9,6 +9,7 @@ import {
   validarSolicitacaoBancoHoras,
   valorHorasFormularioBancoHoras,
 } from "../utils/bancoHorasSolicitacao";
+import { CARGA_PADRAO_DISPENSA, textoTurnoDispensa } from "../utils/bancoHorasDispensa.js";
 import { solicitarRevalidacaoSessao } from "../services/sessionService";
 import AnexoSolicitacao from "../components/banco-horas/AnexoSolicitacao.jsx";
 
@@ -51,6 +52,7 @@ export default function BancoHorasPolicial({ user }) {
   const [enviando, setEnviando] = useState(false);
   const [tipo, setTipo] = useState("inclusao_horas");
   const [origemDispensa, setOrigemDispensa] = useState("banco_horas");
+  const [cargaHorariaDispensa, setCargaHorariaDispensa] = useState(CARGA_PADRAO_DISPENSA);
   const [cancelandoId, setCancelandoId] = useState("");
   const [horas, setHoras] = useState("");
   const [quantidadeFolgas, setQuantidadeFolgas] = useState("1");
@@ -112,6 +114,7 @@ export default function BancoHorasPolicial({ user }) {
       justificativa,
       ocorrencia,
       horas,
+      origemDispensa,
     });
     if (mensagemValidacao) {
       setErro(mensagemValidacao);
@@ -150,6 +153,7 @@ export default function BancoHorasPolicial({ user }) {
       setTipo("inclusao_horas");
       setOrigemDispensa("banco_horas");
       setHoras("");
+      setCargaHorariaDispensa(CARGA_PADRAO_DISPENSA);
       setQuantidadeFolgas("1");
       setDataFatoFolga("");
       setDataServico("");
@@ -287,8 +291,10 @@ export default function BancoHorasPolicial({ user }) {
                 onChange={(e) => {
                   const v = e.target.value;
                   setTipo(v);
-                  if (v === "dispensa") setHoras("");
-                  else if (v === "folga") setHoras("");
+                  if (v === "dispensa") {
+                    setHoras(CARGA_PADRAO_DISPENSA);
+                    setCargaHorariaDispensa(CARGA_PADRAO_DISPENSA);
+                  } else if (v === "folga") setHoras("");
                   setOrigemDispensa("banco_horas");
                   setTurno(v === "folga" ? "" : "A");
                   setTurnoDescricao("");
@@ -346,23 +352,59 @@ export default function BancoHorasPolicial({ user }) {
                       ? "Carga horária da dispensa"
                       : "Quantidade de horas"}
                   </label>
-                  <input
-                    type="number"
-                    min="0.01"
-                    max="9999"
-                    step="0.01"
-                    value={valorHorasFormularioBancoHoras(tipo, horas)}
-                    onChange={(e) => setHoras(e.target.value)}
-                    required
-                    readOnly={tipo === "dispensa"}
-                    aria-describedby={tipo === "dispensa" ? "dispensa-horas-fixas" : undefined}
-                    className={`w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm ${tipo === "dispensa" ? "cursor-not-allowed bg-slate-100 text-slate-600" : "bg-white"}`}
-                    placeholder={tipo === "dispensa" ? undefined : "Ex.: 8, 12 ou 24"}
-                  />
-                  {tipo === "dispensa" && (
-                    <p id="dispensa-horas-fixas" className="mt-1 text-xs text-slate-500">
-                      A dispensa corresponde a um turno de 12 horas.
-                    </p>
+                  {tipo === "dispensa" ? (
+                    <>
+                      <select
+                        aria-label="Carga horária da dispensa"
+                        value={cargaHorariaDispensa}
+                        onChange={(event) => {
+                          const valor = event.target.value;
+                          setCargaHorariaDispensa(valor);
+                          if (valor === "12") {
+                            setHoras("12");
+                            if (turno === "A+B") setTurno("A");
+                          } else if (valor === "24") {
+                            setHoras("24");
+                            setTurno("A+B");
+                            setTurnoDescricao("");
+                          } else {
+                            setHoras("");
+                            if (turno !== "OUTRO") setTurno("OUTRO");
+                            setTurnoDescricao("");
+                          }
+                        }}
+                        className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                      >
+                        <option value="12">12 horas</option>
+                        {origemDispensa === "banco_horas" && <option value="24">24 horas</option>}
+                        <option value="outro">Outro</option>
+                      </select>
+                      {cargaHorariaDispensa === "outro" && (
+                        <input
+                          aria-label="Carga horária personalizada da dispensa"
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          value={horas}
+                          onChange={(event) => setHoras(event.target.value)}
+                          required
+                          className="mt-2 w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                          placeholder="Informe a duração efetiva do serviço"
+                        />
+                      )}
+                    </>
+                  ) : (
+                    <input
+                      type="number"
+                      min="0.01"
+                      max="9999"
+                      step="0.01"
+                      value={valorHorasFormularioBancoHoras(tipo, horas)}
+                      onChange={(e) => setHoras(e.target.value)}
+                      required
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
+                      placeholder="Ex.: 8, 12 ou 24"
+                    />
                   )}
                 </div>
                 {tipo === "dispensa" && (
@@ -373,7 +415,14 @@ export default function BancoHorasPolicial({ user }) {
                     <select
                       value={origemDispensa}
                       onChange={(e) => {
-                        setOrigemDispensa(e.target.value);
+                        const origem = e.target.value;
+                        setOrigemDispensa(origem);
+                        if (origem === "folga" && (turno === "A+B" || Number(horas) === 24)) {
+                          setHoras("12");
+                          setCargaHorariaDispensa("12");
+                          setTurno("A");
+                          setTurnoDescricao("");
+                        }
                       }}
                       className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
                     >
@@ -417,14 +466,28 @@ export default function BancoHorasPolicial({ user }) {
                   <select
                     value={turno}
                     onChange={(e) => {
-                      setTurno(e.target.value);
-                      if (e.target.value !== "OUTRO") setTurnoDescricao("");
+                      const valor = e.target.value;
+                      setTurno(valor);
+                      if (valor !== "OUTRO") setTurnoDescricao("");
+                      if (tipo === "dispensa") {
+                        if (valor === "A" || valor === "B") {
+                          setHoras("12");
+                          setCargaHorariaDispensa("12");
+                        } else if (valor === "A+B") {
+                          setHoras("24");
+                          setCargaHorariaDispensa("24");
+                        } else {
+                          setHoras("");
+                          setCargaHorariaDispensa("outro");
+                        }
+                      }
                     }}
                     required
                     className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
                   >
                     <option value="A">A (06h às 18h)</option>
                     <option value="B">B (18h às 06h)</option>
+                    {tipo === "dispensa" && origemDispensa === "banco_horas" && <option value="A+B">A + B (serviço de 24 horas)</option>}
                     <option value="OUTRO">Outros</option>
                   </select>
                 </div>
@@ -525,7 +588,7 @@ export default function BancoHorasPolicial({ user }) {
                 <p className="text-xs text-slate-500">
                   {s.tipo === "folga"
                     ? "Direito a folga de serviço"
-                    : `Serviço: ${dataBR(s.data_servico)} · Turno ${s.turno === "OUTRO" ? s.turno_descricao || "Outros" : s.turno || "—"}`}
+                        : `Serviço: ${dataBR(s.data_servico)} · Turno ${textoTurnoDispensa(s.turno, s.turno_descricao)}`}
                   {s.tipo === "dispensa" && s.origem_dispensa
                     ? ` · Compensação: ${s.origem_dispensa === "folga" ? "Folga disponível" : "Banco de Horas"}`
                     : ""}
@@ -631,7 +694,7 @@ export default function BancoHorasPolicial({ user }) {
                       {m.estorno && <p className="mt-1 text-xs text-emerald-700">Estornado em {dataHoraBR(m.estorno.ocorrido_em)} por {m.estorno.responsavel?.nome_guerra || "Responsável não registrado"}. Justificativa: {m.estorno.justificativa}</p>}
                       {m.turno ? (
                         <span className="ml-2 text-xs text-slate-500">
-                          Turno {m.turno}
+                          Turno {textoTurnoDispensa(m.turno, m.turno_descricao)}
                         </span>
                       ) : null}
                     </td>

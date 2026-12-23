@@ -1,5 +1,6 @@
 import { CheckCircle2, Clock3, FileText, XCircle } from "lucide-react";
 import AnexoSolicitacao from "./AnexoSolicitacao.jsx";
+import { textoTurnoDispensa } from "../../utils/bancoHorasDispensa.js";
 
 const dataHora = (valor) => {
   if (!valor) return "Sem registro";
@@ -31,6 +32,7 @@ export default function HistoricoAdministrativoSolicitacao({ solicitacao, solici
           <span className="absolute -left-[25px] top-1 h-3 w-3 rounded-full border-2 border-white bg-blue-600 ring-2 ring-blue-100" />
           <p className="text-sm font-bold text-slate-900">Solicitação registrada</p>
           <p className="mt-1 text-sm text-slate-700">Solicitante: {solicitante ? `${solicitante.posto_graduacao ? `${solicitante.posto_graduacao} ` : ""}${solicitante.nome_guerra || solicitante.nome_completo || "Sem registro"}${solicitante.matricula ? ` · Matrícula ${solicitante.matricula}` : ""}` : "Sem registro do solicitante"}</p>
+          {solicitacao?.tipo === "dispensa" && <p className="mt-1 text-sm text-slate-700">Serviço: {solicitacao.data_servico || "Data não registrada"} · Turno {textoTurnoDispensa(solicitacao.turno, solicitacao.turno_descricao)} · {HORAS(solicitacao.horas_solicitadas)} · Compensação: {solicitacao.origem_dispensa === "folga" ? "Folga de serviço" : "Banco de Horas"}</p>}
           <p className="mt-0.5 text-xs text-slate-600">Data e hora: {dataHora(solicitacao?.created_at)}</p>
         </li>
         <li className="relative">

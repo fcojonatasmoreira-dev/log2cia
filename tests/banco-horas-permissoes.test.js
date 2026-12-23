@@ -148,7 +148,7 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
 }
 
 test("solicitação pessoal do Banco de Horas exige modo Policial também na API", async () => {
-  const body = { tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 4,
+  const body = { tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 12,
     data_servico: "2026-12-01", turno: "A", justificativa: "Necessidade de serviço" };
   const administrativo = await executar({ role: "master", method: "POST", body });
   assert.equal(administrativo.status, 403);
@@ -157,6 +157,36 @@ test("solicitação pessoal do Banco de Horas exige modo Policial também na API
   const policial = await executar({ role: "master", modo: "policial", method: "POST", body });
   assert.equal(policial.status, 201);
   assert.ok(policial.chamadas.some(({ path }) => path === "/rest/v1/banco_horas_solicitacoes"));
+});
+
+test("API aceita 24h somente em A+B no Banco de Horas e preserva 10h/6h em Outros", async () => {
+  for (const body of [
+    { tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 24, data_servico: "2026-12-01", turno: "A+B", justificativa: "Necessidade de serviço" },
+    { tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 10, data_servico: "2026-12-01", turno: "OUTRO", turno_descricao: "14h às 00h", justificativa: "Necessidade de serviço" },
+    { tipo: "dispensa", origem_dispensa: "folga", horas_solicitadas: 6, data_servico: "2026-12-01", turno: "OUTRO", turno_descricao: "06h às 12h", justificativa: "Necessidade de serviço" },
+  ]) {
+    const resultado = await executar({ role: "policial", modo: "policial", method: "POST", body });
+    assert.equal(resultado.status, 201, `payload válido: ${JSON.stringify(body)}`);
+    const chamada = resultado.chamadas.find(({ path }) => path === "/rest/v1/banco_horas_solicitacoes"
+      || path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_v1");
+    assert.ok(chamada);
+    if (chamada.path.endsWith("banco_horas_solicitacoes")) assert.equal(chamada.body.horas_solicitadas, body.horas_solicitadas);
+    else assert.equal(chamada.body.p_horas_solicitadas, body.horas_solicitadas);
+  }
+});
+
+test("API rejeita duração inválida e turnos/carga incompatíveis antes de escrever", async () => {
+  for (const body of [
+    { tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 10, data_servico: "2026-12-01", turno: "A", justificativa: "teste" },
+    { tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 12, data_servico: "2026-12-01", turno: "A+B", justificativa: "teste" },
+    { tipo: "dispensa", origem_dispensa: "folga", horas_solicitadas: 24, data_servico: "2026-12-01", turno: "A+B", justificativa: "teste" },
+    { tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 10.001, data_servico: "2026-12-01", turno: "OUTRO", turno_descricao: "plantão", justificativa: "teste" },
+  ]) {
+    const resultado = await executar({ role: "policial", modo: "policial", method: "POST", body });
+    assert.equal(resultado.status, 400);
+    assert.equal(resultado.chamadas.some(({ path }) => path === "/rest/v1/banco_horas_solicitacoes"
+      || path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_v1"), false);
+  }
 });
 
 test("API reserva atomicamente uma unidade sem aceitar escolha individual do policial", async () => {

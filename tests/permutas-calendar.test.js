@@ -11,6 +11,7 @@ import {
   deslocarReferenciaCalendario,
   obterDiasCalendario,
 } from "../src/utils/permutasCalendar.js";
+import { dispensaConflitaServico, dispensaSobrepoePeriodo } from "../src/utils/bancoHorasDispensasEscala.js";
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -159,6 +160,15 @@ test("calendário adiciona somente dispensas deferidas sem confundi-las com even
   assert.deepEqual(calcularIndicadoresCalendario([], { policialId: A }), {
     foiSubstituido: 0, substituiu: 0, simples: 0, reciprocas: 0, solicitacoes: 0,
   });
+});
+
+test("turno A+B cobre a data inteira e termina às 06h do dia seguinte no Controle de Escalas", () => {
+  const dispensa = { data_servico: "2026-12-31", turno: "A+B" };
+  assert.equal(dispensaSobrepoePeriodo(dispensa, "2027-01-01", "2027-01-01"), true);
+  assert.equal(dispensaConflitaServico(dispensa, { manifestacao: { data_servico: "2026-12-31", turno: "A", horario_inicio: "08:00" } }), true);
+  assert.equal(dispensaConflitaServico(dispensa, { manifestacao: { data_servico: "2026-12-31", turno: "B", horario_inicio: "18:00" } }), true);
+  assert.equal(dispensaConflitaServico(dispensa, { manifestacao: { data_servico: "2027-01-01", turno: "B", horario_inicio: "05:59" } }), true);
+  assert.equal(dispensaConflitaServico(dispensa, { manifestacao: { data_servico: "2027-01-01", turno: "A", horario_inicio: "06:00" } }), false);
 });
 
 test("mini calendário considera todas as permutas deferidas, inclusive futuras, com a classificação dos dois participantes", () => {
