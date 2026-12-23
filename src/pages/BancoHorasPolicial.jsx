@@ -628,6 +628,7 @@ export default function BancoHorasPolicial({ user }) {
                     <td className="min-w-64 p-3">
                       {m.descricao || "—"}
                       {m.tipo === "utilizacao_folga" && <p className="mt-1 text-xs text-slate-600">Folga: {m.folga_unidade?.origem_descricao || "Origem não registrada neste movimento histórico"}{m.folga_unidade?.data_concessao ? ` · Folga cadastrada em ${dataBR(m.folga_unidade.data_concessao)}` : ""}{m.folga_unidade?.responsavel?.nome_guerra ? ` · Folga cadastrada por ${m.folga_unidade.responsavel.nome_guerra}` : ""}</p>}
+                      {m.estorno && <p className="mt-1 text-xs text-emerald-700">Estornado em {dataHoraBR(m.estorno.ocorrido_em)} por {m.estorno.responsavel?.nome_guerra || "Responsável não registrado"}. Justificativa: {m.estorno.justificativa}</p>}
                       {m.turno ? (
                         <span className="ml-2 text-xs text-slate-500">
                           Turno {m.turno}

@@ -38,7 +38,7 @@ function resposta() {
   };
 }
 
-async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1", movimentacoesTeste = [], auditoriaTeste = [], solicitacoesTeste = [], unidadesTeste = [], reservasTeste = [], policialUnidadeEscopo = true }) {
+async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1", movimentacoesTeste = [], auditoriaTeste = [], solicitacoesTeste = [], unidadesTeste = [], reservasTeste = [], estornosTeste = [], rpcErro = null, policialUnidadeEscopo = true }) {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -83,7 +83,12 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
     }
 
     if (url.pathname.startsWith("/rest/v1/rpc/")) {
+      if (rpcErro) return Response.json({ code: "P0001", message: rpcErro }, { status: 400 });
       return Response.json({ id: "resultado-1" });
+    }
+
+    if (url.pathname === "/rest/v1/banco_horas_folgas_estornos") {
+      return Response.json(estornosTeste);
     }
 
     if (url.pathname === "/rest/v1/banco_horas_movimentacoes_auditoria") {
@@ -287,6 +292,7 @@ test("consulta pessoal devolve apenas as unidades disponíveis do próprio polic
   });
 
   assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.saldo, 0);
   assert.equal(resultado.body.folgas_disponiveis, 1);
   assert.equal(resultado.body.folgas_disponiveis_lista[0].id, "10000000-0000-4000-8000-000000000011");
   const unidadeQuery = resultado.chamadas.find(({ path }) => path === "/rest/v1/banco_horas_folgas_unidades");
@@ -318,6 +324,82 @@ test("movimentação administrativa de folga identifica a unidade consumida sem 
   assert.equal(resultado.body.movimentacoes[0].folga_unidade.situacao, "utilizada");
   assert.equal(resultado.body.movimentacoes[0].folga_unidade.responsavel.nome_guerra, "SD Teste");
   assert.equal(resultado.chamadas.some(({ path }) => path === "/rest/v1/banco_horas_folgas_unidades"), true);
+});
+
+test("GET preserva o estorno no histórico e apresenta a mesma unidade restabelecida", async () => {
+  const policialId = "10000000-0000-4000-8000-000000000003";
+  const movimentacaoId = "10000000-0000-4000-8000-000000000023";
+  const unidadeId = "10000000-0000-4000-8000-000000000024";
+  const resultado = await executar({
+    role: "master",
+    method: "GET",
+    query: { policial_id: policialId },
+    actorId: policialId,
+    movimentacoesTeste: [
+      { id: "10000000-0000-4000-8000-000000000025", policial_id: policialId, tipo: "concessao_folga", quantidade_folgas: 1, horas: 0, registrado_por: policialId },
+      { id: movimentacaoId, policial_id: policialId, tipo: "utilizacao_folga", quantidade_folgas: 1, horas: 0, folga_unidade_id: unidadeId, registrado_por: policialId, solicitacao_id: null },
+    ],
+    unidadesTeste: [{ id: unidadeId, policial_id: policialId, situacao: "disponivel", origem_descricao: "Concessão preservada", data_concessao: "2026-12-20", concedida_por: policialId }],
+    estornosTeste: [{ id: "estorno-1", movimentacao_original_id: movimentacaoId, folga_unidade_id: unidadeId, ator_id: policialId, ocorrido_em: "2026-12-23T12:00:00Z", justificativa: "Correção autorizada" }],
+  });
+
+  assert.equal(resultado.status, 200);
+  assert.equal(resultado.body.saldo, 0);
+  assert.equal(resultado.body.folgas_disponiveis, 1);
+  const utilizacao = resultado.body.movimentacoes.find((item) => item.id === movimentacaoId);
+  assert.equal(utilizacao.horas, 0);
+  assert.equal(utilizacao.estorno.folga_unidade_id, unidadeId);
+  assert.equal(utilizacao.estorno.justificativa, "Correção autorizada");
+  assert.equal(utilizacao.estorno.responsavel.nome_guerra, "SD Teste");
+
+  const geral = await executar({
+    role: "master",
+    method: "GET",
+    actorId: policialId,
+    movimentacoesTeste: [
+      { id: "10000000-0000-4000-8000-000000000025", policial_id: policialId, tipo: "concessao_folga", quantidade_folgas: 1, horas: 0, registrado_por: policialId },
+      { id: movimentacaoId, policial_id: policialId, tipo: "utilizacao_folga", quantidade_folgas: 1, horas: 0, folga_unidade_id: unidadeId, registrado_por: policialId, solicitacao_id: null },
+    ],
+    unidadesTeste: [{ id: unidadeId, policial_id: policialId, situacao: "disponivel", origem_descricao: "Concessão preservada", data_concessao: "2026-12-20", concedida_por: policialId }],
+    estornosTeste: [{ id: "estorno-1", movimentacao_original_id: movimentacaoId, folga_unidade_id: unidadeId, ator_id: policialId, ocorrido_em: "2026-12-23T12:00:00Z", justificativa: "Correção autorizada" }],
+  });
+  assert.equal(geral.status, 200);
+  assert.equal(geral.body.folgas_disponiveis, 1);
+});
+
+test("estorno manual de folga exige Master ou Oficial, justificativa e encaminha identidade da sessão", async () => {
+  const movimentacaoId = "10000000-0000-4000-8000-000000000021";
+  const body = { acao: "estornar_utilizacao_folga", movimentacao_id: movimentacaoId, justificativa: "Correção de lançamento manual" };
+  for (const role of ["master", "oficial"]) {
+    const resultado = await executar({ role, method: "PATCH", actorId: "10000000-0000-4000-8000-000000000001", body });
+    assert.equal(resultado.status, 200);
+    const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/estornar_utilizacao_folga_banco_horas_v1");
+    assert.equal(rpc.body.p_actor_id, "10000000-0000-4000-8000-000000000001");
+    assert.equal(rpc.body.p_actor_role, role);
+    assert.equal(rpc.body.p_movimentacao_id, movimentacaoId);
+    assert.equal(rpc.body.p_justificativa, body.justificativa);
+  }
+
+  for (const role of ["p1", "policial", "p4"]) {
+    const negado = await executar({ role, method: "PATCH", body });
+    assert.equal(negado.status, 403, role);
+    assert.equal(negado.chamadas.some(({ path }) => path === "/rest/v1/rpc/estornar_utilizacao_folga_banco_horas_v1"), false);
+  }
+
+  const semJustificativa = await executar({ role: "master", method: "PATCH", body: { ...body, justificativa: " " } });
+  assert.equal(semJustificativa.status, 400);
+  assert.equal(semJustificativa.chamadas.some(({ path }) => path === "/rest/v1/rpc/estornar_utilizacao_folga_banco_horas_v1"), false);
+});
+
+test("API comunica duplicidade e mantém utilizações de dispensas no fluxo próprio", async () => {
+  const body = { acao: "estornar_utilizacao_folga", movimentacao_id: "10000000-0000-4000-8000-000000000022", justificativa: "Correção aprovada" };
+  const duplicado = await executar({ role: "master", method: "PATCH", body, rpcErro: "BH_FOLGA_ESTORNO_JA_REALIZADO" });
+  assert.equal(duplicado.status, 409);
+  assert.match(duplicado.body.error, /já foi estornada/i);
+
+  const vinculada = await executar({ role: "oficial", method: "PATCH", body, rpcErro: "BH_FOLGA_ESTORNO_UTILIZACAO_VINCULADA" });
+  assert.equal(vinculada.status, 409);
+  assert.match(vinculada.body.error, /dispensa deferida/i);
 });
 
 test("cancelamento pessoal usa RPC transacional e exige modo Policial", async () => {

@@ -579,9 +579,21 @@ export default async function handler(req, res) {
         const enriquecidas = await enriquecerUnidadesFolgaComConcessoes(db, unidades || []);
         for (const unidade of enriquecidas) unidadesPorId.set(unidade.id, unidade);
       }
-      const idsConcedentesMovimentacoes = [...new Set([...unidadesPorId.values()]
-        .map((item) => item.concedida_por)
+      const idsUtilizacoesManuais = [...new Set((movimentacoes || [])
+        .filter((item) => item.tipo === "utilizacao_folga" && !item.solicitacao_id)
+        .map((item) => item.id)
         .filter(Boolean))];
+      const { data: estornos, error: erroEstornos } = idsUtilizacoesManuais.length
+        ? await db.from("banco_horas_folgas_estornos")
+          .select("id,movimentacao_original_id,folga_unidade_id,ator_id,ocorrido_em,justificativa")
+          .in("movimentacao_original_id", idsUtilizacoesManuais)
+        : { data: [], error: null };
+      if (erroEstornos) throw erroEstornos;
+      const estornoPorMovimentacao = new Map((estornos || []).map((item) => [item.movimentacao_original_id, item]));
+      const idsConcedentesMovimentacoes = [...new Set([
+        ...[...unidadesPorId.values()].map((item) => item.concedida_por),
+        ...(estornos || []).map((item) => item.ator_id),
+      ].filter(Boolean))];
       const { data: concedentesMovimentacoes, error: erroConcedentesMovimentacoes } = idsConcedentesMovimentacoes.length
         ? await db.from("policiais")
           .select("id,nome_guerra,posto_graduacao")
@@ -590,18 +602,30 @@ export default async function handler(req, res) {
       if (erroConcedentesMovimentacoes) throw erroConcedentesMovimentacoes;
       const concedenteMovimentacaoPorId = new Map((concedentesMovimentacoes || []).map((item) => [item.id, item]));
       const movimentacoesComFolga = (movimentacoes || []).map((item) => {
-        if (!item.folga_unidade_id) return item;
-        const unidade = unidadesPorId.get(item.folga_unidade_id);
+        const unidade = item.folga_unidade_id ? unidadesPorId.get(item.folga_unidade_id) : null;
+        const estorno = estornoPorMovimentacao.get(item.id);
         return {
           ...item,
-          folga_unidade: unidade ? {
-            id: unidade.id,
-            origem_descricao: origemFolgaExibicao(unidade.origem_descricao),
-            data_concessao: unidade.data_concessao || null,
-            legado: Boolean(unidade.legado),
-            situacao: unidade.situacao || null,
-            responsavel: concedenteMovimentacaoPorId.get(unidade.concedida_por) || null,
-          } : null,
+          ...(item.folga_unidade_id ? {
+            folga_unidade: unidade ? {
+              id: unidade.id,
+              origem_descricao: origemFolgaExibicao(unidade.origem_descricao),
+              data_concessao: unidade.data_concessao || null,
+              legado: Boolean(unidade.legado),
+              situacao: unidade.situacao || null,
+              responsavel: concedenteMovimentacaoPorId.get(unidade.concedida_por) || null,
+            } : null,
+          } : {}),
+          ...(item.tipo === "utilizacao_folga" && !item.solicitacao_id ? {
+            estorno: estorno ? {
+              id: estorno.id,
+              folga_unidade_id: estorno.folga_unidade_id,
+              ator_id: estorno.ator_id,
+              ocorrido_em: estorno.ocorrido_em,
+              justificativa: estorno.justificativa,
+              responsavel: concedenteMovimentacaoPorId.get(estorno.ator_id) || null,
+            } : null,
+          } : {}),
         };
       });
 
@@ -739,7 +763,8 @@ export default async function handler(req, res) {
         }
 
         if (item.tipo === "utilizacao_folga") {
-          return total - Number(item.quantidade_folgas || 0);
+          const quantidade = Number(item.quantidade_folgas || 0);
+          return total - quantidade + (item.estorno ? quantidade : 0);
         }
 
         return total;
@@ -756,6 +781,9 @@ export default async function handler(req, res) {
             normalizarRole(usuario),
           ),
           excluir_movimentacao: ["master", "p1", "oficial"].includes(
+            normalizarRole(usuario),
+          ),
+          estornar_utilizacao_folga: ["master", "oficial"].includes(
             normalizarRole(usuario),
           ),
           consultar_auditoria: normalizarRole(usuario) === "master",
@@ -1117,6 +1145,39 @@ export default async function handler(req, res) {
 
     if (req.method === "PATCH") {
       const body = req.body;
+
+      if (body?.acao === "estornar_utilizacao_folga") {
+        if (!["master", "oficial"].includes(normalizarRole(usuario))) {
+          return respostaErro(res, 403, "Apenas Master e Oficial podem estornar utilizações manuais de folga.");
+        }
+        const movimentacaoId = texto(body.movimentacao_id);
+        const justificativa = texto(body.justificativa);
+        if (!validarUuid(movimentacaoId)) {
+          return respostaErro(res, 400, "Informe uma movimentação válida para o estorno.");
+        }
+        if (!justificativa || justificativa.length > 2000) {
+          return respostaErro(res, 400, "Informe uma justificativa de até 2.000 caracteres para o estorno.");
+        }
+
+        const { data, error } = await db.rpc("estornar_utilizacao_folga_banco_horas_v1", {
+          p_actor_id: usuario.id,
+          p_actor_role: normalizarRole(usuario),
+          p_movimentacao_id: movimentacaoId,
+          p_justificativa: justificativa,
+        });
+        if (error) {
+          if (error.message?.includes("BH_FOLGA_ESTORNO_ATOR_NAO_AUTORIZADO")) return respostaErro(res, 403, "Apenas Master e Oficial podem estornar utilizações manuais de folga.");
+          if (error.message?.includes("BH_FOLGA_ESTORNO_MOVIMENTACAO_NAO_ENCONTRADA")) return respostaErro(res, 404, "Utilização de folga não encontrada.");
+          if (error.message?.includes("BH_FOLGA_ESTORNO_UTILIZACAO_VINCULADA")) return respostaErro(res, 409, "Esta utilização está vinculada a uma dispensa deferida e deve seguir o fluxo administrativo próprio.");
+          if (error.message?.includes("BH_FOLGA_ESTORNO_JA_REALIZADO")) return respostaErro(res, 409, "Esta utilização de folga já foi estornada.");
+          if (error.message?.includes("BH_FOLGA_ESTORNO_UNIDADE_RESERVADA")) return respostaErro(res, 409, "A folga está vinculada a uma reserva ou dispensa; atualize o Banco de Horas antes de estornar.");
+          if (error.message?.includes("BH_FOLGA_ESTORNO_TIPO_INVALIDO")) return respostaErro(res, 409, "Somente utilizações de folga podem ser estornadas por este fluxo.");
+          if (error.message?.includes("BH_FOLGA_ESTORNO_UNIDADE_INCONSISTENTE") || error.message?.includes("BH_FOLGA_ESTORNO_MOVIMENTACAO_INCONSISTENTE")) return respostaErro(res, 409, "A folga não pode ser restabelecida com o estado atual do histórico.");
+          if (error.message?.includes("BH_FOLGA_ESTORNO_DADOS_INVALIDOS")) return respostaErro(res, 400, "Os dados do estorno são inválidos.");
+          throw error;
+        }
+        return respostaPrivada(res, 200, { sucesso: true, estorno: rpcLinha(data) });
+      }
 
       if (body?.acao === "indicar_folga_dispensa") {
         if (!PERFIS_GESTAO.includes(normalizarRole(usuario)) || usuario.modo_acesso !== "administrativo") {

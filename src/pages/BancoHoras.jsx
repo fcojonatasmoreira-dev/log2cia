@@ -9,6 +9,7 @@ import {
   Pencil,
   PlusCircle,
   RefreshCw,
+  RotateCcw,
   Search,
   Trash2,
   XCircle,
@@ -106,8 +107,10 @@ export default function BancoHoras() {
   const [salvandoIndicacaoFolgaId, setSalvandoIndicacaoFolgaId] = useState("");
   const [folgaEscolhidaPorSolicitacao, setFolgaEscolhidaPorSolicitacao] = useState({});
   const [podeExcluirMovimentacao, setPodeExcluirMovimentacao] = useState(false);
+  const [podeEstornarMovimentacao, setPodeEstornarMovimentacao] = useState(false);
   const [podeEditarMovimentacao, setPodeEditarMovimentacao] = useState(false);
   const [excluindoMovimentacao, setExcluindoMovimentacao] = useState("");
+  const [estornandoMovimentacao, setEstornandoMovimentacao] = useState("");
   const [editandoMovimentacao, setEditandoMovimentacao] = useState(null);
   const [salvandoEdicao, setSalvandoEdicao] = useState(false);
   const [historicoAdministrativoAberto, setHistoricoAdministrativoAberto] = useState("");
@@ -130,6 +133,7 @@ export default function BancoHoras() {
       setPoliciais(policiaisLista || []);
       setPodeEditarMovimentacao(Boolean(bh.permissoes?.editar_movimentacao));
       setPodeExcluirMovimentacao(Boolean(bh.permissoes?.excluir_movimentacao));
+      setPodeEstornarMovimentacao(Boolean(bh.permissoes?.estornar_utilizacao_folga));
       setDadosCarregados(true);
     } catch (e) {
       setErro(e.message);
@@ -221,6 +225,40 @@ export default function BancoHoras() {
       setErro(e.message || "Não foi possível excluir a movimentação.");
     } finally {
       setExcluindoMovimentacao("");
+    }
+  };
+
+  const estornarMovimentacao = async (movimentacao) => {
+    const respostaJustificativa = window.prompt("Justificativa obrigatória para o estorno:");
+    if (respostaJustificativa === null) return;
+    const justificativa = respostaJustificativa.trim();
+    if (!justificativa) {
+      setErro("Informe uma justificativa para estornar a utilização de folga.");
+      return;
+    }
+
+    setEstornandoMovimentacao(movimentacao.id);
+    setErro("");
+    setSucesso("");
+    try {
+      const response = await fetch("/api/banco-horas", {
+        method: "PATCH",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          acao: "estornar_utilizacao_folga",
+          movimentacao_id: movimentacao.id,
+          justificativa,
+        }),
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(json.error || "Não foi possível estornar a utilização de folga.");
+      setSucesso("Utilização estornada. A mesma folga foi restabelecida.");
+      await carregar();
+    } catch (e) {
+      setErro(e.message || "Não foi possível estornar a utilização de folga.");
+    } finally {
+      setEstornandoMovimentacao("");
     }
   };
 
@@ -832,7 +870,7 @@ export default function BancoHoras() {
                       <div className="overflow-x-auto rounded-xl border border-blue-100">
                         <table className="w-full min-w-[900px] text-left text-xs">
                           <thead className="bg-blue-50 text-[11px] uppercase tracking-wide text-slate-700">
-                            <tr><th scope="col" className="px-3 py-3">Data</th><th scope="col" className="px-3 py-3">Movimentação</th><th scope="col" className="px-3 py-3">Descrição</th><th scope="col" className="px-3 py-3 text-right">Horas</th><th scope="col" className="px-3 py-3 text-right">Folgas</th><th scope="col" className="px-3 py-3">Responsável</th><th scope="col" className="px-3 py-3">Detalhes</th>{(podeEditarMovimentacao || podeExcluirMovimentacao) && <th scope="col" className="px-3 py-3 text-right">Ações</th>}</tr>
+                            <tr><th scope="col" className="px-3 py-3">Data</th><th scope="col" className="px-3 py-3">Movimentação</th><th scope="col" className="px-3 py-3">Descrição</th><th scope="col" className="px-3 py-3 text-right">Horas</th><th scope="col" className="px-3 py-3 text-right">Folgas</th><th scope="col" className="px-3 py-3">Responsável</th><th scope="col" className="px-3 py-3">Detalhes</th>{(podeEditarMovimentacao || podeExcluirMovimentacao || podeEstornarMovimentacao) && <th scope="col" className="px-3 py-3 text-right">Ações</th>}</tr>
                           </thead>
                           <tbody className="divide-y divide-blue-100 bg-white">
                             {movimentosPagina.map((item) => {
@@ -863,10 +901,11 @@ export default function BancoHoras() {
                                         {item.solicitacao_id && <div className="text-slate-600">Movimentação vinculada a uma solicitação.</div>}
                                         {item.tipo === "utilizacao_folga" && item.folga_unidade && <div className="border-t border-slate-100 pt-2"><dt className="font-semibold text-slate-600">Folga individual consumida</dt><dd className="mt-1 text-slate-800">{item.folga_unidade.origem_descricao}<br />Concessão: {dataBR(item.folga_unidade.data_concessao)} · {item.folga_unidade.responsavel?.nome_guerra || "Responsável não registrado"}<br />Situação: {item.folga_unidade.situacao || "Não registrada"}</dd></div>}
                                         {item.tipo === "utilizacao_folga" && !item.folga_unidade && <div className="border-t border-slate-100 pt-2 text-slate-600">Origem individual não registrada neste movimento histórico.</div>}
+                                        {item.tipo === "utilizacao_folga" && item.estorno && <div className="border-t border-slate-100 pt-2"><dt className="font-semibold text-emerald-700">Estorno autorizado</dt><dd className="mt-1 text-slate-800">{dataHoraBR(item.estorno.ocorrido_em)} · {item.estorno.responsavel?.nome_guerra || "Responsável não registrado"}<br />Justificativa: {item.estorno.justificativa}</dd></div>}
                                       </dl>
                                     </details>
                                   </td>
-                                  {(podeEditarMovimentacao || podeExcluirMovimentacao) && (
+                                  {(podeEditarMovimentacao || podeExcluirMovimentacao || podeEstornarMovimentacao) && (
                                     <td className="px-3 py-3 text-right">
                                       <div className="inline-flex items-center gap-2">
                                         {podeEditarMovimentacao && ["credito", "debito", "concessao_folga"].includes(item.tipo) && (
@@ -874,7 +913,15 @@ export default function BancoHoras() {
                                             <Pencil aria-hidden="true" className="h-3.5 w-3.5" />Editar
                                           </button>
                                         )}
-                                        {podeExcluirMovimentacao && (
+                                        {item.tipo === "utilizacao_folga" ? (
+                                          !item.solicitacao_id && item.folga_unidade_id && (item.estorno ? (
+                                            <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800">Estornado</span>
+                                          ) : podeEstornarMovimentacao ? (
+                                            <button type="button" onClick={() => estornarMovimentacao(item)} disabled={estornandoMovimentacao === item.id} className="inline-flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-50" title="Estornar utilização de folga">
+                                              <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />{estornandoMovimentacao === item.id ? "Estornando..." : "Estornar"}
+                                            </button>
+                                          ) : null)
+                                        ) : podeExcluirMovimentacao && (
                                           <button type="button" onClick={() => excluirMovimentacao(item)} disabled={excluindoMovimentacao === item.id} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50" title="Excluir movimentação">
                                             <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{excluindoMovimentacao === item.id ? "Excluindo..." : "Excluir"}
                                           </button>
