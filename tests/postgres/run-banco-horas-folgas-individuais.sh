@@ -191,4 +191,17 @@ if [[ "$null_race_a_status" != 0 || "$null_race_b_status" == 0 ]] || ! rg -q 'FO
   echo 'BH_FOLGA_FLEX_FAILED|condition=concurrent_null_unit_reservation'; exit 1
 fi
 
-echo 'BH_FOLGAS_POSTGRES17|status=PASS|sequence=dispensa_aplicacao+folgas_individuais|transition_guard=legacy_rejected_before_after_m2|ddl_barrier=waits_for_inflight_writer|secdef=guarded|service_role_cannot_disable=ok|legacy_balance=preserved|concurrency=one_reservation|network=none|pgdata=tmpfs'
+# Durações de dispensa permanecem exatas no deferimento; A+B é exclusivo do
+# Banco de Horas, enquanto o fluxo por folga continua contabilizado por unidade.
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO public.banco_horas_solicitacoes(id,policial_id,tipo,origem_dispensa,horas_solicitadas,data_servico,turno,justificativa) VALUES ('92000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000003','dispensa','banco_horas',8,'2026-12-23','A','registro legado sintético anterior à migration')" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < "$root/supabase/manual/20261223_banco_horas_dispensa_carga_turnos_preflight.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < "$root/supabase/manual/20261223_banco_horas_dispensa_carga_turnos.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < "$root/tests/postgres/assert-banco-horas-dispensa-carga-turnos.sql"
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
+  < "$root/supabase/manual/20261223_banco_horas_dispensa_carga_turnos_poscheck.sql" >/dev/null
+
+echo 'BH_FOLGAS_POSTGRES17|status=PASS|sequence=dispensa_aplicacao+folgas_individuais+exact_dispensa_hours|turno_A_B_AB=ok|custom_10_6=ok|exact_single_debit=ok|folga_unit_accounting=preserved|network=none|pgdata=tmpfs'

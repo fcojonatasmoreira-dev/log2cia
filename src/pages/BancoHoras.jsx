@@ -20,6 +20,7 @@ import { Skeleton, SkeletonCard } from "../components/ui/Skeleton";
 import HistoricoAdministrativoSolicitacao from "../components/banco-horas/HistoricoAdministrativoSolicitacao.jsx";
 import AnexoSolicitacao from "../components/banco-horas/AnexoSolicitacao.jsx";
 import { filtrarPoliciaisBancoHoras } from "../utils/bancoHorasPolicialSearch.js";
+import { textoTurnoDispensa } from "../utils/bancoHorasDispensa.js";
 
 const dataBR = (valor) => {
   if (!valor) return "—";
@@ -633,7 +634,7 @@ export default function BancoHoras() {
                       {s.tipo === "folga" ? (
                         <span>Fato gerador: {dataBR(s.data_fato_beneficio)}</span>
                       ) : (
-                        <span>Data do serviço: {dataBR(s.data_servico)} · Turno {s.turno === "OUTRO" ? s.turno_descricao || "Outros" : s.turno || "—"}</span>
+                        <span>Data do serviço: {dataBR(s.data_servico)} · Turno {textoTurnoDispensa(s.turno, s.turno_descricao)}</span>
                       )}
                       {s.tipo === "dispensa" && s.origem_dispensa && <span>Compensação: {s.origem_dispensa === "folga" ? "Folga disponível" : "Banco de Horas"}</span>}
                       {s.tipo === "dispensa" && s.origem_dispensa === "folga" && s.reserva_folga && <span>Folga: {s.reserva_folga.origem_descricao} · Concessão {dataBR(s.reserva_folga.data_concessao)} · {s.reserva_folga.situacao_label}</span>}
@@ -897,7 +898,7 @@ export default function BancoHoras() {
                                       <dl className="mt-2 min-w-48 space-y-1 rounded-lg border border-blue-100 bg-white p-3 text-[11px]">
                                         <div><dt className="inline font-semibold text-slate-600">Data de referência: </dt><dd className="inline text-slate-800">{dataBR(item.data_referencia)}</dd></div>
                                         {item.data_beneficio && <div><dt className="inline font-semibold text-slate-600">Data do benefício: </dt><dd className="inline text-slate-800">{dataBR(item.data_beneficio)}</dd></div>}
-                                        {item.turno && <div><dt className="inline font-semibold text-slate-600">Turno: </dt><dd className="inline text-slate-800">{item.turno === "OUTRO" ? item.turno_descricao || "Outros" : item.turno}</dd></div>}
+                                        {item.turno && <div><dt className="inline font-semibold text-slate-600">Turno: </dt><dd className="inline text-slate-800">{textoTurnoDispensa(item.turno, item.turno_descricao)}</dd></div>}
                                         {item.solicitacao_id && <div className="text-slate-600">Movimentação vinculada a uma solicitação.</div>}
                                         {item.tipo === "utilizacao_folga" && item.folga_unidade && <div className="border-t border-slate-100 pt-2"><dt className="font-semibold text-slate-600">Folga individual consumida</dt><dd className="mt-1 text-slate-800">{item.folga_unidade.origem_descricao}<br />Concessão: {dataBR(item.folga_unidade.data_concessao)} · {item.folga_unidade.responsavel?.nome_guerra || "Responsável não registrado"}<br />Situação: {item.folga_unidade.situacao || "Não registrada"}</dd></div>}
                                         {item.tipo === "utilizacao_folga" && !item.folga_unidade && <div className="border-t border-slate-100 pt-2 text-slate-600">Origem individual não registrada neste movimento histórico.</div>}

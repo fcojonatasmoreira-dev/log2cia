@@ -14,6 +14,7 @@ import {
   validarMetadadosAnexoBancoHoras,
 } from "../../../src/utils/bancoHorasAnexos.js";
 import { enriquecerUnidadesFolgaComConcessoes } from "../_bancoHorasFolgas.js";
+import { validarCargaHorariaDispensa } from "../../../src/utils/bancoHorasDispensa.js";
 
 const PERFIS_GESTAO = ["master", "p1", "oficial"];
 const TIPOS_SOLICITACAO = ["inclusao_horas", "dispensa", "folga"];
@@ -1053,6 +1054,8 @@ export default async function handler(req, res) {
       const dataServico = eFolga ? null : texto(body.data_servico);
       const turno = eFolga ? null : texto(body.turno).toUpperCase();
       const turnoDescricao = eFolga ? null : texto(body.turno_descricao);
+      const turnoValido = ["A", "B", "OUTRO"].includes(turno)
+        || (tipo === "dispensa" && origemDispensa === "banco_horas" && turno === "A+B");
 
       const justificativa = texto(body.justificativa);
       const ocorrencia = texto(body.numero_ocorrencia);
@@ -1068,17 +1071,21 @@ export default async function handler(req, res) {
         : TIPOS_SOLICITACAO.includes(tipo) &&
           !!horas &&
           /^\d{4}-\d{2}-\d{2}$/.test(dataServico) &&
-          ["A", "B", "OUTRO"].includes(turno) &&
+          turnoValido &&
           (turno !== "OUTRO" || !!turnoDescricao) &&
           !!justificativa;
 
-      if (!dadosValidos) {
+      const erroCargaDispensa = tipo === "dispensa"
+        ? validarCargaHorariaDispensa({ horas: body.horas_solicitadas, turno, origemDispensa })
+        : "";
+
+      if (!dadosValidos || erroCargaDispensa) {
         return respostaErro(
           res,
           400,
-          eFolga
+          erroCargaDispensa || (eFolga
             ? "Informe a quantidade de folgas, a data do fato gerador, a referência da ocorrência e a justificativa."
-            : "Informe tipo, data do serviço, carga horária, turno e justificativa. Se escolher Outros, descreva o turno.",
+            : "Informe tipo, data do serviço, carga horária, turno e justificativa. A e B exigem 12 horas; A + B exige 24 horas e compensação pelo Banco de Horas; para outra duração, selecione Outros. Se escolher Outros, descreva o turno."),
         );
       }
 

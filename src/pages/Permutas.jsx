@@ -7,6 +7,7 @@ import { getPoliciaisPermutas, getPoliciaisPermutasCalendario } from "../service
 import { calcularIndicadoresCalendario, criarEventosCalendarioCompleto, dataLocalHoje, deslocarData, deslocarReferenciaCalendario, filtrarPermutasDeferidas, obterDiasCalendario } from "../utils/permutasCalendar";
 import { agruparServicosControleEscala, obterPeriodoControleEscala, separarServicosControleEscala } from "../utils/permutasEscala";
 import { dataHojeFortaleza, dispensaConflitaServico, filtrarDispensasEscala, normalizarBuscaDispensa } from "../utils/bancoHorasDispensasEscala.js";
+import { textoTurnoDispensa } from "../utils/bancoHorasDispensa.js";
 import { filtrarPoliciaisPorBusca, filtrarPoliciaisSubstitutos, formatarIdentificacaoPolicial } from "../utils/hierarquiaPolicial";
 import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala as podeOperarControleEscala, podeRetificarServicoEscala as podeRetificarEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../utils/permutasUi";
 import DispensasAutorizadasEscala from "../components/DispensasAutorizadasEscala";
@@ -260,7 +261,7 @@ function MiniCalendarioPolicial({ id, policial, permutas, dispensas, carregando,
             const dispensa = evento.dispensa;
             return <div key={`dispensa-${dispensa.id}`} className="rounded-md border-l-2 border-emerald-500 bg-emerald-50 p-1.5 text-[10px]">
               <strong className="text-emerald-900">Dispensa de serviço · Deferida</strong>
-              <p className="mt-0.5 text-slate-600">Serviço {dataBrasileira(dispensa.data_servico)} · Turno {dispensa.turno === "OUTRO" ? dispensa.turno_descricao || "Outros" : dispensa.turno || "—"} · {dispensa.horas_solicitadas} h · Compensação: {dispensa.origem_dispensa === "folga" ? "Folga disponível" : "Banco de Horas"}</p>
+              <p className="mt-0.5 text-slate-600">Serviço {dataBrasileira(dispensa.data_servico)} · Turno {textoTurnoDispensa(dispensa.turno, dispensa.turno_descricao)} · {dispensa.horas_solicitadas} h · Compensação: {dispensa.origem_dispensa === "folga" ? "Folga disponível" : "Banco de Horas"}</p>
             </div>;
           }
           const permuta = evento.permuta;
@@ -1288,7 +1289,7 @@ export default function Permutas({ user }) {
             {alertasDispensa.length > 0 && <span className="shrink-0 rounded-full border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-800">Dispensa autorizada</span>}
           </button>
           {escalaExpandida && <div id={`detalhes-controle-escala-${item.id}`} className="mt-4 space-y-4 border-t border-slate-100 pt-4">
-          {alertasDispensa.length > 0 && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900"><p className="font-bold">Indisponibilidade por dispensa autorizada</p><ul className="mt-1 list-inside list-disc">{alertasDispensa.map((dispensa) => <li key={dispensa.id}>{formatarIdentificacaoPolicial(dispensa.policial)} · {dataBrasileira(dispensa.data_servico)} · Turno {dispensa.turno === "OUTRO" ? dispensa.turno_descricao || "Outros" : dispensa.turno}</li>)}</ul><p className="mt-1 text-xs">A escala não foi alterada automaticamente.</p></div>}
+          {alertasDispensa.length > 0 && <div role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-sm text-rose-900"><p className="font-bold">Indisponibilidade por dispensa autorizada</p><ul className="mt-1 list-inside list-disc">{alertasDispensa.map((dispensa) => <li key={dispensa.id}>{formatarIdentificacaoPolicial(dispensa.policial)} · {dataBrasileira(dispensa.data_servico)} · Turno {textoTurnoDispensa(dispensa.turno, dispensa.turno_descricao)}</li>)}</ul><p className="mt-1 text-xs">A escala não foi alterada automaticamente.</p></div>}
           <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_auto]">
             <div className="min-w-0 space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1680,7 +1681,7 @@ export default function Permutas({ user }) {
                       {eventos.slice(0, modoCalendario === "semana" ? 3 : 2).map((evento) => {
                         if (evento.tipoEvento === "dispensa") {
                           const dispensa = evento.dispensa;
-                          const turno = dispensa.turno === "OUTRO" ? dispensa.turno_descricao || "Outros" : dispensa.turno || "—";
+                          const turno = textoTurnoDispensa(dispensa.turno, dispensa.turno_descricao);
                           return <span key={`dispensa-${dispensa.id}`} title={`Dispensa de serviço deferida · Turno ${turno} · ${dispensa.horas_solicitadas} horas`} className="block truncate rounded border-l-[3px] border-emerald-600 bg-emerald-100 px-1 py-0.5 text-[9px] leading-tight text-emerald-950 sm:text-[11px]">
                             <span className="font-bold">DISP · </span>Turno {turno}
                           </span>;
@@ -1713,7 +1714,7 @@ export default function Permutas({ user }) {
             {eventosDiaSelecionado.map((evento) => {
               if (evento.tipoEvento === "dispensa") {
                 const dispensa = evento.dispensa;
-                const turno = dispensa.turno === "OUTRO" ? dispensa.turno_descricao || "Outros" : dispensa.turno || "—";
+                const turno = textoTurnoDispensa(dispensa.turno, dispensa.turno_descricao);
                 return <article key={`dispensa-${dispensa.id}`} className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 shadow-sm sm:p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="rounded-md bg-emerald-100 px-2 py-1 text-sm font-bold text-emerald-950">Dispensa de serviço</h3>
