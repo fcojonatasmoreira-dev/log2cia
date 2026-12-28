@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Clock3, PlusCircle, RefreshCw, X } from "lucide-react";
 import { Skeleton, SkeletonTable } from "../components/ui/Skeleton";
+import ProcessamentoOverlay from "../components/ui/ProcessamentoOverlay.jsx";
 import { createLatestRequestGuard } from "../utils/latestRequestGuard";
 import { chaveContextoSessao } from "../utils/sessionContext";
 import {
@@ -53,6 +54,7 @@ export default function BancoHorasPolicial({ user }) {
   const [sucesso, setSucesso] = useState("");
   const [formAberto, setFormAberto] = useState(false);
   const [enviando, setEnviando] = useState(false);
+  const envioAtivoRef = useRef(false);
   const [tipo, setTipo] = useState("inclusao_horas");
   const [origemDispensa, setOrigemDispensa] = useState("banco_horas");
   const [cargaHorariaDispensa, setCargaHorariaDispensa] = useState(CARGA_PADRAO_DISPENSA);
@@ -108,6 +110,7 @@ export default function BancoHorasPolicial({ user }) {
 
   const enviarSolicitacao = async (e) => {
     e.preventDefault();
+    if (envioAtivoRef.current) return;
     setErro("");
     setSucesso("");
     const mensagemValidacao = validarSolicitacaoBancoHoras({
@@ -125,6 +128,7 @@ export default function BancoHorasPolicial({ user }) {
       setErro(mensagemValidacao);
       return;
     }
+    envioAtivoRef.current = true;
     setEnviando(true);
     try {
       let solicitacaoId = solicitacaoComAnexoPendente;
@@ -171,6 +175,10 @@ export default function BancoHorasPolicial({ user }) {
         if (arquivoComprovante && tipo === "folga") setSolicitacaoComAnexoPendente(solicitacaoId);
       }
       if (arquivoComprovante && tipo === "folga") await enviarAnexoSolicitacaoBancoHoras({ solicitacaoId, arquivo: arquivoComprovante });
+      const atualizacao = await carregar();
+      if (atualizacao?.status !== "success") {
+        throw new Error(atualizacao?.error?.message || "O envio foi recebido, mas não foi possível atualizar as solicitações. Tente novamente; a chave idempotente evita duplicidade.");
+      }
       setSucesso(
         arquivoComprovante && tipo === "folga"
           ? "Solicitação e comprovante enviados. Ela ficará pendente até a análise do P1."
@@ -191,10 +199,10 @@ export default function BancoHorasPolicial({ user }) {
       setTurnoDescricao("");
       setOcorrencia("");
       setJustificativa("");
-      await carregar();
     } catch (e2) {
       setErro(e2.message || "Não foi possível enviar a solicitação.");
     } finally {
+      envioAtivoRef.current = false;
       setEnviando(false);
     }
   };
@@ -232,7 +240,8 @@ export default function BancoHorasPolicial({ user }) {
   );
 
   return (
-    <div className="space-y-5">
+    <div className="relative">
+      <div className="space-y-5" inert={enviando} aria-hidden={enviando}>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">
@@ -785,6 +794,8 @@ export default function BancoHorasPolicial({ user }) {
           </div>
         )}
       </section>
+      </div>
+      <ProcessamentoOverlay aberto={enviando} mensagem="Enviando solicitação..." />
     </div>
   );
 }
