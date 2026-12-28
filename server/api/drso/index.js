@@ -1,7 +1,7 @@
 import { supabaseAdmin, normalizarRole, respostaErro } from "../_server.js";
 import { usuarioDaSessao } from "../auth/_accessMode.js";
 import { lerSessao } from "../auth/_session.js";
-import { dataIsoDrsoValida } from "../../../src/utils/drsoAvailability.js";
+import { dataIsoDrsoValida, ultimosDrsosRealizados } from "../../../src/utils/drsoAvailability.js";
 const ehEscalante = (usuario) => usuario?.drso_escalante === true && normalizarRole(usuario) === "p1";
 const podeGerenciar = (usuario) => normalizarRole(usuario) === "master" || usuario?.is_master === true || ehEscalante(usuario);
 const txt = (v) => typeof v === "string" ? v.trim() : "";
@@ -135,6 +135,22 @@ export default async function handler(req, res) {
     const gestor = !externo && podeGerenciar(usuario);
     if (externo && req.method === "POST" && !["voluntariar", "retirar_voluntariado", "disponibilidade_criar", "disponibilidade_editar", "disponibilidade_cancelar"].includes(String(req.body?.acao || ""))) return respostaErro(res, 403, "Contas externas só podem gerenciar o próprio voluntariado DRSO.");
     if (req.method === "GET") {
+      if (txt(req.query?.acao) === "ultimo_drso") {
+        if (!gestor) return respostaErro(res, 403, "Somente escalantes autorizados podem consultar o histórico de voluntários.");
+        const vinculosHistoricos = await listarPaginado(() => db.from("drso_voluntarios")
+          .select("policial_id,policial_externo_id,escala_id,modalidade_servico,realizacao_status")
+          .in("realizacao_status", ["REALIZADO", "PROGRAMADO"]));
+        const idsEscalasHistoricas = [...new Set(vinculosHistoricos.map((item) => item.escala_id).filter(Boolean))];
+        if (!idsEscalasHistoricas.length) return res.status(200).json({ por_policial: {} });
+        const gruposEscalasHistoricas = Array.from({ length: Math.ceil(idsEscalasHistoricas.length / 200) }, (_, indice) => idsEscalasHistoricas.slice(indice * 200, (indice + 1) * 200));
+        const escalasHistoricas = (await Promise.all(gruposEscalasHistoricas.map((ids) => listarPaginado(() => db.from("drso_escalas")
+          .select("id,data_servico,horario_inicio,horario_fim")
+          .in("id", ids))))).flat();
+        const agoraParts = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+        const agoraLocal = `${agoraParts.find((item) => item.type === "year").value}-${agoraParts.find((item) => item.type === "month").value}-${agoraParts.find((item) => item.type === "day").value} ${agoraParts.find((item) => item.type === "hour").value}:${agoraParts.find((item) => item.type === "minute").value}:${agoraParts.find((item) => item.type === "second").value}`;
+        const porPolicial = ultimosDrsosRealizados(vinculosHistoricos, escalasHistoricas, agoraLocal);
+        return res.status(200).json({ por_policial: porPolicial });
+      }
       if (txt(req.query?.acao) === "var_geral") {
         if (externo || (!gestor && usuario.modo_acesso !== "policial")) return respostaErro(res,403,"O VAR geral é disponível para policiais internos e gestores autorizados.");
         const mesVar = txt(req.query?.mes);
@@ -180,7 +196,9 @@ export default async function handler(req, res) {
       const consultas = await Promise.all([
         listarPaginado(() => db.from("drso_escalas").select("*").gte("data_servico", inicio).lt("data_servico", fim).order("data_servico").order("horario_inicio").order("id")),
         db.from("policiais").select("id, nome_guerra, nome_completo, numeral, matricula, posto_graduacao, role, status, drso_escalante, unidade"),
-        db.from("viaturas").select("id, identificacao, placa, situacao, ativo").eq("situacao", "operando").eq("ativo", true).order("identificacao"),
+        gestor
+          ? db.from("viaturas").select("id, identificacao, placa, situacao, ativo").eq("situacao", "operando").eq("ativo", true).order("identificacao")
+          : Promise.resolve({ data: [], error: null }),
         db.from("drso_policiais_externos").select("id,nome_guerra,nome_completo,numeral,matricula,posto_graduacao,unidade_origem,tipo,ativo"),
       ]);
       const [escalasBrutas,policiaisResult,viaturasResult,externosResult] = consultas;
@@ -249,7 +267,7 @@ export default async function handler(req, res) {
         areasPorEscala.get(area.escala_id).push(area);
       }
       const escalasComAreas = escalasR.map(escala => ({ ...escala, quantidade_voluntarios: quantidadeVoluntariosPorEscala.get(escala.id) || 0, areas_selecionadas: areasPorEscala.get(escala.id) || [] }));
-      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, policiais: policiaisVisiveis, viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: !externo && !modoPolicialInterno, cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
+      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, policiais: policiaisVisiveis, viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: !externo && (gestor || modoPolicialInterno), cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
       if (gestor) {
         const { data: areasOperacao, error: erroAreas } = await db.from("macroareas_operacao")
           .select("id,nome,ativa,microareas_operacao(id,macroarea_id,nome,ativa)")

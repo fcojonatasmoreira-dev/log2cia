@@ -418,8 +418,10 @@ test("DRSO no modo Policial limita escalas fechadas e dados de participantes ao 
     { id: "escala-fechada-propria", status: "fechada", data_servico: "2026-12-02" },
     { id: "escala-fechada-alheia", status: "fechada", data_servico: "2026-12-03" },
   ];
+  const chamadas = [];
   globalThis.fetch = async (input) => {
     const url = new URL(typeof input === "string" ? input : input.url);
+    chamadas.push(url.pathname);
     if (url.pathname === "/rest/v1/policiais") {
       if (url.searchParams.has("id")) return Response.json({ id: usuarioId, role: "master", auth_version: 3,
         credencial_provisionada: true, primeiro_acesso: false });
@@ -430,6 +432,7 @@ test("DRSO no modo Policial limita escalas fechadas e dados de participantes ao 
     }
     if (url.pathname === "/rest/v1/drso_escalas") return Response.json(escalas);
     if (url.pathname === "/rest/v1/viaturas" || url.pathname === "/rest/v1/drso_policiais_externos"
+      || url.pathname === "/rest/v1/drso_disponibilidades"
       || url.pathname === "/rest/v1/drso_escalas_areas") return Response.json([]);
     if (url.pathname === "/rest/v1/drso_voluntarios") {
       if (url.searchParams.get("select") === "escala_id") return Response.json([{ escala_id: "escala-fechada-propria" }]);
@@ -450,7 +453,49 @@ test("DRSO no modo Policial limita escalas fechadas e dados de participantes ao 
   assert.deepEqual(res.body.voluntarios.map((item) => item.policial_id), [usuarioId, usuarioId]);
   assert.deepEqual(res.body.policiais.map((item) => item.id), [usuarioId]);
   assert.deepEqual(res.body.viaturas, []);
-  assert.equal(res.body.permissoes.consultar_var, false);
+  assert.equal(res.body.permissoes.consultar_var, true);
+  assert.equal(chamadas.includes("/rest/v1/viaturas"), false);
+});
+
+test("consulta do último DRSO histórico exige perfil escalante e limita o retorno ao resultado autorizado", async () => {
+  process.env.SESSION_SECRET = SESSION_SECRET;
+  process.env.SUPABASE_URL = "https://supabase.mock.invalid";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test-only";
+  const idEscalante = "escalante-id";
+  const chamadasEscalante = [];
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    chamadasEscalante.push(url.pathname);
+    if (url.pathname === "/rest/v1/policiais") return Response.json({
+      id: idEscalante, role: "p1", drso_escalante: true, auth_version: 1,
+      credencial_provisionada: true, primeiro_acesso: false,
+    });
+    if (url.pathname === "/rest/v1/drso_voluntarios") return Response.json([]);
+    return Response.json({ message: `Chamada inesperada ${url.pathname}` }, { status: 404 });
+  };
+  const tokenEscalante = criarSessao({ id: idEscalante, role: "p1", drso_escalante: true, auth_version: 1 });
+  const autorizado = resposta();
+  await drsoHandler({ method: "GET", headers: { cookie: cookie(tokenEscalante) }, query: { acao: "ultimo_drso" } }, autorizado);
+  assert.equal(autorizado.statusCode, 200);
+  assert.deepEqual(autorizado.body, { por_policial: {} });
+  assert.deepEqual(chamadasEscalante, ["/rest/v1/policiais", "/rest/v1/drso_voluntarios"]);
+
+  const idPolicial = "policial-id";
+  let chamadasPolicial = 0;
+  globalThis.fetch = async (input) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    chamadasPolicial += 1;
+    if (url.pathname === "/rest/v1/policiais") return Response.json({
+      id: idPolicial, role: "policial", auth_version: 1,
+      credencial_provisionada: true, primeiro_acesso: false,
+    });
+    return Response.json({ message: `Chamada inesperada ${url.pathname}` }, { status: 404 });
+  };
+  const tokenPolicial = criarSessao({ id: idPolicial, role: "policial", auth_version: 1 });
+  const negado = resposta();
+  await drsoHandler({ method: "GET", headers: { cookie: cookie(tokenPolicial) }, query: { acao: "ultimo_drso" } }, negado);
+  assert.equal(negado.statusCode, 403);
+  assert.equal(chamadasPolicial, 1);
 });
 
 function calledPresence(chamadas) {

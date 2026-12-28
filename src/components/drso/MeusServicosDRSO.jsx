@@ -1,0 +1,11 @@
+const dataBR = (valor) => valor ? String(valor).split("-").reverse().join("/") : "—";
+const horaBR = (valor) => String(valor || "").slice(0, 5);
+const statusBR = (valor) => ({ REALIZADO: "Realizado", PROGRAMADO: "Programado", CANCELADO: "Cancelado", DESISTENCIA: "Desistência", AUSENCIA: "Ausência", LEGADO_NAO_CONFIRMADO: "Histórico sem confirmação" }[valor] || "Não informado");
+
+export default function MeusServicosDRSO({ escalas = [], vinculos = [] }) {
+  const escalaPorId = new Map(escalas.map((item) => [item.id, item]));
+  const linhas = vinculos.map((vinculo) => ({ vinculo, escala: escalaPorId.get(vinculo.escala_id) }))
+    .filter(({ vinculo, escala }) => escala && (vinculo.status === "selecionado" || vinculo.realizacao_status))
+    .sort((a, b) => `${b.escala.data_servico}|${b.escala.horario_inicio}`.localeCompare(`${a.escala.data_servico}|${a.escala.horario_inicio}`));
+  return <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"><div className="border-b border-slate-200 p-4 dark:border-slate-700"><h2 className="font-bold text-slate-900 dark:text-slate-100">Meus serviços</h2><p className="mt-1 text-xs text-slate-500">Seleções e resultados pessoais, sem misturar disponibilidade com serviço realizado.</p></div>{linhas.length ? <ul className="divide-y divide-slate-100 dark:divide-slate-800">{linhas.map(({ vinculo, escala }) => <li key={vinculo.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"><div><p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{dataBR(escala.data_servico)} · {horaBR(escala.horario_inicio)}–{horaBR(escala.horario_fim)}</p><p className="mt-1 text-xs text-slate-500">{escala.local || "Local não informado"} · {vinculo.modalidade_servico === "COMPULSORIA" ? "Compulsória" : "Voluntária"}</p></div><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${vinculo.realizacao_status === "REALIZADO" ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-700"}`}>{statusBR(vinculo.realizacao_status || (vinculo.status === "selecionado" ? "PROGRAMADO" : vinculo.status))}</span></li>)}</ul> : <p className="p-5 text-sm text-slate-500">Nenhum serviço pessoal disponível neste período.</p>}</section>;
+}
