@@ -28,6 +28,9 @@ END;
 $guard$;
 
 -- Roles de teste isoladas; não altera anon/authenticated/service_role globais.
+CREATE ROLE anon NOLOGIN;
+CREATE ROLE authenticated NOLOGIN;
+CREATE ROLE service_role NOLOGIN BYPASSRLS;
 CREATE ROLE bh_fixture_anon
   NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION NOINHERIT;
 CREATE ROLE bh_fixture_authenticated
@@ -45,7 +48,7 @@ CREATE TABLE public.policiais (
 );
 
 CREATE TABLE public.banco_horas_solicitacoes (
-  id uuid PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   policial_id uuid NOT NULL REFERENCES public.policiais(id) ON DELETE RESTRICT,
   tipo text NOT NULL CHECK (tipo IN ('dispensa', 'inclusao_horas', 'folga')),
   status text NOT NULL DEFAULT 'pendente' CHECK (status IN ('pendente', 'deferida', 'indeferida')),
@@ -55,6 +58,7 @@ CREATE TABLE public.banco_horas_solicitacoes (
   data_servico date,
   turno text CHECK (turno IS NULL OR turno IN ('A', 'B', 'OUTRO')),
   turno_descricao text,
+  numero_ocorrencia text,
   origem_dispensa text,
   justificativa text,
   parecer text,
@@ -64,7 +68,7 @@ CREATE TABLE public.banco_horas_solicitacoes (
 );
 
 CREATE TABLE public.banco_horas_movimentacoes (
-  id uuid PRIMARY KEY,
+  id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
   policial_id uuid NOT NULL REFERENCES public.policiais(id) ON DELETE RESTRICT,
   tipo text NOT NULL,
   horas numeric(8,2),
@@ -79,6 +83,44 @@ CREATE TABLE public.banco_horas_movimentacoes (
   justificativa_ajuste text,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+
+CREATE SCHEMA storage;
+CREATE TABLE storage.buckets(
+  id text primary key, public boolean not null,
+  file_size_limit bigint, allowed_mime_types text[]
+);
+INSERT INTO storage.buckets(id,public,file_size_limit,allowed_mime_types)
+VALUES('banco-horas-comprovantes',false,5242880,ARRAY['application/pdf','image/jpeg','image/png']::text[]);
+CREATE TABLE storage.objects(id uuid primary key default gen_random_uuid(),bucket_id text not null);
+ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+CREATE POLICY banco_horas_comprovantes_deny_direct_client ON storage.objects AS RESTRICTIVE
+FOR ALL TO anon,authenticated USING(bucket_id<>'banco-horas-comprovantes')
+WITH CHECK(bucket_id<>'banco-horas-comprovantes');
+CREATE FUNCTION public.conceder_folga_banco_horas_audit_v1(p_actor_id uuid,p_actor_role text,p_payload jsonb)
+RETURNS public.banco_horas_movimentacoes LANGUAGE plpgsql AS $$
+DECLARE v public.banco_horas_movimentacoes;
+BEGIN
+  INSERT INTO public.banco_horas_movimentacoes(policial_id,tipo,quantidade_folgas,descricao,registrado_por)
+  VALUES((p_payload->>'policial_id')::uuid,'concessao_folga',(p_payload->>'quantidade_folgas')::integer,p_payload->>'descricao',p_actor_id)
+  RETURNING * INTO v;
+  RETURN v;
+END;
+$$;
+
+-- RPC sintética mínima para validar o wrapper de idempotência sem recriar a
+-- contabilização real de reservas de folga neste harness de anexos.
+CREATE FUNCTION public.solicitar_dispensa_folga_banco_horas_v1(
+  p_actor_id uuid,p_folga_unidade_id uuid,p_horas_solicitadas numeric,p_data_servico date,
+  p_turno text,p_turno_descricao text,p_justificativa text,p_numero_ocorrencia text
+) RETURNS public.banco_horas_solicitacoes LANGUAGE plpgsql AS $$
+DECLARE v public.banco_horas_solicitacoes;
+BEGIN
+  INSERT INTO public.banco_horas_solicitacoes(policial_id,tipo,origem_dispensa,horas_solicitadas,data_servico,turno,turno_descricao,justificativa,numero_ocorrencia)
+  VALUES(p_actor_id,'dispensa','folga',p_horas_solicitadas,p_data_servico,p_turno,p_turno_descricao,p_justificativa,p_numero_ocorrencia)
+  RETURNING * INTO v;
+  RETURN v;
+END;
+$$;
 
 CREATE TABLE public.banco_horas_solicitacao_anexos (
   id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
@@ -135,6 +177,11 @@ GRANT INSERT ON public.banco_horas_movimentacoes,
   public.banco_horas_solicitacao_anexos TO bh_fixture_service_role;
 GRANT UPDATE (estado, upload_token_expira_em, atualizado_em)
   ON public.banco_horas_solicitacao_anexos TO bh_fixture_service_role;
+-- O pós-check de publicação também verifica os grants nominais do Supabase.
+GRANT USAGE ON SCHEMA public TO service_role;
+GRANT SELECT, INSERT ON public.banco_horas_solicitacao_anexos TO service_role;
+GRANT UPDATE (estado, upload_token_expira_em, atualizado_em)
+  ON public.banco_horas_solicitacao_anexos TO service_role;
 
 -- A tabela abaixo registra somente a configuração esperada do bucket como
 -- dado sintético; não emula storage.buckets, storage.objects nem suas policies.

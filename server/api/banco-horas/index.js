@@ -11,6 +11,7 @@ import {
   assinaturaAnexoBancoHorasValida,
   nomeSeguroAnexoBancoHoras,
   podeAcessarAnexoBancoHoras,
+  permiteAnexoComprobatorioBancoHoras,
   validarMetadadosAnexoBancoHoras,
 } from "../../../src/utils/bancoHorasAnexos.js";
 import { enriquecerUnidadesFolgaComConcessoes } from "../_bancoHorasFolgas.js";
@@ -53,6 +54,33 @@ function dataValida(valor) {
   const [ano, mes, dia] = valor.split("-").map(Number);
   const data = new Date(Date.UTC(ano, mes - 1, dia));
   return data.getUTCFullYear() === ano && data.getUTCMonth() === mes - 1 && data.getUTCDate() === dia;
+}
+
+function hashConteudoSolicitacaoBancoHoras(solicitacao, anexo) {
+  return createHash("sha256").update(JSON.stringify({ ...solicitacao, anexo_comprobatorio: anexo || null })).digest("hex");
+}
+
+async function buscarSolicitacaoIdempotente(db, policialId, chave) {
+  const { data, error } = await db.from("banco_horas_solicitacoes")
+    .select("*").eq("policial_id", policialId).eq("chave_idempotencia", chave).maybeSingle();
+  if (error) {
+    if (error.code === "42703" || error.code === "PGRST204" || /chave_idempotencia|hash_idempotencia/i.test(error.message || "")) {
+      const indisponivel = new Error("A proteção contra solicitações repetidas ainda não foi instalada.");
+      indisponivel.status = 503;
+      throw indisponivel;
+    }
+    throw error;
+  }
+  return data;
+}
+
+function respostaSolicitacaoRepetida(res, existente, hash) {
+  if (!existente) return null;
+  if (existente.hash_idempotencia !== hash) return respostaErro(res, 409, "A chave de envio já foi usada com dados diferentes. Gere uma nova solicitação.");
+  const solicitacao = { ...existente };
+  delete solicitacao.chave_idempotencia;
+  delete solicitacao.hash_idempotencia;
+  return res.status(200).json({ solicitacao, repetida: true });
 }
 
 function rpcLinha(data) {
@@ -169,7 +197,7 @@ async function emitirArquivoAnexo(req, res, db, usuario) {
   const anexo = await carregarAnexo(db, anexoId);
   if (!anexo || anexo.estado !== "DISPONIVEL") return respostaPrivada(res, 404, { error: "Documento não encontrado." });
   const solicitacao = await buscarSolicitacaoAnexo(db, anexo.solicitacao_id);
-  if (solicitacao?.tipo !== "inclusao_horas"
+  if (!permiteAnexoComprobatorioBancoHoras(solicitacao?.tipo)
     || !podeAcessarAnexoBancoHoras({ ...usuario, role: normalizarRole(usuario) }, solicitacao)) {
     return respostaPrivada(res, 404, { error: "Documento não encontrado." });
   }
@@ -208,7 +236,7 @@ async function validarUploadAnexo(req, res, db, usuario) {
   if (!anexo || !solicitacao || !eSolicitanteNoModoPolicial(usuario, solicitacao)) return respostaPrivada(res, 404, { error: "Documento não encontrado." });
   if (anexo.estado === "DISPONIVEL") return respostaPrivada(res, 200, { anexo: anexoPublico(anexo) });
   if (anexo.estado !== "PENDENTE_UPLOAD") return respostaPrivada(res, 409, { error: "Este documento não pode ser validado." });
-  if (solicitacao.tipo !== "inclusao_horas" || solicitacao.status !== "pendente") {
+  if (!permiteAnexoComprobatorioBancoHoras(solicitacao.tipo) || solicitacao.status !== "pendente") {
     return respostaPrivada(res, 409, { error: "A solicitação não permite concluir o envio deste documento." });
   }
   if (validarMetadadosAnexoBancoHoras({ nome: anexo.nome_arquivo, mime: anexo.mime_type, tamanho: Number(anexo.tamanho_bytes) })) {
@@ -228,7 +256,7 @@ async function validarUploadAnexo(req, res, db, usuario) {
   }
 
   const solicitacaoAtual = await buscarSolicitacaoAnexo(db, solicitacaoId);
-  if (solicitacaoAtual?.tipo !== "inclusao_horas" || solicitacaoAtual.status !== "pendente") {
+  if (!permiteAnexoComprobatorioBancoHoras(solicitacaoAtual?.tipo) || solicitacaoAtual.status !== "pendente") {
     if (!await rejeitarAnexoPendente(db, anexo)) return respostaPrivada(res, 503, { error: "Não foi possível remover o envio incompleto." });
     return respostaPrivada(res, 409, { error: "A solicitação não permite concluir o envio deste documento." });
   }
@@ -254,7 +282,7 @@ async function reservarAnexo(req, res, db, usuario) {
   if (!validarUuid(solicitacaoId)) return respostaPrivada(res, 400, { error: "Identificador da solicitação inválido." });
   const solicitacao = await buscarSolicitacaoAnexo(db, solicitacaoId);
   if (!solicitacao || !eSolicitanteNoModoPolicial(usuario, solicitacao)) return respostaPrivada(res, 404, { error: "Solicitação não encontrada." });
-  if (solicitacao.tipo !== "inclusao_horas" || solicitacao.status !== "pendente") return respostaPrivada(res, 409, { error: "Documento disponível somente para inclusão de horas pendente." });
+  if (!permiteAnexoComprobatorioBancoHoras(solicitacao.tipo) || solicitacao.status !== "pendente") return respostaPrivada(res, 409, { error: "Documento disponível somente para solicitação pendente de horas ou folga." });
 
   const nome = nomeSeguroAnexoBancoHoras(dados.nome_arquivo);
   const mime = texto(dados.mime_type);
@@ -362,6 +390,81 @@ async function cancelarAnexoPendente(req, res, db, usuario) {
   // O token emitido continua válido até sua expiração. Preserve o tombstone e
   // deixe a conferência manual remover o objeto após esse prazo.
   return respostaPrivada(res, 200, { sucesso: true });
+}
+
+async function permissaoMovimentacaoAnexo(db, usuario, movimentacaoId) {
+  const {data,error}=await db.from("banco_horas_movimentacoes").select("id,policial_id,tipo").eq("id",movimentacaoId).maybeSingle();
+  if(error)throw error;
+  const titular=usuario.modo_acesso==="policial"&&usuario.id===data?.policial_id;
+  const gestor=usuario.modo_acesso==="administrativo"&&PERFIS_GESTAO.includes(normalizarRole(usuario));
+  return data&&data.tipo==="concessao_folga"&&(titular||gestor)?data:null;
+}
+
+function anexoMovimentacaoPublico(a){return a?{id:a.id,movimentacao_id:a.movimentacao_id,nome_arquivo:a.nome_arquivo,mime_type:a.mime_type,tamanho_bytes:a.tamanho_bytes,estado:a.estado,criado_em:a.criado_em}:null;}
+
+async function listarAnexosMovimentacao(req,res,db,usuario){
+  const id=texto(req.query?.movimentacao_id); if(!validarUuid(id))return respostaPrivada(res,400,{error:"Identificador da movimentação inválido."});
+  const movimento=await permissaoMovimentacaoAnexo(db,usuario,id);if(!movimento)return respostaPrivada(res,404,{error:"Movimentação não encontrada."});
+  const {data,error}=await db.from("banco_horas_movimentacao_anexos").select("id,movimentacao_id,nome_arquivo,mime_type,tamanho_bytes,estado,criado_em").eq("movimentacao_id",id).eq("estado","DISPONIVEL");
+  if(error){if(tabelaAnexoAusente(error))return respostaPrivada(res,200,{anexos:[]});throw error;}
+  return respostaPrivada(res,200,{anexos:(data||[]).map(anexoMovimentacaoPublico)});
+}
+
+async function emitirAnexoMovimentacao(req,res,db,usuario){
+  const id=texto(req.query?.id);if(!validarUuid(id))return respostaPrivada(res,400,{error:"Identificador do documento inválido."});
+  const {data:a,error}=await db.from("banco_horas_movimentacao_anexos").select("id,movimentacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,estado").eq("id",id).maybeSingle();
+  if(error)throw error;
+  const movimento=a?await permissaoMovimentacaoAnexo(db,usuario,a.movimentacao_id):null;
+  if(!a||!movimento||a.estado!=="DISPONIVEL")return respostaPrivada(res,404,{error:"Documento não encontrado."});
+  const {data:arquivo,error:erroArquivo}=await db.storage.from(BUCKET_ANEXOS).download(a.objeto_path);
+  if(erroArquivo||!arquivo)return respostaPrivada(res,404,{error:"Documento não encontrado."});
+  const buffer=Buffer.from(await arquivo.arrayBuffer());
+  if(buffer.length!==Number(a.tamanho_bytes)||createHash("sha256").update(buffer).digest("hex")!==a.sha256||!assinaturaAnexoBancoHorasValida(a.mime_type,buffer.subarray(0,16)))return respostaPrivada(res,422,{error:"O documento não passou na verificação de integridade."});
+  res.setHeader?.("Content-Type",a.mime_type);res.setHeader?.("Content-Length",String(buffer.length));res.setHeader?.("Content-Disposition",disposicaoAnexo(a.nome_arquivo,true));res.setHeader?.("Content-Security-Policy","sandbox; default-src 'none'");res.setHeader?.("Cache-Control","private, no-store, max-age=0");res.setHeader?.("X-Content-Type-Options","nosniff");res.setHeader?.("Referrer-Policy","no-referrer");
+  return res.status(200).send(buffer);
+}
+
+async function reservarAnexoMovimentacao(req,res,db,usuario){
+  if(usuario.modo_acesso!=="administrativo"||!["master","p1"].includes(normalizarRole(usuario)))return respostaPrivada(res,403,{error:"Somente P1 e Master no modo administrativo podem anexar comprovantes à concessão."});
+  const body=req.body||{},id=texto(body.movimentacao_id);if(!validarUuid(id))return respostaPrivada(res,400,{error:"Identificador da movimentação inválido."});
+  const movimento=await permissaoMovimentacaoAnexo(db,usuario,id);if(!movimento)return respostaPrivada(res,404,{error:"Concessão de folga não encontrada."});
+  const nome=nomeSeguroAnexoBancoHoras(body.nome_arquivo),mime=texto(body.mime_type),tamanho=Number(body.tamanho_bytes),sha256=texto(body.sha256).toLowerCase();
+  const validacao=validarMetadadosAnexoBancoHoras({nome,mime,tamanho});if(validacao)return respostaPrivada(res,400,{error:validacao});if(!/^[0-9a-f]{64}$/.test(sha256))return respostaPrivada(res,400,{error:"O hash do documento é inválido."});
+  let {data:a,error}=await db.from("banco_horas_movimentacao_anexos").select("id,movimentacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,upload_token_expira_em,estado,criado_em").eq("movimentacao_id",id).maybeSingle();
+  if(error)throw error;
+  if(a?.estado==="REJEITADO"){
+    const expiracao=Date.parse(a.upload_token_expira_em||"");
+    if(!Number.isFinite(expiracao)||Date.now()<=expiracao+5*60*1000)return respostaPrivada(res,409,{error:"A autorização anterior ainda pode estar ativa. Aguarde sua expiração para tentar outro arquivo."});
+    if(!await removerObjetoAnexoSeExistir(db,a.objeto_path))return respostaPrivada(res,503,{error:"Não foi possível limpar o envio anterior para tentar novamente."});
+    const extensaoNova=nome.split(".").pop().toLowerCase();
+    const {data:reaberto,error:erroReabertura}=await db.from("banco_horas_movimentacao_anexos").update({objeto_path:`movimentacoes/${id}/${randomUUID()}.${extensaoNova}`,nome_arquivo:nome,mime_type:mime,tamanho_bytes:tamanho,sha256,estado:"PENDENTE_UPLOAD",upload_token_expira_em:null,atualizado_em:new Date().toISOString()}).eq("id",a.id).eq("estado","REJEITADO").select("id,movimentacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,upload_token_expira_em,estado,criado_em").maybeSingle();
+    if(erroReabertura||!reaberto)return respostaPrivada(res,409,{error:"A reserva mudou durante a nova tentativa."});a=reaberto;
+  }
+  if(a&&[a.nome_arquivo!==nome,a.mime_type!==mime,Number(a.tamanho_bytes)!==tamanho,a.sha256!==sha256].some(Boolean))return respostaPrivada(res,409,{error:"A movimentação já possui uma reserva de comprovante para outro arquivo."});
+  if(a?.estado==="DISPONIVEL")return respostaPrivada(res,200,{anexo:anexoMovimentacaoPublico(a),ja_disponivel:true});
+  if(a&&a.estado!=="PENDENTE_UPLOAD")return respostaPrivada(res,409,{error:"O comprovante desta concessão não pode ser retomado."});
+  if(!a){const extensao=nome.split(".").pop().toLowerCase(),path=`movimentacoes/${id}/${randomUUID()}.${extensao}`;
+    const criado=await db.from("banco_horas_movimentacao_anexos").insert({movimentacao_id:id,objeto_path:path,nome_arquivo:nome,mime_type:mime,tamanho_bytes:tamanho,sha256,estado:"PENDENTE_UPLOAD",criado_por:usuario.id}).select("id,movimentacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,upload_token_expira_em,estado,criado_em").single();
+    if(criado.error?.code==="23505"){return respostaPrivada(res,409,{error:"O comprovante já está reservado; tente novamente."});}if(criado.error)throw criado.error;a=criado.data;
+  }
+  const {data:signed,error:erroSigned}=await db.storage.from(BUCKET_ANEXOS).createSignedUploadUrl(a.objeto_path,{upsert:false});if(erroSigned||!signed?.signedUrl)return respostaPrivada(res,503,{error:"O armazenamento privado não está disponível."});
+  const expira=expiracaoTokenUpload(signed);if(!expira)return respostaPrivada(res,503,{error:"Não foi possível confirmar a validade da autorização de envio."});
+  const {data:atual,error:erroAtual}=await db.from("banco_horas_movimentacao_anexos").update({upload_token_expira_em:expira,atualizado_em:new Date().toISOString()}).eq("id",a.id).eq("estado","PENDENTE_UPLOAD").select("id").maybeSingle();
+  if(erroAtual||!atual)return respostaPrivada(res,409,{error:"A reserva mudou durante o envio."});
+  return respostaPrivada(res,201,{anexo:anexoMovimentacaoPublico(a),signed_url:signed.signedUrl,limite_bytes:LIMITE_ANEXO_BANCO_HORAS});
+}
+
+async function validarUploadAnexoMovimentacao(req,res,db,usuario){
+  if(usuario.modo_acesso!=="administrativo"||!["master","p1"].includes(normalizarRole(usuario)))return respostaPrivada(res,403,{error:"Permissão insuficiente para concluir o envio."});
+  const id=texto(req.body?.movimentacao_id);if(!validarUuid(id))return respostaPrivada(res,400,{error:"Identificador da movimentação inválido."});
+  const movimento=await permissaoMovimentacaoAnexo(db,usuario,id);if(!movimento)return respostaPrivada(res,404,{error:"Concessão de folga não encontrada."});
+  const {data:a,error}=await db.from("banco_horas_movimentacao_anexos").select("id,movimentacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,estado").eq("movimentacao_id",id).maybeSingle();if(error)throw error;
+  if(!a)return respostaPrivada(res,404,{error:"Comprovante não encontrado."});if(a.estado==="DISPONIVEL")return respostaPrivada(res,200,{anexo:anexoMovimentacaoPublico(a)});if(a.estado!=="PENDENTE_UPLOAD")return respostaPrivada(res,409,{error:"O envio não pode ser concluído."});
+  const {data:arquivo,error:erroArquivo}=await db.storage.from(BUCKET_ANEXOS).download(a.objeto_path);if(erroArquivo||!arquivo)return respostaPrivada(res,422,{error:"O arquivo ainda não chegou ao armazenamento; tente reenviar."});
+  const buffer=Buffer.from(await arquivo.arrayBuffer());const valido=buffer.length===Number(a.tamanho_bytes)&&!validarMetadadosAnexoBancoHoras({nome:a.nome_arquivo,mime:a.mime_type,tamanho:buffer.length})&&assinaturaAnexoBancoHorasValida(a.mime_type,buffer.subarray(0,16))&&createHash("sha256").update(buffer).digest("hex")===a.sha256;
+  if(!valido){if(!await removerObjetoAnexoSeExistir(db,a.objeto_path))return respostaPrivada(res,503,{error:"O documento inválido não pôde ser isolado para uma nova tentativa."});const {error:erroRejeicao}=await db.from("banco_horas_movimentacao_anexos").update({estado:"REJEITADO",atualizado_em:new Date().toISOString()}).eq("id",a.id).eq("estado","PENDENTE_UPLOAD");if(erroRejeicao)throw erroRejeicao;return respostaPrivada(res,422,{error:"O conteúdo do arquivo não corresponde aos metadados informados."});}
+  const {data:validado,error:erroValidacao}=await db.from("banco_horas_movimentacao_anexos").update({estado:"DISPONIVEL",atualizado_em:new Date().toISOString()}).eq("id",a.id).eq("estado","PENDENTE_UPLOAD").select("id,movimentacao_id,nome_arquivo,mime_type,tamanho_bytes,estado,criado_em").maybeSingle();
+  if(erroValidacao)throw erroValidacao;if(!validado)return respostaPrivada(res,409,{error:"O estado do documento mudou."});return respostaPrivada(res,200,{anexo:anexoMovimentacaoPublico(validado)});
 }
 
 
@@ -525,6 +628,8 @@ export default async function handler(req, res) {
       if (texto(req.query?.acao) === "anexo_arquivo") {
         return await emitirArquivoAnexo(req, res, db, usuario);
       }
+      if (texto(req.query?.acao) === "movimentacao_anexos") return await listarAnexosMovimentacao(req,res,db,usuario);
+      if (texto(req.query?.acao) === "movimentacao_anexo_arquivo") return await emitirAnexoMovimentacao(req,res,db,usuario);
       if (texto(req.query?.acao) === "opcoes_folga_dispensa") {
         return await listarOpcoesFolgaDispensa(db, usuario, res, texto(req.query?.solicitacao_id));
       }
@@ -747,6 +852,14 @@ export default async function handler(req, res) {
       }
 
       const movimentacoesAtivas = movimentacoesComFolga;
+      const idsConcessoesFolga = movimentacoesComFolga.filter(item=>item.tipo==="concessao_folga").map(item=>item.id);
+      const anexosMovimentacaoPorId = new Map();
+      for(let inicio=0;inicio<idsConcessoesFolga.length;inicio+=200){
+        const {data,error}=await db.from("banco_horas_movimentacao_anexos").select("id,movimentacao_id,nome_arquivo,mime_type,tamanho_bytes,estado,criado_em").in("movimentacao_id",idsConcessoesFolga.slice(inicio,inicio+200)).eq("estado","DISPONIVEL");
+        if(error){if(!tabelaAnexoAusente(error))throw error;break;}
+        for(const anexo of data||[]){const lista=anexosMovimentacaoPorId.get(anexo.movimentacao_id)||[];lista.push(anexoMovimentacaoPublico(anexo));anexosMovimentacaoPorId.set(anexo.movimentacao_id,lista);}
+      }
+      const movimentacoesComAnexos=movimentacoesComFolga.map(item=>({...item,anexos_comprobatorios:anexosMovimentacaoPorId.get(item.id)||[]}));
 
       const saldo = movimentacoesAtivas.reduce((total, item) => {
         const horas = Number(item.horas || 0);
@@ -772,7 +885,7 @@ export default async function handler(req, res) {
       }, 0);
 
       return respostaPrivada(res, 200, {
-        movimentacoes: movimentacoesComFolga,
+        movimentacoes: movimentacoesComAnexos,
         solicitacoes: solicitacoesComDetalhes,
         saldo: Number(saldo.toFixed(2)),
         folgas_disponiveis: policialId ? unidadesFolgaDisponiveis.length : Math.max(0, folgasHistoricas),
@@ -850,6 +963,8 @@ export default async function handler(req, res) {
       if (body.acao === "anexo_reservar") return await reservarAnexo(req, res, db, usuario);
       if (body.acao === "anexo_validar_upload") return await validarUploadAnexo(req, res, db, usuario);
       if (body.acao === "anexo_cancelar") return await cancelarAnexoPendente(req, res, db, usuario);
+      if (body.acao === "movimentacao_anexo_reservar") return await reservarAnexoMovimentacao(req,res,db,usuario);
+      if (body.acao === "movimentacao_anexo_validar_upload") return await validarUploadAnexoMovimentacao(req,res,db,usuario);
       if (body.acao === "cancelar_solicitacao") {
         if (usuario.modo_acesso !== "policial") {
           return respostaErro(res, 403, "Somente o modo Policial pode cancelar solicitações próprias.");
@@ -946,14 +1061,27 @@ export default async function handler(req, res) {
             "Informe policial, quantidade inteira de folgas e a justificativa.",
           );
         }
-
-        const { data, error } = await db.rpc("conceder_folga_banco_horas_audit_v1", {
+        const chaveIdempotencia = texto(body.chave_idempotencia);
+        if (!validarUuid(chaveIdempotencia)) return respostaErro(res,400,"A chave de envio da concessão é inválida.");
+        let anexo = null;
+        if (body.anexo_comprobatorio != null) {
+          const arquivo=body.anexo_comprobatorio;
+          const nome=nomeSeguroAnexoBancoHoras(arquivo?.nome_arquivo),mime=texto(arquivo?.mime_type),tamanho=Number(arquivo?.tamanho_bytes),sha256=texto(arquivo?.sha256).toLowerCase();
+          const erroArquivo=validarMetadadosAnexoBancoHoras({nome,mime,tamanho});
+          if(erroArquivo||!/^[0-9a-f]{64}$/.test(sha256))return respostaErro(res,400,erroArquivo||"O hash do comprovante é inválido.");
+          anexo={nome_arquivo:nome,mime_type:mime,tamanho_bytes:tamanho,sha256};
+        }
+        const payload={policial_id:policialId,quantidade_folgas:quantidade,descricao,data_referencia:texto(body.data_referencia)||null};
+        const hashIdempotencia=hashConteudoSolicitacaoBancoHoras(payload,anexo);
+        const { data, error } = await db.rpc("conceder_folga_banco_horas_idempotente_v1", {
           p_actor_id: usuario.id,
           p_actor_role: normalizarRole(usuario),
-          p_payload: { policial_id: policialId, quantidade_folgas: quantidade,
-            descricao, data_referencia: texto(body.data_referencia) || null },
+          p_payload: payload,
+          p_chave: chaveIdempotencia,
+          p_hash: hashIdempotencia,
         });
 
+        if (error?.message?.includes("IDEMPOTENCY_KEY_REUSED")) return respostaErro(res,409,"A chave de envio já foi usada com dados diferentes. Gere uma nova concessão.");
         if (error) throw error;
 
         return res.status(201).json({ movimentacao: rpcLinha(data) });
@@ -1108,18 +1236,45 @@ export default async function handler(req, res) {
         );
       }
 
+      const chaveIdempotencia = texto(body.chave_idempotencia);
+      if (!validarUuid(chaveIdempotencia)) return respostaErro(res, 400, "A chave de envio da solicitação é inválida.");
+      let metadadosAnexo = null;
+      if (body.anexo_comprobatorio != null) {
+        const anexo = body.anexo_comprobatorio;
+        const nome = nomeSeguroAnexoBancoHoras(anexo?.nome_arquivo);
+        const mime = texto(anexo?.mime_type);
+        const tamanho = Number(anexo?.tamanho_bytes);
+        const sha256 = texto(anexo?.sha256).toLowerCase();
+        const erro = validarMetadadosAnexoBancoHoras({ nome, mime, tamanho });
+        if (!eFolga || erro || !/^[0-9a-f]{64}$/.test(sha256)) return respostaErro(res, 400, erro || "Os dados do comprovante são inválidos para esta solicitação.");
+        metadadosAnexo = { nome_arquivo: nome, mime_type: mime, tamanho_bytes: tamanho, sha256 };
+      }
+      const camposSolicitacao = {
+        policial_id: usuario.id, tipo, origem_dispensa: origemDispensa,
+        horas_solicitadas: horas, quantidade_folgas: quantidadeFolgas,
+        data_fato_beneficio: dataFatoBeneficio, data_servico: dataServico,
+        turno, turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
+        numero_ocorrencia: ocorrencia || null, justificativa,
+      };
+      const hashIdempotencia = hashConteudoSolicitacaoBancoHoras(camposSolicitacao, metadadosAnexo);
+      const existente = await buscarSolicitacaoIdempotente(db, usuario.id, chaveIdempotencia);
+      const repetida = respostaSolicitacaoRepetida(res, existente, hashIdempotencia);
+      if (repetida) return repetida;
+
       if (eDispensaFolga) {
-        const { data, error } = await db.rpc("solicitar_dispensa_folga_banco_horas_v1", {
+        const { data, error } = await db.rpc("solicitar_dispensa_folga_banco_horas_idempotente_v1", {
           p_actor_id: usuario.id,
-          p_folga_unidade_id: null,
           p_horas_solicitadas: horas,
           p_data_servico: dataServico,
           p_turno: turno,
           p_turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
           p_justificativa: justificativa,
           p_numero_ocorrencia: ocorrencia || null,
+          p_chave_idempotencia: chaveIdempotencia,
+          p_hash_idempotencia: hashIdempotencia,
         });
         if (error) {
+          if (error.message?.includes("IDEMPOTENCY_KEY_REUSED")) return respostaErro(res,409,"A chave de envio já foi usada com dados diferentes. Gere uma nova solicitação.");
           if (error.message?.includes("FOLGA_INDISPONIVEL")) return respostaErro(res, 409, "O saldo de folgas foi reservado por outra solicitação. Atualize o Banco de Horas.");
           if (error.message?.includes("DADOS_DISPENSA_INVALIDOS")) return respostaErro(res, 400, "Os dados da dispensa são inválidos.");
           throw error;
@@ -1129,25 +1284,20 @@ export default async function handler(req, res) {
 
       const { data, error } = await db
         .from("banco_horas_solicitacoes")
-        .insert({
-          policial_id: usuario.id,
-          tipo,
-          origem_dispensa: origemDispensa,
-          horas_solicitadas: horas,
-          quantidade_folgas: quantidadeFolgas,
-          data_fato_beneficio: dataFatoBeneficio,
-          data_servico: dataServico,
-          turno,
-          turno_descricao: turno === "OUTRO" ? turnoDescricao : null,
-          numero_ocorrencia: ocorrencia || null,
-          justificativa,
-        })
+        .insert({ ...camposSolicitacao, chave_idempotencia: chaveIdempotencia, hash_idempotencia: hashIdempotencia })
         .select("*")
         .single();
 
+      if (error?.code === "23505") {
+        const atual = await buscarSolicitacaoIdempotente(db, usuario.id, chaveIdempotencia);
+        const resposta = respostaSolicitacaoRepetida(res, atual, hashIdempotencia);
+        if (resposta) return resposta;
+      }
       if (error) throw error;
-
-      return res.status(201).json({ solicitacao: data });
+      const solicitacao = { ...data };
+      delete solicitacao.chave_idempotencia;
+      delete solicitacao.hash_idempotencia;
+      return res.status(201).json({ solicitacao });
     }
 
     if (req.method === "PATCH") {
