@@ -42,9 +42,10 @@ CREATE POLICY bh_fixture_existing_storage_policy ON storage.objects FOR SELECT T
 INSERT INTO storage.buckets VALUES('banco-horas-comprovantes','banco-horas-comprovantes',false,5242880,ARRAY['application/pdf','image/jpeg','image/png']::text[]);
 INSERT INTO public.policiais VALUES('10000000-0000-4000-8000-000000000001');
 INSERT INTO public.banco_horas_solicitacoes VALUES
- ('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','folga','pendente',NULL),
+ ('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','inclusao_horas','pendente',NULL),
  ('20000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000001','dispensa','pendente',NULL),
- ('20000000-0000-4000-8000-000000000003','10000000-0000-4000-8000-000000000001','folga','pendente',NULL);
+ ('20000000-0000-4000-8000-000000000003','10000000-0000-4000-8000-000000000001','folga','pendente',NULL),
+ ('20000000-0000-4000-8000-000000000004','10000000-0000-4000-8000-000000000001','inclusao_horas','pendente',NULL);
 
 CREATE TABLE public.banco_horas_solicitacao_anexos(
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -69,9 +70,23 @@ GRANT UPDATE(estado,atualizado_em,upload_token_expira_em) ON public.banco_horas_
 
 CREATE FUNCTION public.banco_horas_validar_anexo_pendente_v1() RETURNS trigger
 LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+  v_tipo text;
+  v_status text;
 BEGIN
   -- BH_LEGACY_SENTINEL: a migration de adoção não deve substituir esta função.
-  IF NOT EXISTS(SELECT 1 FROM public.banco_horas_solicitacoes WHERE id=NEW.solicitacao_id AND status='pendente' AND tipo IN ('folga','inclusao_horas')) THEN
+  IF TG_OP='UPDATE' THEN
+    NEW.upload_token_expira_em:=greatest(OLD.upload_token_expira_em,NEW.upload_token_expira_em);
+  END IF;
+  IF TG_OP='UPDATE' AND NEW.solicitacao_id IS NOT DISTINCT FROM OLD.solicitacao_id
+     AND NOT ((NEW.estado IN ('PENDENTE_UPLOAD','DISPONIVEL') AND OLD.estado IS DISTINCT FROM NEW.estado)
+       OR (NEW.estado='PENDENTE_UPLOAD' AND OLD.estado='PENDENTE_UPLOAD'
+           AND NEW.upload_token_expira_em IS DISTINCT FROM OLD.upload_token_expira_em)) THEN
+    RETURN NEW;
+  END IF;
+  SELECT s.tipo::text,s.status::text INTO v_tipo,v_status
+    FROM public.banco_horas_solicitacoes s WHERE s.id=NEW.solicitacao_id FOR UPDATE;
+  IF NOT FOUND OR v_tipo IS DISTINCT FROM 'inclusao_horas' OR v_status IS DISTINCT FROM 'pendente' THEN
     RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='ANEXO_SOLICITACAO_NAO_PENDENTE';
   END IF;
   RETURN NEW;

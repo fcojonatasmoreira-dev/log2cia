@@ -33,7 +33,7 @@ function resMock() {
   };
 }
 
-async function executarRota({ role = "policial", modo = "policial", method = "GET", query = {}, body = {}, solicitacao = {}, anexo = null, bytes = null }) {
+async function executarRota({ role = "policial", modo = "policial", method = "GET", query = {}, body = {}, solicitacao = {}, anexo = null, anexoReserva = null, bytes = null }) {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -57,13 +57,21 @@ async function executarRota({ role = "policial", modo = "policial", method = "GE
       return response(200, { id: ATOR, role, auth_version: 0, credencial_provisionada: true, primeiro_acesso: false });
     }
     if (url.pathname === "/rest/v1/banco_horas_solicitacoes") return response(200, [pedido]);
-    if (url.pathname === "/rest/v1/banco_horas_solicitacao_anexos") return response(200, anexo ? [anexo] : []);
+    if (url.pathname === "/rest/v1/banco_horas_solicitacao_anexos") {
+      if (methodAtual === "POST" && anexoReserva) return response(201, anexoReserva);
+      if (methodAtual === "PATCH" && anexoReserva) return response(200, [{ id: anexoReserva.id }]);
+      return response(200, anexo ? [anexo] : []);
+    }
     if (url.pathname === "/rest/v1/banco_horas_movimentacoes") return response(200, []);
     if ([
       "/rest/v1/banco_horas_folgas_reservas",
       "/rest/v1/banco_horas_folgas_unidades",
       "/rest/v1/banco_horas_folgas_unidades_historico",
     ].includes(url.pathname)) return response(200, []);
+    if (url.pathname.startsWith("/storage/v1/object/upload/sign/")) {
+      const token = Buffer.from(JSON.stringify({ exp: Math.floor(Date.now() / 1000) + 3600 })).toString("base64url");
+      return response(200, { url: `/object/upload/sign/banco-horas-comprovantes/${anexoReserva?.objeto_path || anexo?.objeto_path}?token=x.${token}.x` });
+    }
     if (url.pathname.startsWith("/storage/v1/object/")) {
       if (!bytes) return response(404, { message: "not found" });
       chamadas[chamadas.length - 1].objectPath = url.pathname;
@@ -201,4 +209,44 @@ test("reserva de anexo não aceita dispensa nem solicitações de outro tipo", a
   });
   assert.equal(resultado.status, 409);
   assert.equal(resultado.chamadas.some(({ path }) => path === "/rest/v1/banco_horas_solicitacao_anexos"), false);
+});
+
+test("solicitação pendente de folga reserva comprovante uma vez e emite URL do bucket privado", async () => {
+  const anexoReserva = {
+    id: ANEXO, solicitacao_id: SOLICITACAO, objeto_path: `${ATOR}/${SOLICITACAO}/synthetic.pdf`,
+    nome_arquivo: "comprovante.pdf", mime_type: "application/pdf", tamanho_bytes: 10,
+    sha256: "a".repeat(64), estado: "PENDENTE_UPLOAD", criado_em: "2026-12-28T12:00:00Z",
+  };
+  const resultado = await executarRota({
+    method: "POST", body: {
+      acao: "anexo_reservar", solicitacao_id: SOLICITACAO,
+      nome_arquivo: "comprovante.pdf", mime_type: "application/pdf", tamanho_bytes: 10, sha256: "a".repeat(64),
+    },
+    solicitacao: { tipo: "folga", status: "pendente" }, anexoReserva,
+  });
+  assert.equal(resultado.status, 201);
+  assert.equal(resultado.body.anexo.solicitacao_id, SOLICITACAO);
+  assert.equal(resultado.body.anexo.estado, "PENDENTE_UPLOAD");
+  assert.match(resultado.body.signed_url, /banco-horas-comprovantes/);
+  assert.equal(resultado.chamadas.filter(({ path, method: m }) => path === "/rest/v1/banco_horas_solicitacao_anexos" && m === "POST").length, 1);
+});
+
+test("reenvio da solicitação de folga reutiliza a reserva pendente sem inserir outro vínculo", async () => {
+  const anexo = {
+    id: ANEXO, solicitacao_id: SOLICITACAO, objeto_path: `${ATOR}/${SOLICITACAO}/synthetic.pdf`,
+    nome_arquivo: "comprovante.pdf", mime_type: "application/pdf", tamanho_bytes: 10,
+    sha256: "a".repeat(64), estado: "PENDENTE_UPLOAD", criado_em: "2026-12-28T12:00:00Z",
+  };
+  const resultado = await executarRota({
+    method: "POST", body: {
+      acao: "anexo_reservar", solicitacao_id: SOLICITACAO,
+      nome_arquivo: anexo.nome_arquivo, mime_type: anexo.mime_type,
+      tamanho_bytes: anexo.tamanho_bytes, sha256: anexo.sha256,
+    },
+    solicitacao: { tipo: "folga", status: "pendente" }, anexo,
+  });
+  assert.equal(resultado.status, 201);
+  assert.equal(resultado.body.anexo.id, ANEXO);
+  assert.equal(resultado.chamadas.filter(({ path, method: m }) => path === "/rest/v1/banco_horas_solicitacao_anexos" && m === "POST").length, 0);
+  assert.equal(resultado.chamadas.filter(({ path, method: m }) => path === "/rest/v1/banco_horas_solicitacao_anexos" && m === "PATCH").length, 1);
 });

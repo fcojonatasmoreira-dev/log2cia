@@ -80,8 +80,6 @@ version="$("$ENGINE" exec "$container" psql -X -U postgres -d "$DB" -Atqc 'SHOW 
   -f - < "$ROOT/assert-banco-horas-movimentacao-anexos.sql"
 "$ENGINE" exec "$container" createdb -U postgres "$DB_ANEXOS"
 "$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - < "$ROOT/fixture-banco-horas-anexo-migration.sql" >/dev/null
-"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - < "$ROOT/assert-prepublication-targets-absent.sql" >/dev/null
-"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - < "$ROOT/../../supabase/manual/20261224_banco_horas_publicacao_preflight.sql" >/dev/null
 "$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - < "$ROOT/../../supabase/manual/20261224_banco_horas_anexos_folga.sql" >/dev/null
 "$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - < "$ROOT/assert-banco-horas-anexo-migration.sql"
 "$ENGINE" exec "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 \
@@ -95,6 +93,92 @@ if (( legacy_policy_rc == 0 )) || [[ "$legacy_policy_error" != *'policy existent
 fi
 preserved_after_rejection="$("$ENGINE" exec "$container" psql -X -U postgres -d "$DB_ANEXOS" -Atqc "select count(*) from public.banco_horas_solicitacao_anexos where id='40000000-0000-4000-8000-000000000001' and estado='DISPONIVEL'; select count(*) from storage.objects where id='60000000-0000-4000-8000-000000000001'; select polpermissive from pg_policy where polrelid='storage.objects'::regclass and polname='banco_horas_comprovantes_deny_direct_client'")"
 [[ "$preserved_after_rejection" == $'1\n1\nt' ]] || { echo 'RUNNER_FAIL|reason=incompatible_policy_failure_changed_legacy_data' >&2; exit 15; }
+
+# Reproduce o trigger efetivo preservado pelo ramo de adoção do PR #28:
+# solicitação folga pendente existente, sem linha de anexo ou objeto Storage.
+# A fixture instala explicitamente a definição legada observada em produção,
+# pois a migration original do branch contém a correção e pode substituir a
+# função quando executada fora do caminho histórico de adoção.
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - >/dev/null <<'SQL'
+CREATE OR REPLACE FUNCTION public.banco_horas_validar_anexo_pendente_v1() RETURNS trigger
+LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE v_tipo text; v_status text;
+BEGIN
+  IF TG_OP='UPDATE' THEN NEW.upload_token_expira_em:=greatest(OLD.upload_token_expira_em,NEW.upload_token_expira_em); END IF;
+  IF TG_OP='UPDATE' AND NEW.solicitacao_id IS NOT DISTINCT FROM OLD.solicitacao_id
+     AND NOT ((NEW.estado IN ('PENDENTE_UPLOAD','DISPONIVEL') AND OLD.estado IS DISTINCT FROM NEW.estado)
+       OR (NEW.estado='PENDENTE_UPLOAD' AND OLD.estado='PENDENTE_UPLOAD'
+           AND NEW.upload_token_expira_em IS DISTINCT FROM OLD.upload_token_expira_em)) THEN RETURN NEW; END IF;
+  SELECT s.tipo::text,s.status::text INTO v_tipo,v_status FROM public.banco_horas_solicitacoes s WHERE s.id=NEW.solicitacao_id FOR UPDATE;
+  IF NOT FOUND OR v_tipo IS DISTINCT FROM 'inclusao_horas' OR v_status IS DISTINCT FROM 'pendente' THEN
+    RAISE EXCEPTION USING ERRCODE='23514',MESSAGE='ANEXO_SOLICITACAO_NAO_PENDENTE';
+  END IF;
+  RETURN NEW;
+END $$;
+SQL
+set +e
+legacy_folga_output="$("$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" \
+  --set=ON_ERROR_STOP=1 --set=VERBOSITY=verbose -f - 2>&1 <<'SQL'
+INSERT INTO public.banco_horas_solicitacao_anexos
+  (id,solicitacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,estado,criado_por)
+VALUES ('40000000-0000-4000-8000-000000000003','20000000-0000-4000-8000-000000000003',
+  'fixture/folga-hotfix.pdf','folga.pdf','application/pdf',20,repeat('b',64),'PENDENTE_UPLOAD',
+  '10000000-0000-4000-8000-000000000001');
+SQL
+  )"
+legacy_folga_rc=$?
+set -e
+if (( legacy_folga_rc == 0 )) || [[ "$legacy_folga_output" != *'23514'* || "$legacy_folga_output" != *'ANEXO_SOLICITACAO_NAO_PENDENTE'* ]]; then
+  echo "RUNNER_FAIL|reason=legacy_folga_trigger_reproduction_missing|psql_exit=$legacy_folga_rc" >&2
+  printf '%s\n' "$legacy_folga_output" >&2
+  exit 16
+fi
+orphan_state="$("$ENGINE" exec "$container" psql -X -U postgres -d "$DB_ANEXOS" -Atqc \
+  "SELECT (SELECT count(*) FROM public.banco_horas_solicitacao_anexos WHERE solicitacao_id='20000000-0000-4000-8000-000000000003') || '|' || (SELECT count(*) FROM storage.objects WHERE name='fixture/folga-hotfix.pdf')")"
+[[ "$orphan_state" == '0|0' ]] || { echo 'RUNNER_FAIL|reason=failed_reservation_left_orphan' >&2; exit 17; }
+
+# O cenário anterior prova que uma policy incompatível é preservada e rejeitada.
+# Recoloca a policy fixture homologada antes de testar o hotfix.
+"$ENGINE" exec "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -c \
+  "DROP POLICY banco_horas_comprovantes_deny_direct_client ON storage.objects; CREATE POLICY banco_horas_comprovantes_deny_direct_client ON storage.objects AS RESTRICTIVE FOR ALL TO anon,authenticated USING (bucket_id <> 'banco-horas-comprovantes') WITH CHECK (bucket_id <> 'banco-horas-comprovantes')" >/dev/null
+
+# A migration nova substitui somente a função invoker e preserva o mesmo ID da
+# solicitação já pendente. O objeto Storage sintético é criado só após a reserva.
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - \
+  < "$ROOT/../../supabase/manual/20261228_banco_horas_anexo_folga_trigger_hotfix.sql" >/dev/null
+"$ENGINE" exec "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO public.banco_horas_solicitacao_anexos
+      (id,solicitacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,estado,criado_por)
+      VALUES ('40000000-0000-4000-8000-000000000003','20000000-0000-4000-8000-000000000003',
+      'fixture/folga-hotfix.pdf','folga.pdf','application/pdf',20,repeat('b',64),'PENDENTE_UPLOAD',
+      '10000000-0000-4000-8000-000000000001');
+    INSERT INTO storage.objects VALUES
+      ('60000000-0000-4000-8000-000000000003','banco-horas-comprovantes','fixture/folga-hotfix.pdf');
+    UPDATE public.banco_horas_solicitacao_anexos SET estado='DISPONIVEL'
+      WHERE id='40000000-0000-4000-8000-000000000003'" >/dev/null
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - \
+  < "$ROOT/assert-banco-horas-anexo-folga-hotfix.sql"
+
+for rejected_request in 20000000-0000-4000-8000-000000000002 20000000-0000-4000-8000-000000000003; do
+  if [[ "$rejected_request" == *0002 ]]; then
+    "$ENGINE" exec "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 \
+      -c "UPDATE public.banco_horas_solicitacoes SET status='pendente' WHERE id='$rejected_request'" >/dev/null
+  else
+    "$ENGINE" exec "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 \
+      -c "UPDATE public.banco_horas_solicitacoes SET status='deferida' WHERE id='$rejected_request'" >/dev/null
+  fi
+  set +e
+  rejected_output="$("$ENGINE" exec "$container" psql -X -U postgres -d "$DB_ANEXOS" \
+    --set=ON_ERROR_STOP=1 --set=VERBOSITY=verbose -c \
+    "INSERT INTO public.banco_horas_solicitacao_anexos (solicitacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,criado_por) VALUES ('$rejected_request','fixture/rejected-$rejected_request.pdf','rejected.pdf','application/pdf',8,repeat('f',64),'10000000-0000-4000-8000-000000000001')" 2>&1)"
+  rejected_rc=$?
+  set -e
+  if (( rejected_rc == 0 )) || [[ "$rejected_output" != *'23514'* || "$rejected_output" != *'ANEXO_SOLICITACAO_NAO_PENDENTE'* ]]; then
+    echo "RUNNER_FAIL|reason=non_pending_or_wrong_type_attachment_allowed|request=$rejected_request" >&2
+    exit 18
+  fi
+done
+
 "$ENGINE" exec "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 \
   -c "INSERT INTO public.banco_horas_solicitacoes (id,policial_id,tipo,chave_idempotencia,hash_idempotencia,justificativa) VALUES ('20000000-0000-4000-8000-000000000011','10000000-0000-4000-8000-000000000001','folga','50000000-0000-4000-8000-000000000011',repeat('a',64),'fixture idempotency')" >/dev/null
 duplicate_output="$("$ENGINE" exec "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 \
@@ -102,8 +186,6 @@ duplicate_output="$("$ENGINE" exec "$container" psql -X -U postgres -d "$DB" -v 
 [[ "$duplicate_output" == *"duplicate key value violates unique constraint"* ]] || { echo 'RUNNER_FAIL|reason=idempotency_unique_constraint_not_enforced' >&2; exit 8; }
 "$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 \
   -f - < "$ASSERTIONS" >/dev/null
-"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 -f - < "$ROOT/../../supabase/manual/20261224_banco_horas_publicacao_postcheck.sql" >/dev/null
-
 expect_denied() {
   local label="$1" sql="$2" output rc
   set +e

@@ -23,6 +23,7 @@ const UUID_VALIDO = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}
 const DATA_ISO = /^\d{4}-\d{2}-\d{2}$/;
 const BUCKET_ANEXOS = "banco-horas-comprovantes";
 const CAMPOS_ANEXO = "id,solicitacao_id,nome_arquivo,mime_type,tamanho_bytes,estado,criado_em";
+const CAMPOS_ANEXO_RESERVA = `${CAMPOS_ANEXO},objeto_path`;
 
 function texto(valor) {
   return typeof valor === "string" ? valor.trim() : "";
@@ -339,7 +340,7 @@ async function reservarAnexo(req, res, db, usuario) {
     const objetoPath = `${solicitacao.policial_id}/${solicitacao.id}/${randomUUID()}.${extensao}`;
     const { data, error } = await db.from("banco_horas_solicitacao_anexos")
       .insert({ solicitacao_id: solicitacao.id, objeto_path: objetoPath, nome_arquivo: nome, mime_type: mime, tamanho_bytes: tamanho, sha256: hashArquivo, estado: "PENDENTE_UPLOAD", criado_por: usuario.id })
-      .select("id,solicitacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,upload_token_expira_em,estado,criado_em").single();
+      .select(CAMPOS_ANEXO_RESERVA).single();
     if (error?.code === "23505") return respostaPrivada(res, 409, { error: "Já existe um documento associado. Atualize e tente novamente." });
     if (error?.code === "23514" && error.message?.includes("ANEXO_SOLICITACAO_NAO_PENDENTE")) {
       return respostaPrivada(res, 409, { error: "A solicitação deixou de estar pendente e não aceita documentos." });
