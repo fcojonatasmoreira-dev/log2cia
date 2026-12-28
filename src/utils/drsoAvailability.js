@@ -46,6 +46,29 @@ export function filtrarDisponibilidadesCompativeis(disponibilidades, escala) {
   });
 }
 
+export function ultimosDrsosRealizados(vinculos, escalas, agoraLocal) {
+  const escalasPorId = new Map((escalas || []).map((escala) => [escala.id, escala]));
+  const porPolicial = {};
+  for (const vinculo of vinculos || []) {
+    if (!["REALIZADO", "PROGRAMADO"].includes(vinculo.realizacao_status)) continue;
+    const escala = escalasPorId.get(vinculo.escala_id);
+    if (!escala) continue;
+    if (vinculo.realizacao_status === "PROGRAMADO") {
+      let dataFim = escala.data_servico;
+      if (String(escala.horario_fim).slice(0, 5) <= String(escala.horario_inicio).slice(0, 5)) {
+        const [ano, mes, dia] = dataFim.split("-").map(Number);
+        dataFim = new Date(Date.UTC(ano, mes - 1, dia + 1)).toISOString().slice(0, 10);
+      }
+      if (`${dataFim} ${String(escala.horario_fim).slice(0, 5)}:00` > agoraLocal) continue;
+    }
+    const idPolicial = vinculo.policial_externo_id || vinculo.policial_id;
+    if (!idPolicial) continue;
+    const chave = `${vinculo.policial_externo_id ? "e" : "i"}:${idPolicial}`;
+    if (!porPolicial[chave] || escala.data_servico > porPolicial[chave]) porPolicial[chave] = escala.data_servico;
+  }
+  return porPolicial;
+}
+
 export function rotuloHorarioDisponibilidade(item) {
   if (item?.tipo_horario === "QUALQUER") return "Qualquer horário";
   if (item?.tipo_horario === "OUTRO") return `Outro horário · ${pad(minutosHorario(item.horario_inicio) / 60)}:${pad(minutosHorario(item.horario_inicio) % 60)}–${pad(minutosHorario(item.horario_fim) / 60)}:${pad(minutosHorario(item.horario_fim) % 60)}`;

@@ -1,8 +1,12 @@
 import { solicitarRevalidacaoSessao } from "./sessionService.js";
 
 const API = "/api/drso";
-async function request(options = {}, mes) {
-  const url = mes ? `${API}?mes=${encodeURIComponent(mes)}` : API;
+async function request(options = {}, mes, acao) {
+  const params = new URLSearchParams();
+  if (mes) params.set("mes", mes);
+  if (acao) params.set("acao", acao);
+  const query = params.toString();
+  const url = query ? `${API}?${query}` : API;
   const response = await fetch(url, { credentials: "include", headers: { "Content-Type": "application/json", ...(options.headers || {}) }, ...options });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -15,3 +19,4 @@ async function request(options = {}, mes) {
 }
 export const listarDrso = (mes) => request({}, mes);
 export const acaoDrso = (body) => request({ method: "POST", body: JSON.stringify(body) });
+export const consultarUltimoDrso = () => request({}, undefined, "ultimo_drso");

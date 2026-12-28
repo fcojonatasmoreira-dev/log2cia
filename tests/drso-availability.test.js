@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dataIsoDrsoValida, disponibilidadeCobreServico, filtrarDisponibilidadesCompativeis, intervaloDrso, minutosHorario } from "../src/utils/drsoAvailability.js";
+import { dataIsoDrsoValida, disponibilidadeCobreServico, filtrarDisponibilidadesCompativeis, intervaloDrso, minutosHorario, ultimosDrsosRealizados } from "../src/utils/drsoAvailability.js";
 
 test("valida horários e constrói intervalo que cruza a meia-noite", () => {
   assert.equal(dataIsoDrsoValida("2026-02-31"), false);
@@ -26,4 +26,19 @@ test("remove policiais repetidos da mesma lista de compatibilidade", () => {
     { id: "3", policial_externo_id: "p2", data_servico: escala.data_servico, tipo_horario: "QUALQUER" },
   ];
   assert.deepEqual(filtrarDisponibilidadesCompativeis(lista, escala).map((item) => item.id), ["1", "3"]);
+});
+
+test("usa a última DRSO voluntária realizada mesmo quando ocorreu em outro mês", () => {
+  const escalas = [
+    { id: "dez", data_servico: "2026-12-22", horario_inicio: "10:00", horario_fim: "16:00" },
+    { id: "jan", data_servico: "2027-01-03", horario_inicio: "10:00", horario_fim: "16:00" },
+    { id: "comp", data_servico: "2026-12-27", horario_inicio: "10:00", horario_fim: "16:00" },
+  ];
+  const vinculos = [
+    { policial_id: "p1", escala_id: "dez", modalidade_servico: "VOLUNTARIA", realizacao_status: "REALIZADO" },
+    { policial_id: "p1", escala_id: "jan", modalidade_servico: "VOLUNTARIA", realizacao_status: "PROGRAMADO" },
+    { policial_id: "p1", escala_id: "comp", modalidade_servico: "COMPULSORIA", realizacao_status: "REALIZADO" },
+  ];
+  assert.deepEqual(ultimosDrsosRealizados(vinculos, escalas, "2027-01-03 12:00:00"), { "i:p1": "2026-12-27" });
+  assert.deepEqual(ultimosDrsosRealizados(vinculos, escalas, "2027-01-03 17:00:00"), { "i:p1": "2027-01-03" });
 });
