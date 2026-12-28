@@ -1,6 +1,7 @@
 import { supabaseAdmin, normalizarRole, respostaErro } from "../_server.js";
 import { usuarioDaSessao } from "../auth/_accessMode.js";
 import { lerSessao } from "../auth/_session.js";
+import { dataIsoDrsoValida } from "../../../src/utils/drsoAvailability.js";
 const ehEscalante = (usuario) => usuario?.drso_escalante === true && normalizarRole(usuario) === "p1";
 const podeGerenciar = (usuario) => normalizarRole(usuario) === "master" || usuario?.is_master === true || ehEscalante(usuario);
 const txt = (v) => typeof v === "string" ? v.trim() : "";
@@ -54,6 +55,14 @@ const valorNumeral = (valor) => {
   return n == null ? Number.POSITIVE_INFINITY : Number(n);
 };
 const compararAntiguidade = (a, b) => pesoHierarquia(a?.posto_graduacao) - pesoHierarquia(b?.posto_graduacao) || valorNumeral(a?.numeral) - valorNumeral(b?.numeral) || String(a?.nome_guerra || a?.nome_completo || "").localeCompare(String(b?.nome_guerra || b?.nome_completo || ""), "pt-BR");
+const TIPOS_DISPONIBILIDADE = new Set(["06_12_FEIRA", "10_16", "17_23", "18_00", "QUALQUER", "OUTRO"]);
+const HORARIOS_DISPONIBILIDADE = Object.freeze({ "06_12_FEIRA": ["06:00", "12:00"], "10_16": ["10:00", "16:00"], "17_23": ["17:00", "23:00"], "18_00": ["18:00", "00:00"] });
+const uuidValido = (valor) => /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(valor || ""));
+const hojeFortalezaApi = () => {
+  const partes = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  return `${partes.find((item) => item.type === "year").value}-${partes.find((item) => item.type === "month").value}-${partes.find((item) => item.type === "day").value}`;
+};
+const horaValida = (valor) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(valor || ""));
 async function listarPaginado(criarConsulta, tamanho = 1000) {
   const itens = [];
   for (let inicio = 0; ; inicio += tamanho) {
@@ -124,8 +133,48 @@ export default async function handler(req, res) {
       if (!usuario) return respostaErro(res, 403, "Modo de acesso incompatível com o perfil atual.");
     }
     const gestor = !externo && podeGerenciar(usuario);
-    if (externo && req.method === "POST" && !["voluntariar", "retirar_voluntariado"].includes(String(req.body?.acao || ""))) return respostaErro(res, 403, "Contas externas só podem gerenciar o próprio voluntariado DRSO.");
+    if (externo && req.method === "POST" && !["voluntariar", "retirar_voluntariado", "disponibilidade_criar", "disponibilidade_editar", "disponibilidade_cancelar"].includes(String(req.body?.acao || ""))) return respostaErro(res, 403, "Contas externas só podem gerenciar o próprio voluntariado DRSO.");
     if (req.method === "GET") {
+      if (txt(req.query?.acao) === "var_geral") {
+        if (externo || (!gestor && usuario.modo_acesso !== "policial")) return respostaErro(res,403,"O VAR geral é disponível para policiais internos e gestores autorizados.");
+        const mesVar = txt(req.query?.mes);
+        if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mesVar)) return respostaErro(res,400,"Informe um mês válido para consultar o VAR.");
+        const inicioVar = `${mesVar}-01`;
+        const fimVar = new Date(Number(mesVar.slice(0,4)),Number(mesVar.slice(5,7)),1).toISOString().slice(0,10);
+        const [escalasVar, efetivoVar, externoVar] = await Promise.all([
+          listarPaginado(() => db.from("drso_escalas").select("id,data_servico,horario_inicio,horario_fim").gte("data_servico",inicioVar).lt("data_servico",fimVar)),
+          listarPaginado(() => db.from("policiais").select("id,nome_guerra,nome_completo,numeral,posto_graduacao").order("nome_guerra")),
+          listarPaginado(() => db.from("drso_policiais_externos").select("id,nome_guerra,nome_completo,numeral,posto_graduacao,ativo").eq("ativo",true).order("nome_guerra")),
+        ]);
+        const idsVar = escalasVar.map(item=>item.id);
+        const vinculosVar = idsVar.length ? await listarPaginado(() => db.from("drso_voluntarios").select("policial_id,policial_externo_id,modalidade_servico,realizacao_status,escala_id").in("escala_id",idsVar).in("realizacao_status",["REALIZADO","PROGRAMADO"])) : [];
+        const agoraParts=new Intl.DateTimeFormat("en-CA",{timeZone:"America/Fortaleza",year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).formatToParts(new Date());
+        const agoraLocal=`${agoraParts.find(p=>p.type==="year").value}-${agoraParts.find(p=>p.type==="month").value}-${agoraParts.find(p=>p.type==="day").value} ${agoraParts.find(p=>p.type==="hour").value}:${agoraParts.find(p=>p.type==="minute").value}:${agoraParts.find(p=>p.type==="second").value}`;
+        const escalasPorId = new Map(escalasVar.map(item=>[item.id,item]));
+        const policiaisVar = [...efetivoVar.map(p=>({...p, externo:false})), ...externoVar.map(p=>({...p,externo:true}))];
+        const pessoas = new Map(policiaisVar.map(p=>[`${p.externo?'e':'i'}:${p.id}`,{id:p.id,externo:p.externo,nome:[p.posto_graduacao,p.numeral,p.nome_guerra||p.nome_completo].filter(Boolean).join(' '),qtd_voluntarias:0,horas_voluntarias:0,qtd_compulsorias:0,horas_compulsorias:0,total_qtd:0,total_horas:0,ultima_voluntaria:null}]));
+        for (const vinculo of vinculosVar) {
+          const escala=escalasPorId.get(vinculo.escala_id); if(!escala) continue;
+          if(vinculo.realizacao_status==="PROGRAMADO"){
+            let dataFim=escala.data_servico;
+            if(String(escala.horario_fim).slice(0,5)<=String(escala.horario_inicio).slice(0,5)){
+              const [ano,mes,dia]=dataFim.split("-").map(Number);dataFim=new Date(Date.UTC(ano,mes-1,dia+1)).toISOString().slice(0,10);
+            }
+            if(`${dataFim} ${String(escala.horario_fim).slice(0,5)}:00`>agoraLocal)continue;
+          }
+          const externoId=Boolean(vinculo.policial_externo_id); const id=vinculo.policial_externo_id||vinculo.policial_id;
+          const chave=`${externoId?'e':'i'}:${id}`; const item=pessoas.get(chave); if(!item) continue;
+          const [hi,mi]=String(escala.horario_inicio).slice(0,5).split(':').map(Number);
+          const [hf,mf]=String(escala.horario_fim).slice(0,5).split(':').map(Number);
+          let minutos=hf*60+mf-hi*60-mi; if(minutos<=0) minutos+=1440; const horas=minutos/60;
+          item.total_qtd++; item.total_horas+=horas;
+          if(vinculo.modalidade_servico==='COMPULSORIA'){item.qtd_compulsorias++;item.horas_compulsorias+=horas;}
+          else {item.qtd_voluntarias++;item.horas_voluntarias+=horas;item.ultima_voluntaria=!item.ultima_voluntaria||escala.data_servico>item.ultima_voluntaria?escala.data_servico:item.ultima_voluntaria;}
+        }
+        const busca=txt(req.query?.busca).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+        const resultado=[...pessoas.values()].filter(p=>!busca||p.nome.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().includes(busca));
+        return res.status(200).json({mes:mesVar,servicos_realizados:true,resultado});
+      }
       const mes = txt(req.query?.mes) || new Date().toISOString().slice(0, 7);
       const inicio = `${mes}-01`; const fim = new Date(Number(mes.slice(0,4)), Number(mes.slice(5,7)), 1).toISOString().slice(0,10);
       const consultas = await Promise.all([
@@ -140,12 +189,25 @@ export default async function handler(req, res) {
       if (viaturasResult.error) throw viaturasResult.error;
       if (externosResult.error) throw externosResult.error;
       const modoPolicialInterno = !externo && usuario.modo_acesso === "policial";
-      const escalasVinculadasAoUsuario = modoPolicialInterno
-        ? await listarPaginado(() => db.from("drso_voluntarios").select("escala_id").eq("policial_id", usuario.id))
+      let disponibilidades = [];
+      try {
+        const { data, error } = await db.from("drso_disponibilidades")
+          .select("id,policial_id,policial_externo_id,data_servico,tipo_horario,horario_inicio,horario_fim,situacao,escala_id,criado_em,atualizado_em")
+          .gte("data_servico", inicio).lt("data_servico", fim).order("data_servico").order("horario_inicio").order("criado_em");
+        if (error) throw error;
+        disponibilidades = gestor ? (data || []) : (data || []).filter((item) => externo
+          ? item.policial_externo_id === usuario.id
+          : item.policial_id === usuario.id);
+      } catch (error) {
+        if (["42P01", "PGRST205"].includes(error?.code)) disponibilidades = [];
+        else throw error;
+      }
+      const escalasVinculadasAoUsuario = modoPolicialInterno || externo
+        ? await listarPaginado(() => db.from("drso_voluntarios").select("escala_id").eq(externo ? "policial_externo_id" : "policial_id", usuario.id))
         : [];
       const idsEscalasDoUsuario = new Set(escalasVinculadasAoUsuario.map((item) => item.escala_id));
       const escalasR = externo
-        ? escalasBrutas.filter(e=>e.status==="aberta")
+        ? escalasBrutas.filter(e=>e.status==="aberta" || idsEscalasDoUsuario.has(e.id))
         : modoPolicialInterno
           ? escalasBrutas.filter(e=>e.status==="aberta" || idsEscalasDoUsuario.has(e.id))
           : escalasBrutas;
@@ -170,10 +232,12 @@ export default async function handler(req, res) {
       });
       const vinculos = modoPolicialInterno
         ? vinculosCompletos.filter((v) => v.policial_id === usuario.id)
-        : vinculosCompletos;
+        : externo
+          ? vinculosCompletos.filter((v) => v.policial_externo_id === usuario.id)
+          : vinculosCompletos;
       const chaveUsuario = chavePolicial(usuario.id, externo);
       const policiaisVisiveis = externo
-        ? todosPoliciais.filter(p => chavePolicial(p.id,p.origem_efetivo==="externo") === chaveUsuario || vinculos.some(v => v.chave_policial === chavePolicial(p.id,p.origem_efetivo==="externo")))
+        ? todosPoliciais.filter(p => chavePolicial(p.id,p.origem_efetivo==="externo") === chaveUsuario)
         : modoPolicialInterno
           ? efetivo.filter((p) => p.id === usuario.id)
           : todosPoliciais;
@@ -185,7 +249,7 @@ export default async function handler(req, res) {
         areasPorEscala.get(area.escala_id).push(area);
       }
       const escalasComAreas = escalasR.map(escala => ({ ...escala, quantidade_voluntarios: quantidadeVoluntariosPorEscala.get(escala.id) || 0, areas_selecionadas: areasPorEscala.get(escala.id) || [] }));
-      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, policiais: policiaisVisiveis, viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: !externo && !modoPolicialInterno, cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
+      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, policiais: policiaisVisiveis, viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: !externo && !modoPolicialInterno, cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
       if (gestor) {
         const { data: areasOperacao, error: erroAreas } = await db.from("macroareas_operacao")
           .select("id,nome,ativa,microareas_operacao(id,macroarea_id,nome,ativa)")
@@ -198,20 +262,85 @@ export default async function handler(req, res) {
     }
     if (req.method !== "POST") { res.setHeader("Allow", "GET, POST"); return respostaErro(res,405,"Método não permitido."); }
     const body = req.body || {}; const acao = txt(body.acao);
+    if (acao === "selecionar_disponibilidade") {
+      if (!gestor) return respostaErro(res, 403, "Somente um escalante autorizado pode selecionar voluntários.");
+      if (!uuidValido(body.disponibilidade_id) || !uuidValido(body.escala_id)) return respostaErro(res, 400, "Disponibilidade ou escala inválida.");
+      const { data, error } = await db.rpc("selecionar_drso_disponibilidade_v1", {
+        p_disponibilidade_id: body.disponibilidade_id,
+        p_escala_id: body.escala_id,
+        p_usuario_id: usuario.id,
+      });
+      if (error?.code === "PGRST202") return respostaErro(res, 503, "A proteção transacional de seleção DRSO ainda precisa ser instalada.");
+      const mensagens = {
+        ESCALA_NAO_ABERTA: "A escala não está aberta para seleção.",
+        DISPONIBILIDADE_INDISPONIVEL: "Esta disponibilidade já foi selecionada ou cancelada.",
+        DATA_INCOMPATIVEL: "A data da disponibilidade não corresponde à data do serviço.",
+        HORARIO_INCOMPATIVEL: "O horário informado não cobre todo o período do serviço.",
+        CONFLITO_SERVICO: "Este policial já tem outro serviço que coincide com este horário.",
+        VAGAS_PREENCHIDAS: "Todas as vagas já foram preenchidas.",
+        POLICIAL_JA_INCLUIDO_DIRETAMENTE: "Este policial já foi incluído diretamente na escala.",
+      };
+      const mensagem = mensagens[error?.message];
+      if (mensagem) return respostaErro(res, 409, mensagem);
+      if (error) throw error;
+      return res.status(200).json({ sucesso: true, vinculo_id: data });
+    }
+    if (["disponibilidade_criar", "disponibilidade_editar"].includes(acao)) {
+      if (!externo && usuario.modo_acesso !== "policial") return respostaErro(res, 403, "A disponibilidade pessoal só pode ser alterada no modo Policial.");
+      const dataServico = txt(body.data_servico);
+      const tipoHorario = txt(body.tipo_horario);
+      if (!dataIsoDrsoValida(dataServico) || dataServico < hojeFortalezaApi() || !TIPOS_DISPONIBILIDADE.has(tipoHorario)) return respostaErro(res, 400, "Informe uma data futura ou atual e um horário disponível.");
+      const fixo = HORARIOS_DISPONIBILIDADE[tipoHorario];
+      const inicio = tipoHorario === "QUALQUER" ? null : fixo?.[0] || txt(body.horario_inicio);
+      const fim = tipoHorario === "QUALQUER" ? null : fixo?.[1] || txt(body.horario_fim);
+      if (tipoHorario !== "QUALQUER" && (!horaValida(inicio) || !horaValida(fim) || inicio === fim)) return respostaErro(res, 400, "Informe um intervalo de horário válido.");
+      const valores = { policial_id: externo ? null : usuario.id, policial_externo_id: externo ? usuario.id : null, data_servico: dataServico, tipo_horario: tipoHorario, horario_inicio: inicio, horario_fim: fim, atualizado_em: new Date().toISOString() };
+      let resultado;
+      if (acao === "disponibilidade_criar") {
+        resultado = await db.from("drso_disponibilidades").insert(valores).select("id,policial_id,policial_externo_id,data_servico,tipo_horario,horario_inicio,horario_fim,situacao,criado_em").single();
+      } else {
+        if (!uuidValido(body.disponibilidade_id)) return respostaErro(res, 400, "Identificador de disponibilidade inválido.");
+        resultado = await db.from("drso_disponibilidades").update(valores).eq("id", body.disponibilidade_id).eq(externo ? "policial_externo_id" : "policial_id", usuario.id).eq("situacao", "DISPONIVEL").select("id,policial_id,policial_externo_id,data_servico,tipo_horario,horario_inicio,horario_fim,situacao,criado_em").maybeSingle();
+      }
+      if (resultado.error?.code === "23505") return respostaErro(res, 409, "Esta disponibilidade já está cadastrada.");
+      if (["42P01", "PGRST205"].includes(resultado.error?.code)) return respostaErro(res, 503, "A estrutura de disponibilidades DRSO ainda precisa ser instalada.");
+      if (resultado.error) throw resultado.error;
+      if (!resultado.data) return respostaErro(res, 409, "Esta disponibilidade já foi selecionada e não pode ser alterada.");
+      return res.status(acao === "disponibilidade_criar" ? 201 : 200).json({ disponibilidade: resultado.data });
+    }
+    if (acao === "disponibilidade_cancelar") {
+      if (!externo && usuario.modo_acesso !== "policial") return respostaErro(res, 403, "A disponibilidade pessoal só pode ser cancelada no modo Policial.");
+      if (!uuidValido(body.disponibilidade_id)) return respostaErro(res, 400, "Identificador de disponibilidade inválido.");
+      const { data, error } = await db.from("drso_disponibilidades").update({ situacao: "CANCELADA", cancelado_em: new Date().toISOString(), atualizado_em: new Date().toISOString() }).eq("id", body.disponibilidade_id).eq(externo ? "policial_externo_id" : "policial_id", usuario.id).eq("situacao", "DISPONIVEL").select("id").maybeSingle();
+      if (error) throw error;
+      if (!data) return respostaErro(res, 409, "A disponibilidade já foi selecionada ou não está disponível.");
+      return res.status(200).json({ sucesso: true });
+    }
     if (acao === "voluntariar") {
       if (!externo && usuario.modo_acesso !== "policial") return respostaErro(res, 403, "O voluntariado pessoal está disponível somente no modo Policial.");
       const escalaId = txt(body.escala_id); if (!escalaId) return respostaErro(res,400,"Selecione uma escala.");
       const {data: escala,error: ee}=await db.from("drso_escalas").select("id,status").eq("id",escalaId).maybeSingle(); if(ee)throw ee;
       if(!escala||escala.status!=="aberta")return respostaErro(res,409,"Esta escala não está recebendo voluntários.");
       const vinculoBase=externo?{policial_id:null,policial_externo_id:usuario.id}:{policial_id:usuario.id,policial_externo_id:null};
-      const {data,error}=await db.from("drso_voluntarios").upsert({escala_id:escalaId,...vinculoBase,status:"voluntario",atualizado_em:new Date().toISOString()},{onConflict:externo?"escala_id,policial_externo_id":"escala_id,policial_id"}).select("*").single(); if(error)throw error;
+      const {data,error}=await db.from("drso_voluntarios").insert({escala_id:escalaId,...vinculoBase,status:"voluntario",origem:"voluntariado",atualizado_em:new Date().toISOString()}).select("*").single();
+      if(error?.code==="23505"){
+        const {data:existente,error:erroExistente}=await db.from("drso_voluntarios").select("*").eq("escala_id",escalaId).eq(externo?"policial_externo_id":"policial_id",usuario.id).maybeSingle();
+        if(erroExistente)throw erroExistente;
+        if(existente?.status==="selecionado")return respostaErro(res,409,"Você já está selecionado; a alteração da escala deve ser feita pelo escalante.");
+        if(existente?.status==="voluntario")return res.status(200).json({voluntario:existente,repetido:true});
+        return respostaErro(res,409,"O vínculo existente precisa ser analisado pelo escalante.");
+      }
+      if(error)throw error;
       return res.status(201).json({voluntario:data});
     }
     if (acao === "retirar_voluntariado") {
       if (!externo && usuario.modo_acesso !== "policial") return respostaErro(res, 403, "A retirada do voluntariado pessoal está disponível somente no modo Policial.");
       const escalaId=txt(body.escala_id); const {data:escala,error:ee}=await db.from("drso_escalas").select("status").eq("id",escalaId).maybeSingle();if(ee)throw ee;
       if(!escala||escala.status!=="aberta")return respostaErro(res,409,"Após o fechamento, solicite desistência ao escalante.");
-      const {error}=await db.from("drso_voluntarios").delete().eq("escala_id",escalaId).eq(externo?"policial_externo_id":"policial_id",usuario.id);if(error)throw error;return res.status(200).json({sucesso:true});
+      const {data:removido,error}=await db.from("drso_voluntarios").delete().eq("escala_id",escalaId).eq(externo?"policial_externo_id":"policial_id",usuario.id).eq("status","voluntario").select("id").maybeSingle();
+      if(error)throw error;
+      if(!removido)return respostaErro(res,409,"Uma seleção da pré-escala só pode ser alterada pelo escalante.");
+      return res.status(200).json({sucesso:true});
     }
     if (acao === "solicitar_desistencia") {
       if (!externo && usuario.modo_acesso !== "policial") return respostaErro(res, 403, "A desistência pessoal está disponível somente no modo Policial.");
@@ -382,9 +511,18 @@ export default async function handler(req, res) {
       const conflito = await verificarConflitoNoDia(db, escala.data_servico, policialId, escalaId); if (conflito) return respostaErro(res, 409, conflito);
       if (!local && (!externo || externo.ativo === false)) return respostaErro(res,404,"Policial não encontrado ou inativo.");
       if (externo && body.determinacao_oficial !== true) return respostaErro(res,400,"A inclusão direta de policial externo exige confirmação de determinação do oficial responsável.");
-      const camposId=externo?{policial_id:null,policial_externo_id:policialId}:{policial_id:policialId,policial_externo_id:null};
-      const { data, error } = await db.from("drso_voluntarios").upsert({ escala_id: escalaId, ...camposId, status: "selecionado", origem: "direto", funcao, atualizado_em: new Date().toISOString() }, { onConflict: externo?"escala_id,policial_externo_id":"escala_id,policial_id" }).select("*").single();
-      if (error) throw error;
+      const { data: vinculoId, error } = await db.rpc("incluir_drso_diretamente_v1", {
+        p_escala_id: escalaId, p_pessoa_id: policialId, p_externo: Boolean(externo),
+        p_funcao: funcao, p_usuario_id: usuario.id,
+      });
+      if (error) {
+        if (error.message?.includes("VAGAS_PREENCHIDAS")) return respostaErro(res,409,"Todas as vagas já estão preenchidas na pré-escala.");
+        if (error.message?.includes("CONFLITO_SERVICO")) return respostaErro(res,409,"O policial já está selecionado em serviço com horário conflitante.");
+        if (error.message?.includes("ESCALA_NAO_ABERTA")) return respostaErro(res,409,"Só é possível incluir diretamente em uma escala aberta.");
+        throw error;
+      }
+      const { data, error: erroVinculo } = await db.from("drso_voluntarios").select("*").eq("id",vinculoId).single();
+      if (erroVinculo) throw erroVinculo;
       return res.status(201).json({ vinculo: data });
     }
     if (acao === "remover_inclusao_direta") {
@@ -399,28 +537,27 @@ export default async function handler(req, res) {
       if (!escala) return respostaErro(res,404,"Escala não encontrada.");
       if (escala.status !== "aberta") return respostaErro(res,409,"Só é possível remover inclusões de escalas abertas.");
       if (!vinculo || vinculo.origem !== "direto") return respostaErro(res,404,"Inclusão direta não encontrada nesta escala.");
-      const { data: removido, error } = await db.from("drso_voluntarios")
-        .delete().eq("id",vinculoId).eq("escala_id",escalaId).select("id").maybeSingle();
+      const { data: removido, error } = await db.rpc("retirar_vinculo_drso_v1", {
+        p_escala_id: escalaId, p_vinculo_id: vinculoId, p_usuario_id: usuario.id, p_remover_direto: true,
+      });
       if (error) throw error;
       if (!removido) return respostaErro(res,404,"A inclusão direta já não está vinculada à escala.");
       return res.status(200).json({ sucesso:true, vinculo_id:removido.id });
     }
     if (acao === "selecionar_voluntario") {
       const escalaId = txt(body.escala_id), policialId = txt(body.policial_id), selecionar = body.selecionar === true;
-      const { data: escala, error: e1 } = await db.from("drso_escalas").select("id,status,vagas,data_servico").eq("id", escalaId).maybeSingle();
-      if (e1) throw e1;
-      if (!escala || escala.status !== "aberta") return respostaErro(res, 409, "A pré-escala só pode ser alterada enquanto estiver aberta.");
-      const { data: vinculo, error: e2 } = await db.from("drso_voluntarios").select("id,origem,status").eq("escala_id", escalaId).or(`policial_id.eq.${policialId},policial_externo_id.eq.${policialId}`).maybeSingle();
-      if (e2) throw e2;
-      if (!vinculo || vinculo.origem === "direto") return respostaErro(res, 404, "Voluntário não encontrado para seleção manual.");
-      if (selecionar) {
-        const conflito = await verificarConflitoNoDia(db, escala.data_servico, policialId, escalaId); if (conflito) return respostaErro(res, 409, conflito);
-        const { count, error: e3 } = await db.from("drso_voluntarios").select("id", { count: "exact", head: true }).eq("escala_id", escalaId).eq("status", "selecionado");
-        if (e3) throw e3;
-        if ((count || 0) >= escala.vagas && vinculo.status !== "selecionado") return respostaErro(res, 409, "Todas as vagas já estão preenchidas na pré-escala.");
-      }
-      const { error } = await db.from("drso_voluntarios").update({ status: selecionar ? "selecionado" : "voluntario", atualizado_em: new Date().toISOString() }).eq("id", vinculo.id);
+      const { data, error } = await db.from("drso_voluntarios").select("id").eq("escala_id",escalaId).or(`policial_id.eq.${policialId},policial_externo_id.eq.${policialId}`).maybeSingle();
       if (error) throw error;
+      if (!data) return respostaErro(res,404,"Voluntário não encontrado para seleção manual.");
+      const { error: erroSelecao } = await db.rpc("selecionar_vinculo_drso_v1", {
+        p_escala_id: escalaId, p_vinculo_id: data.id, p_selecionar: selecionar, p_usuario_id: usuario.id,
+      });
+      if (erroSelecao) {
+        if (erroSelecao.message?.includes("VAGAS_PREENCHIDAS")) return respostaErro(res,409,"Todas as vagas já estão preenchidas na pré-escala.");
+        if (erroSelecao.message?.includes("CONFLITO_SERVICO")) return respostaErro(res,409,"O policial já está selecionado em serviço com horário conflitante.");
+        if (erroSelecao.message?.includes("ESCALA_NAO_ABERTA")) return respostaErro(res,409,"A pré-escala só pode ser alterada enquanto estiver aberta.");
+        throw erroSelecao;
+      }
       return res.status(200).json({ sucesso: true });
     }
     if (acao === "definir_funcao") {
@@ -449,6 +586,19 @@ export default async function handler(req, res) {
       if (error) throw error;
       return res.status(200).json({ sucesso: true });
     }
+    if (acao === "registrar_realizacao") {
+      if (!gestor) return respostaErro(res,403,"Apenas o escalante autorizado pode registrar o resultado do serviço.");
+      const vinculoId=txt(body.vinculo_id), statusResultado=txt(body.status_realizacao), justificativa=txt(body.justificativa);
+      if (!vinculoId || !["REALIZADO","CANCELADO","DESISTENCIA","AUSENCIA"].includes(statusResultado) || justificativa.length>2000) return respostaErro(res,400,"Informe o vínculo, o resultado e uma justificativa válida.");
+      const {data,error}=await db.rpc("registrar_realizacao_drso_v1",{p_vinculo_id:vinculoId,p_status:statusResultado,p_ator_id:usuario.id,p_justificativa:justificativa||null});
+      if(error){
+        if(error.message?.includes("SERVICO_AINDA_NAO_ENCERRADO"))return respostaErro(res,409,"O horário do serviço ainda não terminou. Informe a justificativa da exceção para registrar antes do encerramento.");
+        if(error.message?.includes("VINCULO_NAO_ENCONTRADO"))return respostaErro(res,404,"Vínculo de serviço não encontrado.");
+        if(error.message?.includes("SERVICO_NAO_PUBLICADO"))return respostaErro(res,409,"Somente serviços publicados podem receber resultado.");
+        throw error;
+      }
+      return res.status(200).json({realizacao:data});
+    }
     if (acao === "retirar_da_escala") {
       const escalaId = txt(body.escala_id), policialId = txt(body.policial_id);
       const { data: escala, error: e1 } = await db.from("drso_escalas").select("id,status").eq("id", escalaId).maybeSingle();
@@ -470,7 +620,8 @@ export default async function handler(req, res) {
         if (jaRetirado) return res.status(200).json({ sucesso: true, ja_retirado: true });
         return respostaErro(res, 404, "O policial não está selecionado nesta pré-escala.");
       }
-      const { error } = await db.from("drso_voluntarios").update({ status: vinculo.origem === "direto" ? "retirado" : "voluntario", atualizado_em: new Date().toISOString() }).eq("id", vinculo.id);
+      const { error } = await db.rpc("retirar_vinculo_drso_v1", { p_escala_id: escalaId, p_vinculo_id: vinculo.id, p_usuario_id: usuario.id, p_remover_direto: false });
+      if (error?.message?.includes("ESCALA_NAO_ABERTA")) return respostaErro(res,409,"Só é possível retirar da pré-escala enquanto ela estiver aberta.");
       if (error) throw error;
       return res.status(200).json({ sucesso: true });
     }
@@ -479,8 +630,9 @@ export default async function handler(req, res) {
       const { data: vinculo, error: e1 } = await db.from("drso_voluntarios").select("id,status,origem").eq("escala_id", escalaId).or(`policial_id.eq.${policialId},policial_externo_id.eq.${policialId}`).eq("status", "desistencia_solicitada").maybeSingle();
       if (e1) throw e1;
       if (!vinculo) return respostaErro(res, 404, "Não existe solicitação de desistência pendente para esse policial.");
-      const { error } = await db.from("drso_voluntarios").update({ status: aprovar ? "retirado" : "selecionado", atualizado_em: new Date().toISOString() }).eq("id", vinculo.id);
-      if (error) throw error;
+      const { error } = await db.rpc("decidir_desistencia_drso_v1",{p_escala_id:escalaId,p_vinculo_id:vinculo.id,p_aprovar:aprovar,p_usuario_id:usuario.id});
+      if(error?.message?.includes("CONFLITO_SERVICO"))return respostaErro(res,409,"A recusa da desistência criaria conflito com outro serviço já selecionado.");
+      if(error)throw error;
       return res.status(200).json({ sucesso: true });
     }
     if(acao==="criar_escala"){
@@ -491,65 +643,17 @@ export default async function handler(req, res) {
     }
     if(acao==="fechar_escala"){
       const id=txt(body.escala_id);
-      const {data:escala,error:e1}=await db.from("drso_escalas").select("*").eq("id",id).maybeSingle();
-      if(e1)throw e1;if(!escala)return respostaErro(res,404,"Escala não encontrada.");
-      if(escala.status!=="aberta")return respostaErro(res,409,"Esta escala já está fechada.");
-      const {data:todosVinculos,error:e2}=await db.from("drso_voluntarios").select("id,policial_id,policial_externo_id,status,funcao,origem").eq("escala_id",id).in("status",["voluntario","selecionado"]);
-      if(e2)throw e2;
-      const normalizados=(todosVinculos||[]).map(v=>({...v,policial_id:v.policial_externo_id||v.policial_id,is_externo:Boolean(v.policial_externo_id)}));
-      const diretos=normalizados.filter(v=>v.origem==="direto"&&v.status==="selecionado");
-      if(diretos.length>escala.vagas)return respostaErro(res,409,"Há mais policiais incluídos diretamente do que vagas disponíveis. Ajuste a equipe antes de fechar.");
-      const candidatos=normalizados.filter(v=>v.origem!=="direto");
-      const idsLocais=[...new Set((todosVinculos||[]).map(v=>v.policial_id).filter(Boolean))];
-      const idsExternos=[...new Set((todosVinculos||[]).map(v=>v.policial_externo_id).filter(Boolean))];
-      const [{data:efetivo,error:e3},{data:externosFechamento,error:e4},{data:historicoLocal,error:e5},{data:historicoExterno,error:e6}]=await Promise.all([
-        idsLocais.length?db.from("policiais").select("id,nome_guerra,nome_completo,numeral,posto_graduacao").in("id",idsLocais):Promise.resolve({data:[],error:null}),
-        idsExternos.length?db.from("drso_policiais_externos").select("id,nome_guerra,nome_completo,numeral,posto_graduacao,tipo").in("id",idsExternos):Promise.resolve({data:[],error:null}),
-        idsLocais.length?db.from("drso_voluntarios").select("id,policial_id,policial_externo_id,escala_id").eq("status","selecionado").in("policial_id",idsLocais):Promise.resolve({data:[],error:null}),
-        idsExternos.length?db.from("drso_voluntarios").select("id,policial_id,policial_externo_id,escala_id").eq("status","selecionado").in("policial_externo_id",idsExternos):Promise.resolve({data:[],error:null}),
-      ]);if(e3)throw e3;if(e4)throw e4;if(e5)throw e5;if(e6)throw e6;
-      const idsHistorico=[...new Set([...(historicoLocal||[]),...(historicoExterno||[])].map(v=>v.escala_id).filter(escalaId=>escalaId!==id))];
-      const [{data:escalasFechadas,error:e7},conflitos]=await Promise.all([
-        idsHistorico.length?db.from("drso_escalas").select("id,horario_inicio,horario_fim").eq("status","fechada").in("id",idsHistorico):Promise.resolve({data:[],error:null}),
-        candidatos.length?conflitosNoDia(db,escala.data_servico,id):Promise.resolve(new Map()),
-      ]);
-      if(e7)throw e7;
-      const porId=new Map([
-        ...(efetivo||[]).map(p=>[`local:${p.id}`,{...p,origem_efetivo:"local"}]),
-        ...(externosFechamento||[]).map(p=>[`externo:${p.id}`,{...p,origem_efetivo:"externo"}]),
-      ]);
-      // Oficiais externos não entram na seleção automática: somente inclusão direta pelo escalante.
-      const chavePessoa=v=>`${v.policial_externo_id?"externo":"local"}:${v.policial_externo_id||v.policial_id}`;
-      const candidatosAptos=candidatos.filter(v=>porId.get(chavePessoa(v))?.tipo!=="oficial");
-      const horas=new Map();
-      const escalasPorId=new Map((escalasFechadas||[]).map(e=>[e.id,e]));
-      const historicosPorId=new Map([...(historicoLocal||[]),...(historicoExterno||[])].map(v=>[v.id,v]));
-      for(const v of historicosPorId.values()){if(v.escala_id===id)continue;const e=escalasPorId.get(v.escala_id);if(!e)continue;let m=(Number(e.horario_fim.slice(0,2))*60+Number(e.horario_fim.slice(3,5)))-(Number(e.horario_inicio.slice(0,2))*60+Number(e.horario_inicio.slice(3,5)));if(m<=0)m+=1440;const tipoId=v.policial_externo_id?"externo":"local";const pid=v.policial_externo_id||v.policial_id;const chave=`${tipoId}:${pid}`;if(pid)horas.set(chave,(horas.get(chave)||0)+m/60);}
-      const prioridade=(a,b)=>{
-        const pa=porId.get(chavePessoa(a)),pb=porId.get(chavePessoa(b));
-        const rankA=a.policial_externo_id?1:0,rankB=b.policial_externo_id?1:0;
-        return rankA-rankB || (horas.get(chavePessoa(a))||0)-(horas.get(chavePessoa(b))||0) || compararAntiguidade(pa,pb);
-      };
-      candidatosAptos.sort(prioridade);
-      const escolhidos=[...diretos];
-      for(const c of candidatosAptos){if(escolhidos.length>=escala.vagas)break;if(conflitos.has(c.policial_id))continue;escolhidos.push(c);}
-      if(escolhidos.length!==escala.vagas)return respostaErro(res,409,`Não há voluntários aptos suficientes para preencher as ${escala.vagas} vagas. Foram encontrados ${escolhidos.length}.`);
-      const idsEscolhidos=new Set(escolhidos.map(v=>v.id));
-      const ordenados=[...escolhidos].sort((a,b)=>compararAntiguidade(porId.get(chavePessoa(a)),porId.get(chavePessoa(b))));
-      const atribuicoes=new Map();
-      if(ordenados.length){atribuicoes.set(ordenados[0].id,"Comandante");if(ordenados.length>=3){const motorista=ordenados.at(-1),patrulheiro=ordenados.at(-2);const atuais=[patrulheiro.funcao,motorista.funcao];const validas=atuais.map((funcao,i)=>["Patrulheiro","Motorista"].includes(funcao)&&!atuais.some((outra,j)=>j!==i&&outra===funcao)?funcao:null);const funcaoPatrulheiro=validas[0]||(validas[1]==="Patrulheiro"?"Motorista":"Patrulheiro");const funcaoMotorista=validas[1]||(funcaoPatrulheiro==="Patrulheiro"?"Motorista":"Patrulheiro");atribuicoes.set(patrulheiro.id,funcaoPatrulheiro);atribuicoes.set(motorista.id,funcaoMotorista);}else if(ordenados.length===2)atribuicoes.set(ordenados[1].id,["Patrulheiro","Motorista"].includes(ordenados[1].funcao)?ordenados[1].funcao:"Patrulheiro");}
-      const statusPorId=new Map(normalizados.map(v=>[v.id,idsEscolhidos.has(v.id)?"selecionado":"voluntario"]));
-      const vinculoPorId=new Map(normalizados.map(v=>[v.id,v]));
-      const gruposStatus=new Map();for(const [vinculoId,status] of statusPorId){if(vinculoPorId.get(vinculoId)?.status===status)continue;if(!gruposStatus.has(status))gruposStatus.set(status,[]);gruposStatus.get(status).push(vinculoId);}
-      const agora=new Date().toISOString();
-      const writesStatus=[...gruposStatus].map(([status,idsGrupo])=>db.from("drso_voluntarios").update({status,atualizado_em:agora}).eq("escala_id",id).in("id",idsGrupo));
-      const gruposFuncao=new Map();for(const [vinculoId,funcao] of atribuicoes){if(vinculoPorId.get(vinculoId)?.funcao===funcao)continue;if(!gruposFuncao.has(funcao))gruposFuncao.set(funcao,[]);gruposFuncao.get(funcao).push(vinculoId);}
-      const writesFuncao=[...gruposFuncao].map(([funcao,idsGrupo])=>db.from("drso_voluntarios").update({funcao,atualizado_em:agora}).eq("escala_id",id).in("id",idsGrupo));
-      const resultadosStatus=await Promise.all(writesStatus);const erroStatus=resultadosStatus.find(r=>r.error)?.error;if(erroStatus)throw erroStatus;
-      const resultadosFuncao=await Promise.all(writesFuncao);const erroFuncao=resultadosFuncao.find(r=>r.error)?.error;if(erroFuncao)throw erroFuncao;
-      const {data,error}=await db.from("drso_escalas").update({status:"fechada",fechada_em:agora,fechada_por:usuario.id}).eq("id",id).select("*").single();if(error)throw error;
-      const voluntarios=(todosVinculos||[]).map(v=>({...v,status:statusPorId.get(v.id)||v.status,funcao:atribuicoes.get(v.id)||v.funcao}));
-      return res.status(200).json({escala:data,voluntarios,selecionados:escolhidos.length});
+      const { data: publicada, error: erroPublicacao } = await db.rpc("publicar_drso_escala_v1", { p_escala_id: id, p_usuario_id: usuario.id });
+      if (erroPublicacao) {
+        if (erroPublicacao.message?.includes("QUANTIDADE_VAGAS_INCORRETA")) return respostaErro(res,409,"A quantidade de policiais selecionados deve corresponder exatamente às vagas antes da publicação.");
+        if (erroPublicacao.message?.includes("ESCALA_NAO_ABERTA")) return respostaErro(res,409,"Esta escala já está fechada ou não foi encontrada.");
+        throw erroPublicacao;
+      }
+      const { data: equipePublicada, error: erroEquipe } = await db.from("drso_voluntarios")
+        .select("id,escala_id,policial_id,policial_externo_id,status,origem,funcao,disponibilidade_id")
+        .eq("escala_id", id).eq("status", "selecionado");
+      if (erroEquipe) throw erroEquipe;
+      return res.status(200).json({ escala: publicada, voluntarios: equipePublicada || [], selecionados: (equipePublicada || []).length });
     }
     if(acao==="reabrir_escala"){
       const id=txt(body.escala_id);const {data,error}=await db.from("drso_escalas").update({status:"aberta",fechada_em:null,fechada_por:null}).eq("id",id).select("*").single();if(error)throw error;return res.status(200).json({escala:data});
