@@ -44,7 +44,7 @@ BEGIN
   IF NOT EXISTS(SELECT 1 FROM pg_policy WHERE polrelid='storage.objects'::regclass AND polname='banco_horas_comprovantes_deny_direct_client' AND NOT polpermissive) THEN RAISE EXCEPTION 'ASSERT_RESTRICTIVE_STORAGE_POLICY'; END IF;
   IF NOT EXISTS(SELECT 1 FROM pg_policy p WHERE p.polrelid='storage.objects'::regclass AND p.polname='banco_horas_comprovantes_deny_direct_client' AND cardinality(p.polroles)=2 AND p.polroles @> ARRAY[(SELECT oid FROM pg_roles WHERE rolname='anon'),(SELECT oid FROM pg_roles WHERE rolname='authenticated')]::oid[] AND regexp_replace(pg_get_expr(p.polqual,p.polrelid),'::text|[()[:space:]]','','g')='bucket_id<>''banco-horas-comprovantes''' AND regexp_replace(pg_get_expr(p.polwithcheck,p.polrelid),'::text|[()[:space:]]','','g')='bucket_id<>''banco-horas-comprovantes''') THEN RAISE EXCEPTION 'ASSERT_RESTRICTIVE_STORAGE_POLICY_SEMANTICS'; END IF;
   INSERT INTO public.banco_horas_solicitacao_anexos(solicitacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,criado_por)
-  VALUES('20000000-0000-4000-8000-000000000003','fixture/new.pdf','new.pdf','application/pdf',8,repeat('b',64),'10000000-0000-4000-8000-000000000001');
+  VALUES('20000000-0000-4000-8000-000000000004','fixture/new.pdf','new.pdf','application/pdf',8,repeat('b',64),'10000000-0000-4000-8000-000000000001');
   BEGIN
     INSERT INTO public.banco_horas_solicitacao_anexos(solicitacao_id,objeto_path,nome_arquivo,mime_type,tamanho_bytes,sha256,criado_por)
     VALUES('20000000-0000-4000-8000-000000000002','fixture/dispensa.pdf','dispensa.pdf','application/pdf',8,repeat('c',64),'10000000-0000-4000-8000-000000000001');
