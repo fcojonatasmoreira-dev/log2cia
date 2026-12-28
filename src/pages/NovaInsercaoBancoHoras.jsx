@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Clock3,
@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { getPoliciaisBancoHoras } from "../services/policiaisService";
 import { Skeleton, SkeletonPage, SkeletonTable } from "../components/ui/Skeleton";
+import ProcessamentoOverlay from "../components/ui/ProcessamentoOverlay.jsx";
 import CampoDuracaoUtilizacaoFolga from "../components/banco-horas/CampoDuracaoUtilizacaoFolga.js";
 import { criarPayloadUtilizacaoFolga } from "../utils/bancoHorasManual";
 import { enviarAnexoMovimentacaoBancoHoras } from "../services/bancoHorasAnexos.js";
@@ -42,6 +43,7 @@ export default function NovaInsercaoBancoHoras() {
   const [carregando, setCarregando] = useState(true);
   const [erroHistorico, setErroHistorico] = useState("");
   const [salvando, setSalvando] = useState(false);
+  const registroAtivoRef = useRef(false);
   const [erro, setErro] = useState("");
   const [sucesso, setSucesso] = useState("");
   const [arquivoComprovante, setArquivoComprovante] = useState(null);
@@ -138,6 +140,7 @@ export default function NovaInsercaoBancoHoras() {
 
   const registrar = async (e) => {
     e.preventDefault();
+    if (registroAtivoRef.current) return;
     setErro("");
     setSucesso("");
     if (!policialId || !descricao.trim()) {
@@ -174,6 +177,7 @@ export default function NovaInsercaoBancoHoras() {
       setErro("Descreva o outro turno.");
       return;
     }
+    registroAtivoRef.current = true;
     setSalvando(true);
     try {
       let body;
@@ -245,6 +249,7 @@ export default function NovaInsercaoBancoHoras() {
         await enviarAnexoMovimentacaoBancoHoras({movimentacaoId:movimentoId,arquivo:arquivoComprovante});
       }
       }
+      await carregarMovimentacoes(policialId);
       setSucesso(
         tipo === "credito"
           ? "Crédito registrado com sucesso."
@@ -265,16 +270,17 @@ export default function NovaInsercaoBancoHoras() {
       setArquivoComprovante(null);
       setMovimentacaoAnexoPendente("");
       localStorage.removeItem(`bh-concessao-idempotencia:${policialId}`);
-      await carregarMovimentacoes(policialId);
     } catch (e2) {
       setErro(e2.message);
     } finally {
+      registroAtivoRef.current = false;
       setSalvando(false);
     }
   };
 
   return (
-    <div className="space-y-5">
+    <div className="relative">
+      <div className="space-y-5" inert={salvando} aria-hidden={salvando}>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold text-slate-800">Banco de Horas</h1>
@@ -655,6 +661,8 @@ export default function NovaInsercaoBancoHoras() {
           </div>
         )}
       </section>
+      </div>
+      <ProcessamentoOverlay aberto={salvando} mensagem="Registrando movimentação..." />
     </div>
   );
 }
