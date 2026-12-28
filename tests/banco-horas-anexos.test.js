@@ -42,7 +42,7 @@ async function executarRota({ role = "policial", modo = "policial", method = "GE
   };
   const chamadas = [];
   const pedido = {
-    id: SOLICITACAO, policial_id: ATOR, tipo: "inclusao_horas", status: "pendente", ...solicitacao,
+    id: SOLICITACAO, policial_id: ATOR, tipo: "inclusao_horas", status: "pendente", anexo_submissao_pendente: false, ...solicitacao,
   };
   process.env.SESSION_SECRET = "segredo-sintetico-com-comprimento-superior-a-32-caracteres";
   process.env.SUPABASE_URL = "https://supabase.mock.invalid";
@@ -56,7 +56,14 @@ async function executarRota({ role = "policial", modo = "policial", method = "GE
     if (url.pathname === "/rest/v1/policiais") {
       return response(200, { id: ATOR, role, auth_version: 0, credencial_provisionada: true, primeiro_acesso: false });
     }
-    if (url.pathname === "/rest/v1/banco_horas_solicitacoes") return response(200, [pedido]);
+    if (url.pathname === "/rest/v1/banco_horas_solicitacoes") {
+      if (methodAtual === "GET" && url.searchParams.has("chave_idempotencia")) return response(200, []);
+      if (methodAtual === "POST") {
+        const inserted = typeof init.body === "string" ? JSON.parse(init.body) : {};
+        return response(201, [{ ...pedido, ...inserted }]);
+      }
+      return response(200, [pedido]);
+    }
     if (url.pathname === "/rest/v1/banco_horas_solicitacao_anexos") {
       if (methodAtual === "POST" && anexoReserva) return response(201, anexoReserva);
       if (methodAtual === "PATCH" && anexoReserva) return response(200, [{ id: anexoReserva.id }]);
@@ -197,6 +204,48 @@ test("resposta GET expõe somente metadados do anexo, sem caminho, hash ou token
   assert.deepEqual(Object.keys(publico).sort(), ["criado_em", "estado", "id", "mime_type", "nome_arquivo", "solicitacao_id", "tamanho_bytes"].sort());
   const serializado = JSON.stringify(resultado.body);
   assert.doesNotMatch(serializado, /private\/path-must-not-leak|upload_token|sha256|signed_url/);
+});
+
+test("a criação registra atomicamente intenção/hash do comprovante e deixa sem-anexo pronta", async () => {
+  const base = {
+    tipo: "inclusao_horas", horas_solicitadas: 4, data_servico: "2026-12-01",
+    turno: "A", numero_ocorrencia: "BO-123", justificativa: "Justificativa sintética",
+    protocolo_submissao: 2,
+    chave_idempotencia: "50000000-0000-4000-8000-000000000001",
+  };
+  const comAnexo = await executarRota({
+    method: "POST",
+    body: { ...base, anexo_comprobatorio: { nome_arquivo: "prova.pdf", mime_type: "application/pdf", tamanho_bytes: 40, sha256: "a".repeat(64) } },
+  });
+  assert.equal(comAnexo.status, 201);
+  const insertComAnexo = comAnexo.chamadas.find(({ path, method }) => path === "/rest/v1/banco_horas_solicitacoes" && method === "POST");
+  const bodyComAnexo = JSON.parse(insertComAnexo.body);
+  assert.equal(bodyComAnexo.anexo_submissao_pendente, true);
+  assert.equal(bodyComAnexo.anexo_submissao_sha256, "a".repeat(64));
+
+  const semAnexo = await executarRota({ method: "POST", body: { ...base, chave_idempotencia: "50000000-0000-4000-8000-000000000002" } });
+  assert.equal(semAnexo.status, 201);
+  const insertSemAnexo = semAnexo.chamadas.find(({ path, method }) => path === "/rest/v1/banco_horas_solicitacoes" && method === "POST");
+  const bodySemAnexo = JSON.parse(insertSemAnexo.body);
+  assert.equal(bodySemAnexo.anexo_submissao_pendente, false);
+  assert.equal(bodySemAnexo.anexo_submissao_sha256, null);
+});
+
+test("rejeita clientes sem o protocolo explícito de submissão", async () => {
+  const resultado = await executarRota({ method: "POST", body: {
+    tipo: "inclusao_horas", horas_solicitadas: 4, data_servico: "2026-12-01",
+    turno: "A", numero_ocorrencia: "BO-123", justificativa: "Justificativa sintética",
+  } });
+  assert.equal(resultado.status, 426);
+  assert.match(resultado.body.error, /Atualize a página/);
+  assert.equal(resultado.chamadas.some(({ path, method }) => path === "/rest/v1/banco_horas_solicitacoes" && method === "POST"), false);
+});
+
+test("a listagem administrativa filtra no servidor as submissões ainda bloqueadas", async () => {
+  const resultado = await executarRota({ role: "master", modo: "administrativo" });
+  assert.equal(resultado.status, 200);
+  const solicitacoes = resultado.chamadas.find(({ path }) => path === "/rest/v1/banco_horas_solicitacoes");
+  assert.equal(solicitacoes.query.get("anexo_submissao_pendente"), "eq.false");
 });
 
 test("reserva de anexo não aceita dispensa nem solicitações de outro tipo", async () => {

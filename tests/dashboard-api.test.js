@@ -107,6 +107,7 @@ test("modo Policial retorna apenas contagens pessoais e filtra com a identidade 
   const banco = resultado.chamadas.find(({ url }) => url.pathname.endsWith("/banco_horas_solicitacoes"));
   const permutas = resultado.chamadas.find(({ url }) => url.pathname.endsWith("/permutas_servico"));
   assert.equal(banco.url.searchParams.get("policial_id"), `eq.${USER_ID}`);
+  assert.equal(banco.url.searchParams.get("anexo_submissao_pendente"), "eq.false");
   assert.ok(permutas.url.searchParams.get("or").includes(`solicitante_id.eq.${USER_ID}`));
   assert.equal(resultado.chamadas.some(({ url }) => ["/rest/v1/viaturas", "/rest/v1/equipamentos", "/rest/v1/cautelas"].includes(url.pathname)), false);
   assert.equal(resultado.chamadas.filter(({ url }) => url.pathname.endsWith("/policiais")).length, 1, "apenas a validação da sessão consulta policiais");

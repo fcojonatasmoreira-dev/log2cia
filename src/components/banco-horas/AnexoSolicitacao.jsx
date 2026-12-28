@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Download, Eye, FileText, LoaderCircle, Minus, Plus, Upload, X } from "lucide-react";
+import ProcessamentoOverlay from "../ui/ProcessamentoOverlay.jsx";
 import { enviarAnexoSolicitacaoBancoHoras } from "../../services/bancoHorasAnexos.js";
 import { validarMetadadosAnexoBancoHoras } from "../../utils/bancoHorasAnexos.js";
 
@@ -174,9 +175,10 @@ function VisualizadorPdf({ arquivo }) {
   );
 }
 
-export default function AnexoSolicitacao({ anexo, solicitacaoId, permitirEnvio = false, aoAtualizar }) {
+export default function AnexoSolicitacao({ anexo, solicitacaoId, permitirEnvio = false, submissaoAnexoPendente = false, aoAtualizar, aoConcluirSemComprovante }) {
   const [arquivoSelecionado, setArquivoSelecionado] = useState(null);
   const [enviando, setEnviando] = useState(false);
+  const [concluindoSemAnexo, setConcluindoSemAnexo] = useState(false);
   const [baixando, setBaixando] = useState(false);
   const [progresso, setProgresso] = useState(0);
   const [erro, setErro] = useState("");
@@ -186,6 +188,7 @@ export default function AnexoSolicitacao({ anexo, solicitacaoId, permitirEnvio =
   const [imagemUrl, setImagemUrl] = useState("");
   const imagemUrlRef = useRef("");
   const requisicaoAtual = useRef(0);
+  const envioAtivoRef = useRef(false);
   const modalRef = useRef(null);
   const fecharRef = useRef(null);
   const focoAnteriorRef = useRef(null);
@@ -272,7 +275,8 @@ export default function AnexoSolicitacao({ anexo, solicitacaoId, permitirEnvio =
   };
 
   const enviar = async () => {
-    if (!solicitacaoId || !arquivoSelecionado || enviando) return;
+    if (!solicitacaoId || !arquivoSelecionado || envioAtivoRef.current) return;
+    envioAtivoRef.current = true;
     setEnviando(true);
     setErro("");
     setProgresso(0);
@@ -283,7 +287,34 @@ export default function AnexoSolicitacao({ anexo, solicitacaoId, permitirEnvio =
     } catch (error) {
       setErro(error.message || "Não foi possível enviar o comprovante.");
     } finally {
+      envioAtivoRef.current = false;
       setEnviando(false);
+    }
+  };
+
+  const concluirSemComprovante = async () => {
+    if (!solicitacaoId || !submissaoAnexoPendente || envioAtivoRef.current) return;
+    if (!window.confirm("Concluir esta solicitação sem comprovante? A solicitação será liberada para análise e o arquivo reservado, se houver, não poderá ser retomado.")) return;
+    envioAtivoRef.current = true;
+    setConcluindoSemAnexo(true);
+    setErro("");
+    try {
+      const response = await fetch("/api/banco-horas", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ acao: "concluir_solicitacao_sem_anexo", solicitacao_id: solicitacaoId }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error || "Não foi possível concluir sem comprovante.");
+      setArquivoSelecionado(null);
+      await aoConcluirSemComprovante?.();
+      await aoAtualizar?.();
+    } catch (error) {
+      setErro(error.message || "Não foi possível concluir sem comprovante.");
+    } finally {
+      envioAtivoRef.current = false;
+      setConcluindoSemAnexo(false);
     }
   };
 
@@ -348,17 +379,19 @@ export default function AnexoSolicitacao({ anexo, solicitacaoId, permitirEnvio =
         </div>
       ) : (
         <div className="space-y-2">
-          <p className="flex items-center gap-2 text-sm text-slate-500"><FileText aria-hidden="true" className="h-4 w-4 shrink-0" />{!anexo ? "Nenhum comprovante anexado" : anexo.estado === "PENDENTE_UPLOAD" ? "Envio do comprovante incompleto" : anexo.estado === "REJEITADO" ? "Comprovante não validado; tente novamente com o mesmo arquivo" : anexo.estado === "CANCELADO" ? "Envio cancelado; nenhum comprovante foi anexado" : "Comprovante indisponível"}</p>
+          <p className={`flex items-center gap-2 text-sm ${submissaoAnexoPendente ? "font-semibold text-amber-700 dark:text-amber-300" : "text-slate-500 dark:text-slate-300"}`}><FileText aria-hidden="true" className="h-4 w-4 shrink-0" />{submissaoAnexoPendente ? "A solicitação aguarda o comprovante e ainda não está disponível para análise." : !anexo ? "Nenhum comprovante anexado" : anexo.estado === "PENDENTE_UPLOAD" ? "Envio do comprovante incompleto" : anexo.estado === "REJEITADO" ? "Comprovante não validado; tente novamente com o mesmo arquivo" : anexo.estado === "CANCELADO" ? "Envio cancelado; nenhum comprovante foi anexado" : "Comprovante indisponível"}</p>
           {permiteRetomar && anexo?.estado !== "CANCELADO" && (
             <div className="flex flex-wrap items-center gap-2">
               <label className="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-blue-50 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-700"><Upload aria-hidden="true" className="h-4 w-4" />{anexo ? "Selecionar novamente" : "Anexar comprovante"}<input type="file" accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png" className="sr-only" disabled={enviando} onChange={(event) => { selecionarArquivo(event.target.files?.[0]); event.target.value = ""; }} /></label>
               {arquivoSelecionado && <span className="max-w-full break-all text-xs text-slate-600 dark:text-slate-300">{arquivoSelecionado.name}</span>}
               {arquivoSelecionado && <button type="button" onClick={enviar} disabled={enviando} aria-live="polite" className="inline-flex min-h-9 items-center rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50">{enviando ? `Enviando ${progresso}%` : "Enviar comprovante"}</button>}
+              {submissaoAnexoPendente && <button type="button" onClick={concluirSemComprovante} disabled={enviando || concluindoSemAnexo} className="inline-flex min-h-9 items-center rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-800 disabled:opacity-50 dark:border-amber-700 dark:bg-slate-900 dark:text-amber-200">Concluir sem comprovante</button>}
             </div>
           )}
         </div>
       )}
       {erro && !modal && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{erro}</p>}
+      <ProcessamentoOverlay aberto={enviando || concluindoSemAnexo} mensagem={concluindoSemAnexo ? "Concluindo sem comprovante..." : "Concluindo envio do comprovante..."} />
       {modal && typeof document !== "undefined" && createPortal((
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/75 p-2 sm:p-5" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) fecharVisualizacao(); }}>
           <section ref={modalRef} role="dialog" aria-modal="true" aria-label="Visualização do comprovante" tabIndex={-1} className="flex max-h-[96vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-blue-100 bg-white text-slate-900 shadow-2xl outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
