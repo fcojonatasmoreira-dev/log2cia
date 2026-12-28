@@ -101,10 +101,20 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
     }
 
     if (url.pathname === "/rest/v1/banco_horas_solicitacoes") {
-      return Response.json(solicitacoesTeste.length ? solicitacoesTeste : [{ id: "dispensa-1", tipo: "dispensa", status: "deferida" }]);
+      if (metodo === "GET" && url.searchParams.has("chave_idempotencia")) return Response.json([]);
+      const linhas = solicitacoesTeste.length ? solicitacoesTeste : [{ id: "dispensa-1", tipo: "dispensa", status: "deferida" }];
+      if (metodo === "POST") {
+        const inserted = typeof init.body === "string" ? JSON.parse(init.body) : {};
+        return Response.json([{ ...linhas[0], ...inserted, id: "solicitacao-nova" }], { status: 201 });
+      }
+      return Response.json(linhas.map((linha) => ({ anexo_submissao_pendente: false, ...linha })));
     }
 
     if (url.pathname === "/rest/v1/banco_horas_solicitacao_anexos") {
+      return Response.json([]);
+    }
+
+    if (url.pathname === "/rest/v1/banco_horas_movimentacao_anexos") {
       return Response.json([]);
     }
 
@@ -116,7 +126,7 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
       return Response.json(unidadesTeste);
     }
 
-    return Response.json({ message: "Requisição inesperada no teste." }, { status: 404 });
+    return Response.json({ message: `Requisição inesperada no teste: ${url.pathname}` }, { status: 404 });
   };
 
   const tokenBase = criarSessao({ id: actorId, role, auth_version: 0 });
@@ -148,7 +158,7 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
 }
 
 test("solicitação pessoal do Banco de Horas exige modo Policial também na API", async () => {
-  const body = { tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 12,
+  const body = { protocolo_submissao: 2, chave_idempotencia: "50000000-0000-4000-8000-000000000010", tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 12,
     data_servico: "2026-12-01", turno: "A", justificativa: "Necessidade de serviço" };
   const administrativo = await executar({ role: "master", method: "POST", body });
   assert.equal(administrativo.status, 403);
@@ -161,14 +171,14 @@ test("solicitação pessoal do Banco de Horas exige modo Policial também na API
 
 test("API aceita 24h somente em A+B no Banco de Horas e preserva 10h/6h em Outros", async () => {
   for (const body of [
-    { tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 24, data_servico: "2026-12-01", turno: "A+B", justificativa: "Necessidade de serviço" },
-    { tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 10, data_servico: "2026-12-01", turno: "OUTRO", turno_descricao: "14h às 00h", justificativa: "Necessidade de serviço" },
-    { tipo: "dispensa", origem_dispensa: "folga", horas_solicitadas: 6, data_servico: "2026-12-01", turno: "OUTRO", turno_descricao: "06h às 12h", justificativa: "Necessidade de serviço" },
+    { protocolo_submissao: 2, chave_idempotencia: "50000000-0000-4000-8000-000000000011", tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 24, data_servico: "2026-12-01", turno: "A+B", justificativa: "Necessidade de serviço" },
+    { protocolo_submissao: 2, chave_idempotencia: "50000000-0000-4000-8000-000000000012", tipo: "dispensa", origem_dispensa: "banco_horas", horas_solicitadas: 10, data_servico: "2026-12-01", turno: "OUTRO", turno_descricao: "14h às 00h", justificativa: "Necessidade de serviço" },
+    { protocolo_submissao: 2, chave_idempotencia: "50000000-0000-4000-8000-000000000013", tipo: "dispensa", origem_dispensa: "folga", horas_solicitadas: 6, data_servico: "2026-12-01", turno: "OUTRO", turno_descricao: "06h às 12h", justificativa: "Necessidade de serviço" },
   ]) {
     const resultado = await executar({ role: "policial", modo: "policial", method: "POST", body });
     assert.equal(resultado.status, 201, `payload válido: ${JSON.stringify(body)}`);
-    const chamada = resultado.chamadas.find(({ path }) => path === "/rest/v1/banco_horas_solicitacoes"
-      || path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_v1");
+    const chamada = resultado.chamadas.find(({ path, metodo }) => (path === "/rest/v1/banco_horas_solicitacoes" && metodo === "POST")
+      || path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_protocolo_v2");
     assert.ok(chamada);
     if (chamada.path.endsWith("banco_horas_solicitacoes")) assert.equal(chamada.body.horas_solicitadas, body.horas_solicitadas);
     else assert.equal(chamada.body.p_horas_solicitadas, body.horas_solicitadas);
@@ -195,6 +205,8 @@ test("API reserva atomicamente uma unidade sem aceitar escolha individual do pol
     modo: "policial",
     method: "POST",
     body: {
+      protocolo_submissao: 2,
+      chave_idempotencia: "50000000-0000-4000-8000-000000000014",
       tipo: "dispensa",
       origem_dispensa: "folga",
       folga_unidade_id: "10000000-0000-4000-8000-000000000001",
@@ -207,9 +219,11 @@ test("API reserva atomicamente uma unidade sem aceitar escolha individual do pol
   });
 
   assert.equal(resultado.status, 201);
-  const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_v1");
+  const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_protocolo_v2");
   assert.ok(rpc, "solicitação e reserva precisam ser feitas numa única RPC");
-  assert.equal(rpc.body.p_folga_unidade_id, null);
+  assert.equal("p_folga_unidade_id" in rpc.body, false);
+  assert.equal(rpc.body.p_protocolo_submissao, 2);
+  assert.equal(rpc.body.p_anexo_submissao_pendente, false);
   assert.equal(rpc.body.p_turno, "OUTRO");
   assert.equal(rpc.body.p_turno_descricao, "ahf");
 });
@@ -220,6 +234,8 @@ test("API aceita dispensa por folga sem UUID individual e reserva pela RPC", asy
     modo: "policial",
     method: "POST",
     body: {
+      protocolo_submissao: 2,
+      chave_idempotencia: "50000000-0000-4000-8000-000000000015",
       tipo: "dispensa",
       origem_dispensa: "folga",
       horas_solicitadas: 12,
@@ -231,8 +247,10 @@ test("API aceita dispensa por folga sem UUID individual e reserva pela RPC", asy
   });
 
   assert.equal(resultado.status, 201);
-  const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_v1");
-  assert.equal(rpc.body.p_folga_unidade_id, null);
+  const rpc = resultado.chamadas.find(({ path }) => path === "/rest/v1/rpc/solicitar_dispensa_folga_banco_horas_protocolo_v2");
+  assert.equal("p_folga_unidade_id" in rpc.body, false);
+  assert.equal(rpc.body.p_protocolo_submissao, 2);
+  assert.equal(rpc.body.p_anexo_submissao_pendente, false);
 });
 
 test("só gestão administrativa da unidade consulta saldo e unidades da solicitação pendente", async () => {
@@ -460,8 +478,8 @@ const acoesGestao = [
   {
     nome: "concessão de folga",
     method: "POST",
-    body: { acao: "conceder_folga", policial_id: "policial-2", quantidade_folgas: 1, descricao: "Registro de teste" },
-    escrita: "/rest/v1/rpc/conceder_folga_banco_horas_audit_v1",
+    body: { acao: "conceder_folga", policial_id: "policial-2", quantidade_folgas: 1, descricao: "Registro de teste", chave_idempotencia: "50000000-0000-4000-8000-000000000001" },
+    escrita: "/rest/v1/rpc/conceder_folga_banco_horas_idempotente_v1",
   },
   {
     nome: "utilização de folga",

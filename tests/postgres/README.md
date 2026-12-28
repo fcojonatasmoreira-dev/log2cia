@@ -1,5 +1,16 @@
 # Teste local das migrations em PostgreSQL 17.6
 
+## Sincronização de solicitação com comprovante
+
+`bash tests/postgres/run-banco-horas-submission-sync.sh` cria um container
+PostgreSQL 17.6 descartável, sem rede nem portas publicadas e com `PGDATA` em
+tmpfs. Aplica apenas a fixture sintética e a migration candidata de submissão;
+verifica elegibilidade imediata sem comprovante, bloqueio antes/depois da
+reserva, confirmação transacional, retomada/skip e uma concorrência real entre
+duas conexões. Também comprova que o cutover check rejeita solicitações ativas
+e aprova um banco sintético vazio. O runner remove o container e os arquivos
+locais temporários ao terminar. Não use o banco com dados reais.
+
 ## Eventos × Áreas de Operação e exclusão segura
 
 `run-areas-operacao-exclusao.sh` aplica primeiro a migration de indicação de

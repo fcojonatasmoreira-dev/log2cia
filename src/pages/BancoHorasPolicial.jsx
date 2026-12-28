@@ -137,7 +137,7 @@ export default function BancoHorasPolicial({ user }) {
           tipo, origemDispensa, horas, quantidadeFolgas, dataFatoFolga,
           dataServico, turno, turnoDescricao, ocorrencia, justificativa,
         });
-        const anexoComprobatorio = arquivoComprovante && tipo === "folga" ? {
+        const anexoComprobatorio = arquivoComprovante && (tipo === "folga" || tipo === "inclusao_horas") ? {
           nome_arquivo: arquivoComprovante.name,
           mime_type: arquivoComprovante.type,
           tamanho_bytes: arquivoComprovante.size,
@@ -159,7 +159,7 @@ export default function BancoHorasPolicial({ user }) {
           method: "POST",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...payload, chave_idempotencia: chaveIdempotencia, anexo_comprobatorio: anexoComprobatorio }),
+          body: JSON.stringify({ ...payload, protocolo_submissao: 2, chave_idempotencia: chaveIdempotencia, anexo_comprobatorio: anexoComprobatorio }),
         });
         const json = await response.json().catch(() => ({}));
         if (!response.ok) {
@@ -169,18 +169,18 @@ export default function BancoHorasPolicial({ user }) {
           throw error;
         }
         solicitacaoId = json.solicitacao?.id || "";
-        if (arquivoComprovante && tipo === "folga" && !solicitacaoId) {
+      if (arquivoComprovante && (tipo === "folga" || tipo === "inclusao_horas") && !solicitacaoId) {
           throw new Error("A solicitação foi recebida, mas não foi possível confirmar o identificador para enviar o comprovante. Atualize a tela antes de tentar novamente.");
         }
-        if (arquivoComprovante && tipo === "folga") setSolicitacaoComAnexoPendente(solicitacaoId);
+      if (arquivoComprovante && (tipo === "folga" || tipo === "inclusao_horas")) setSolicitacaoComAnexoPendente(solicitacaoId);
       }
-      if (arquivoComprovante && tipo === "folga") await enviarAnexoSolicitacaoBancoHoras({ solicitacaoId, arquivo: arquivoComprovante });
+      if (arquivoComprovante && (tipo === "folga" || tipo === "inclusao_horas")) await enviarAnexoSolicitacaoBancoHoras({ solicitacaoId, arquivo: arquivoComprovante });
       const atualizacao = await carregar();
       if (atualizacao?.status !== "success") {
         throw new Error(atualizacao?.error?.message || "O envio foi recebido, mas não foi possível atualizar as solicitações. Tente novamente; a chave idempotente evita duplicidade.");
       }
       setSucesso(
-        arquivoComprovante && tipo === "folga"
+        arquivoComprovante && (tipo === "folga" || tipo === "inclusao_horas")
           ? "Solicitação e comprovante enviados. Ela ficará pendente até a análise do P1."
           : "Solicitação enviada com sucesso. Ela ficará pendente até a análise do P1.",
       );
@@ -569,11 +569,11 @@ export default function BancoHorasPolicial({ user }) {
                 />
               </div>
             )}
-            {tipo === "folga" && (
+            {(tipo === "folga" || tipo === "inclusao_horas") && (
               <div className="sm:col-span-2">
-                <label className="mb-1 block text-xs font-bold uppercase text-slate-500" htmlFor="comprovante-solicitacao-folga">Comprovante (opcional)</label>
+                <label className="mb-1 block text-xs font-bold uppercase text-slate-500" htmlFor="comprovante-solicitacao">Comprovante (opcional)</label>
                 <input
-                  id="comprovante-solicitacao-folga"
+                  id="comprovante-solicitacao"
                   type="file"
                   accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
                   onChange={(event) => {
@@ -590,7 +590,7 @@ export default function BancoHorasPolicial({ user }) {
                   className="block w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
                 />
                 {arquivoComprovante && <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs"><span className="break-all">{arquivoComprovante.name} · {(arquivoComprovante.size / (1024 * 1024)).toFixed(2)} MiB</span><button type="button" onClick={() => setArquivoComprovante(null)} className="font-semibold text-rose-700">Remover</button></div>}
-                {solicitacaoComAnexoPendente && <p role="status" className="mt-1 text-xs text-amber-700">A solicitação já foi criada. Reenvie para concluir o comprovante; não será criada outra solicitação.</p>}
+                {solicitacaoComAnexoPendente && <p role="status" className="mt-1 text-xs text-amber-700">A solicitação já foi criada e permanece indisponível para análise. Reenvie o mesmo comprovante para concluir sem duplicidade.</p>}
                 <p className="mt-1 text-xs text-slate-500">PDF ou imagem JPEG/PNG, até 5 MiB.</p>
               </div>
             )}
@@ -698,7 +698,25 @@ export default function BancoHorasPolicial({ user }) {
                     anexo={s.anexo_comprobatorio}
                     solicitacaoId={s.id}
                     permitirEnvio={s.status === "pendente"}
+                    submissaoAnexoPendente={s.anexo_submissao_pendente !== false}
                     aoAtualizar={carregar}
+                    aoConcluirSemComprovante={() => {
+                      setSolicitacaoComAnexoPendente("");
+                      setArquivoComprovante(null);
+                      setFormAberto(false);
+                      setTipo("inclusao_horas");
+                      setOrigemDispensa("banco_horas");
+                      setHoras("");
+                      setCargaHorariaDispensa(CARGA_PADRAO_DISPENSA);
+                      setQuantidadeFolgas("1");
+                      setDataFatoFolga("");
+                      setDataServico("");
+                      setTurno("A");
+                      setTurnoDescricao("");
+                      setOcorrencia("");
+                      setJustificativa("");
+                      localStorage.removeItem(`bh-solicitacao-idempotencia:${chaveContextoSessao() || "sessao"}`);
+                    }}
                   />
                 )}
               </article>

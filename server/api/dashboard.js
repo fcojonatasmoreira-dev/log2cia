@@ -103,7 +103,7 @@ export default async function handler(req, res) {
     const metrics = { modo: modoPolicial ? "policial" : "administrativo" };
     if (modoPolicial) {
       const [banco, permutas, licencas] = await Promise.all([
-        contador(db, "banco_horas_solicitacoes", (query) => query.eq("policial_id", usuario.id).eq("status", "pendente")),
+        contador(db, "banco_horas_solicitacoes", (query) => query.eq("policial_id", usuario.id).eq("status", "pendente").eq("anexo_submissao_pendente", false)),
         contador(db, "permutas_servico", (query) => query.or(`solicitante_id.eq.${usuario.id},destinatario_id.eq.${usuario.id}`).in("status", ["AGUARDANDO_CONFIRMACAO", "AGUARDANDO_ANALISE"])),
         indicadoresLicencas(db, usuario, true),
       ]);
@@ -127,7 +127,7 @@ export default async function handler(req, res) {
 
     const tarefas = {};
     if (consultarEfetivo) tarefas.efetivo = contador(db, "policiais", (query) => query.eq("status", "EM ATIVIDADE"));
-    if (consultarBancoHoras) tarefas.banco = contador(db, "banco_horas_solicitacoes", (query) => query.eq("status", "pendente"));
+    if (consultarBancoHoras) tarefas.banco = contador(db, "banco_horas_solicitacoes", (query) => query.eq("status", "pendente").eq("anexo_submissao_pendente", false));
     if (consultarAnalisePermutas) tarefas.analise = contador(db, "permutas_servico", (query) => query.eq("status", "AGUARDANDO_ANALISE"));
     if (consultarEscala) {
       tarefas.escala = db.from("permutas_servico_escala")

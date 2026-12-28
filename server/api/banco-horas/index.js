@@ -119,10 +119,16 @@ function anexoPublico(anexo) {
 
 async function buscarSolicitacaoAnexo(db, solicitacaoId) {
   const { data, error } = await db.from("banco_horas_solicitacoes")
-    .select("id,policial_id,tipo,status")
+    .select("id,policial_id,tipo,status,anexo_submissao_pendente,anexo_submissao_sha256")
     .eq("id", solicitacaoId)
     .maybeSingle();
-  if (error) throw new Error("Não foi possível verificar a solicitação do anexo.");
+  if (error) {
+    const indisponivel = new Error(error.code === "42703" || error.code === "PGRST204"
+      ? "A sincronização segura dos comprovantes ainda não está instalada."
+      : "Não foi possível verificar a solicitação do anexo.");
+    if (error.code === "42703" || error.code === "PGRST204") indisponivel.status = 503;
+    throw indisponivel;
+  }
   return data;
 }
 
@@ -199,6 +205,7 @@ async function emitirArquivoAnexo(req, res, db, usuario) {
   if (!anexo || anexo.estado !== "DISPONIVEL") return respostaPrivada(res, 404, { error: "Documento não encontrado." });
   const solicitacao = await buscarSolicitacaoAnexo(db, anexo.solicitacao_id);
   if (!permiteAnexoComprobatorioBancoHoras(solicitacao?.tipo)
+    || solicitacao?.anexo_submissao_pendente !== false
     || !podeAcessarAnexoBancoHoras({ ...usuario, role: normalizarRole(usuario) }, solicitacao)) {
     return respostaPrivada(res, 404, { error: "Documento não encontrado." });
   }
@@ -235,8 +242,10 @@ async function validarUploadAnexo(req, res, db, usuario) {
   const anexo = await carregarAnexo(db, anexoId, solicitacaoId);
   const solicitacao = anexo ? await buscarSolicitacaoAnexo(db, solicitacaoId) : null;
   if (!anexo || !solicitacao || !eSolicitanteNoModoPolicial(usuario, solicitacao)) return respostaPrivada(res, 404, { error: "Documento não encontrado." });
-  if (anexo.estado === "DISPONIVEL") return respostaPrivada(res, 200, { anexo: anexoPublico(anexo) });
-  if (anexo.estado !== "PENDENTE_UPLOAD") return respostaPrivada(res, 409, { error: "Este documento não pode ser validado." });
+  if (anexo.estado === "DISPONIVEL" && solicitacao.anexo_submissao_pendente === false) {
+    return respostaPrivada(res, 200, { anexo: anexoPublico(anexo) });
+  }
+  if (!['PENDENTE_UPLOAD', 'DISPONIVEL'].includes(anexo.estado)) return respostaPrivada(res, 409, { error: "Este documento não pode ser validado." });
   if (!permiteAnexoComprobatorioBancoHoras(solicitacao.tipo) || solicitacao.status !== "pendente") {
     return respostaPrivada(res, 409, { error: "A solicitação não permite concluir o envio deste documento." });
   }
@@ -262,16 +271,19 @@ async function validarUploadAnexo(req, res, db, usuario) {
     return respostaPrivada(res, 409, { error: "A solicitação não permite concluir o envio deste documento." });
   }
 
-  const { data: atualizado, error } = await db.from("banco_horas_solicitacao_anexos")
-    .update({ estado: "DISPONIVEL", atualizado_em: new Date().toISOString() })
-    .eq("id", anexo.id).eq("estado", "PENDENTE_UPLOAD")
-    .select(CAMPOS_ANEXO).maybeSingle();
-  if (error?.code === "23514" && error.message?.includes("ANEXO_SOLICITACAO_NAO_PENDENTE")) {
-    if (!await rejeitarAnexoPendente(db, anexo)) return respostaPrivada(res, 503, { error: "Não foi possível remover o envio incompleto." });
+  const { data: atualizado, error } = await db.rpc("confirmar_anexo_solicitacao_banco_horas_v1", {
+    p_actor_id: usuario.id,
+    p_solicitacao_id: solicitacaoId,
+    p_anexo_id: anexo.id,
+  });
+  if (error?.message?.includes("ANEXO_SOLICITACAO_NAO_PENDENTE")) {
+    if (!await rejeitarAnexoPendente(db, anexo)) return respostaPrivada(res, 503, { error: "Não foi possível isolar o envio incompleto." });
     return respostaPrivada(res, 409, { error: "A solicitação não permite concluir o envio deste documento." });
   }
-  if (error) throw new Error("Não foi possível concluir o envio do documento.");
-  if (atualizado) return respostaPrivada(res, 200, { anexo: anexoPublico(atualizado) });
+  if (error?.message?.includes("ANEXO_HASH_DIVERGENTE")) return respostaPrivada(res, 409, { error: "O arquivo enviado não corresponde ao comprovante informado na solicitação." });
+  if (error?.code === "PGRST202" || error?.code === "42883") return respostaPrivada(res, 503, { error: "A confirmação segura dos comprovantes ainda não está instalada." });
+  if (error) throw new Error("Não foi possível confirmar o arquivo e liberar a solicitação.");
+  if (atualizado) return respostaPrivada(res, 200, { anexo: anexoPublico(rpcLinha(atualizado)) });
   const atual = await carregarAnexo(db, anexo.id, solicitacaoId);
   if (atual?.estado === "DISPONIVEL") return respostaPrivada(res, 200, { anexo: anexoPublico(atual) });
   return respostaPrivada(res, 409, { error: "O estado do documento mudou. Atualize e tente novamente." });
@@ -292,6 +304,10 @@ async function reservarAnexo(req, res, db, usuario) {
   const validacao = validarMetadadosAnexoBancoHoras({ nome, mime, tamanho });
   if (validacao) return respostaPrivada(res, 400, { error: validacao });
   if (!/^[0-9a-f]{64}$/.test(hashArquivo)) return respostaPrivada(res, 400, { error: "O hash do documento é inválido." });
+  if (solicitacao.anexo_submissao_pendente && solicitacao.anexo_submissao_sha256
+    && solicitacao.anexo_submissao_sha256 !== hashArquivo) {
+    return respostaPrivada(res, 409, { error: "Para retomar esta submissão, selecione o mesmo arquivo informado originalmente." });
+  }
   const extensao = nome.split(".").pop().toLowerCase();
   let anexo = await (async () => {
     const { data, error } = await db.from("banco_horas_solicitacao_anexos")
@@ -391,6 +407,22 @@ async function cancelarAnexoPendente(req, res, db, usuario) {
   // O token emitido continua válido até sua expiração. Preserve o tombstone e
   // deixe a conferência manual remover o objeto após esse prazo.
   return respostaPrivada(res, 200, { sucesso: true });
+}
+
+async function concluirSolicitacaoSemAnexo(req, res, db, usuario) {
+  if (usuario.modo_acesso !== "policial") return respostaPrivada(res, 403, { error: "Somente o solicitante pode concluir o envio sem comprovante." });
+  const solicitacaoId = texto(req.body?.solicitacao_id);
+  if (!validarUuid(solicitacaoId)) return respostaPrivada(res, 400, { error: "Identificador da solicitação inválido." });
+  const { data, error } = await db.rpc("concluir_solicitacao_sem_anexo_banco_horas_v1", {
+    p_actor_id: usuario.id,
+    p_solicitacao_id: solicitacaoId,
+  });
+  if (error?.message?.includes("SOLICITACAO_NAO_ENCONTRADA")) return respostaPrivada(res, 404, { error: "Solicitação não encontrada." });
+  if (error?.message?.includes("ANEXO_JA_DISPONIVEL")) return respostaPrivada(res, 409, { error: "O comprovante já foi confirmado e não pode ser removido nesta ação." });
+  if (error?.message?.includes("SUBMISSAO_NAO_PENDENTE")) return respostaPrivada(res, 409, { error: "Esta solicitação não está aguardando a conclusão de um comprovante." });
+  if (error?.code === "PGRST202" || error?.code === "42883") return respostaPrivada(res, 503, { error: "A conclusão segura da submissão ainda não está instalada." });
+  if (error) throw new Error("Não foi possível concluir a solicitação sem comprovante.");
+  return respostaPrivada(res, 200, { sucesso: true, solicitacao: rpcLinha(data) });
 }
 
 async function permissaoMovimentacaoAnexo(db, usuario, movimentacaoId) {
@@ -550,10 +582,11 @@ async function listarOpcoesFolgaDispensa(db, usuario, res, solicitacaoId) {
   }
   if (!validarUuid(solicitacaoId)) return respostaErro(res, 400, "Identificador da solicitação inválido.");
   const { data: solicitacao, error: erroSolicitacao } = await db.from("banco_horas_solicitacoes")
-    .select("id,policial_id,tipo,origem_dispensa,status")
+    .select("id,policial_id,tipo,origem_dispensa,status,anexo_submissao_pendente")
     .eq("id", solicitacaoId).maybeSingle();
   if (erroSolicitacao) throw erroSolicitacao;
-  if (!solicitacao || solicitacao.tipo !== "dispensa" || solicitacao.origem_dispensa !== "folga") {
+  if (!solicitacao || solicitacao.tipo !== "dispensa" || solicitacao.origem_dispensa !== "folga"
+    || solicitacao.anexo_submissao_pendente !== false) {
     return respostaErro(res, 404, "Solicitação não encontrada.");
   }
   const { data: policial, error: erroPolicial } = await db.from("policiais")
@@ -664,6 +697,7 @@ export default async function handler(req, res) {
         movQuery = movQuery.eq("policial_id", policialId);
         solQuery = solQuery.eq("policial_id", policialId);
       }
+      if (gestorAdministrativo) solQuery = solQuery.eq("anexo_submissao_pendente", false);
 
       const [
         { data: movimentacoes, error: erroMov },
@@ -964,6 +998,7 @@ export default async function handler(req, res) {
       if (body.acao === "anexo_reservar") return await reservarAnexo(req, res, db, usuario);
       if (body.acao === "anexo_validar_upload") return await validarUploadAnexo(req, res, db, usuario);
       if (body.acao === "anexo_cancelar") return await cancelarAnexoPendente(req, res, db, usuario);
+      if (body.acao === "concluir_solicitacao_sem_anexo") return await concluirSolicitacaoSemAnexo(req, res, db, usuario);
       if (body.acao === "movimentacao_anexo_reservar") return await reservarAnexoMovimentacao(req,res,db,usuario);
       if (body.acao === "movimentacao_anexo_validar_upload") return await validarUploadAnexoMovimentacao(req,res,db,usuario);
       if (body.acao === "cancelar_solicitacao") {
@@ -1237,6 +1272,9 @@ export default async function handler(req, res) {
         );
       }
 
+      if (body.protocolo_submissao !== 2) {
+        return respostaErro(res, 426, "Esta versão do formulário não é compatível com o envio seguro. Atualize a página e tente novamente.");
+      }
       const chaveIdempotencia = texto(body.chave_idempotencia);
       if (!validarUuid(chaveIdempotencia)) return respostaErro(res, 400, "A chave de envio da solicitação é inválida.");
       let metadadosAnexo = null;
@@ -1247,7 +1285,7 @@ export default async function handler(req, res) {
         const tamanho = Number(anexo?.tamanho_bytes);
         const sha256 = texto(anexo?.sha256).toLowerCase();
         const erro = validarMetadadosAnexoBancoHoras({ nome, mime, tamanho });
-        if (!eFolga || erro || !/^[0-9a-f]{64}$/.test(sha256)) return respostaErro(res, 400, erro || "Os dados do comprovante são inválidos para esta solicitação.");
+        if (!permiteAnexoComprobatorioBancoHoras(tipo) || erro || !/^[0-9a-f]{64}$/.test(sha256)) return respostaErro(res, 400, erro || "Os dados do comprovante são inválidos para esta solicitação.");
         metadadosAnexo = { nome_arquivo: nome, mime_type: mime, tamanho_bytes: tamanho, sha256 };
       }
       const camposSolicitacao = {
@@ -1263,7 +1301,7 @@ export default async function handler(req, res) {
       if (repetida) return repetida;
 
       if (eDispensaFolga) {
-        const { data, error } = await db.rpc("solicitar_dispensa_folga_banco_horas_idempotente_v1", {
+        const { data, error } = await db.rpc("solicitar_dispensa_folga_banco_horas_protocolo_v2", {
           p_actor_id: usuario.id,
           p_horas_solicitadas: horas,
           p_data_servico: dataServico,
@@ -1273,6 +1311,9 @@ export default async function handler(req, res) {
           p_numero_ocorrencia: ocorrencia || null,
           p_chave_idempotencia: chaveIdempotencia,
           p_hash_idempotencia: hashIdempotencia,
+          p_protocolo_submissao: 2,
+          p_anexo_submissao_pendente: Boolean(metadadosAnexo),
+          p_anexo_submissao_sha256: metadadosAnexo?.sha256 || null,
         });
         if (error) {
           if (error.message?.includes("IDEMPOTENCY_KEY_REUSED")) return respostaErro(res,409,"A chave de envio já foi usada com dados diferentes. Gere uma nova solicitação.");
@@ -1285,7 +1326,13 @@ export default async function handler(req, res) {
 
       const { data, error } = await db
         .from("banco_horas_solicitacoes")
-        .insert({ ...camposSolicitacao, chave_idempotencia: chaveIdempotencia, hash_idempotencia: hashIdempotencia })
+        .insert({
+          ...camposSolicitacao,
+          chave_idempotencia: chaveIdempotencia,
+          hash_idempotencia: hashIdempotencia,
+          anexo_submissao_pendente: Boolean(metadadosAnexo),
+          anexo_submissao_sha256: metadadosAnexo?.sha256 || null,
+        })
         .select("*")
         .single();
 
@@ -1293,6 +1340,9 @@ export default async function handler(req, res) {
         const atual = await buscarSolicitacaoIdempotente(db, usuario.id, chaveIdempotencia);
         const resposta = respostaSolicitacaoRepetida(res, atual, hashIdempotencia);
         if (resposta) return resposta;
+      }
+      if (error?.code === "42703" || error?.code === "PGRST204") {
+        return respostaErro(res, 503, "A sincronização segura do envio de comprovantes ainda não está instalada.");
       }
       if (error) throw error;
       const solicitacao = { ...data };
@@ -1481,6 +1531,24 @@ export default async function handler(req, res) {
         return respostaErro(res, 400, "Informe o motivo do indeferimento.");
       }
 
+      // Também fecha o intervalo entre deploy do código e instalação da
+      // migration: sem a coluna, a API não encaminha uma decisão à RPC legada.
+      const { data: submissao, error: erroSubmissao } = await db
+        .from("banco_horas_solicitacoes")
+        .select("id,anexo_submissao_pendente")
+        .eq("id", solicitacaoId)
+        .maybeSingle();
+      if (erroSubmissao) {
+        if (erroSubmissao.code === "42703" || erroSubmissao.code === "PGRST204") {
+          return respostaErro(res, 503, "A sincronização segura das submissões ainda não está instalada.");
+        }
+        throw erroSubmissao;
+      }
+      if (!submissao) return respostaErro(res, 404, "Solicitação não encontrada.");
+      if (submissao.anexo_submissao_pendente !== false) {
+        return respostaErro(res, 409, "A solicitação ainda não está liberada para análise.");
+      }
+
       const { data, error } = await db.rpc(
         "analisar_solicitacao_banco_horas_v3",
         {
@@ -1492,6 +1560,9 @@ export default async function handler(req, res) {
       );
 
       if (error) {
+        if (error.message?.includes("SUBMISSAO_ANEXO_INCOMPLETA")) {
+          return respostaErro(res, 409, "A solicitação ainda está concluindo o envio do comprovante e não pode ser analisada.");
+        }
         if (error.message?.includes("SOLICITACAO_NAO_PENDENTE")) {
           return respostaErro(
             res,
