@@ -6,6 +6,7 @@ umask 077
 # publica portas ou conecta ao Supabase. Requer imagem postgres:17.6 já local.
 readonly IMAGE='postgres:17.6'
 readonly DB='log2cia_bh_admin_rebuild_test'
+readonly DB_ANEXOS='log2cia_bh_attachment_migration_test'
 readonly ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly FIXTURE="$ROOT/fixture-banco-horas-anexos.sql"
 readonly ASSERTIONS="$ROOT/assert-banco-horas-anexos.sql"
@@ -70,7 +71,38 @@ version="$("$ENGINE" exec "$container" psql -X -U postgres -d "$DB" -Atqc 'SHOW 
 "$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 \
   -f - < "$FIXTURE" >/dev/null
 "$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 \
+  -f - < "$ROOT/../../supabase/manual/20261224_banco_horas_idempotencia_tipos_solicitacao.sql" >/dev/null
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 \
+  -f - < "$ROOT/assert-banco-horas-idempotency.sql"
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 \
+  -f - < "$ROOT/../../supabase/manual/20261224_banco_horas_movimentacao_anexos_idempotencia.sql" >/dev/null
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 \
+  -f - < "$ROOT/assert-banco-horas-movimentacao-anexos.sql"
+"$ENGINE" exec "$container" createdb -U postgres "$DB_ANEXOS"
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - < "$ROOT/fixture-banco-horas-anexo-migration.sql" >/dev/null
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - < "$ROOT/assert-prepublication-targets-absent.sql" >/dev/null
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - < "$ROOT/../../supabase/manual/20261224_banco_horas_publicacao_preflight.sql" >/dev/null
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - < "$ROOT/../../supabase/manual/20261224_banco_horas_anexos_folga.sql" >/dev/null
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - < "$ROOT/assert-banco-horas-anexo-migration.sql"
+"$ENGINE" exec "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 \
+  -c "DROP POLICY banco_horas_comprovantes_deny_direct_client ON storage.objects; CREATE POLICY banco_horas_comprovantes_deny_direct_client ON storage.objects FOR ALL TO anon,authenticated USING(true) WITH CHECK(true)" >/dev/null
+set +e
+legacy_policy_error="$("$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB_ANEXOS" -v ON_ERROR_STOP=1 -f - < "$ROOT/../../supabase/manual/20261224_banco_horas_anexos_folga.sql" 2>&1)"
+legacy_policy_rc=$?
+set -e
+if (( legacy_policy_rc == 0 )) || [[ "$legacy_policy_error" != *'policy existente de comprovantes incompatível'* ]]; then
+  echo 'RUNNER_FAIL|reason=incompatible_legacy_storage_policy_not_rejected' >&2; exit 14
+fi
+preserved_after_rejection="$("$ENGINE" exec "$container" psql -X -U postgres -d "$DB_ANEXOS" -Atqc "select count(*) from public.banco_horas_solicitacao_anexos where id='40000000-0000-4000-8000-000000000001' and estado='DISPONIVEL'; select count(*) from storage.objects where id='60000000-0000-4000-8000-000000000001'; select polpermissive from pg_policy where polrelid='storage.objects'::regclass and polname='banco_horas_comprovantes_deny_direct_client'")"
+[[ "$preserved_after_rejection" == $'1\n1\nt' ]] || { echo 'RUNNER_FAIL|reason=incompatible_policy_failure_changed_legacy_data' >&2; exit 15; }
+"$ENGINE" exec "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 \
+  -c "INSERT INTO public.banco_horas_solicitacoes (id,policial_id,tipo,chave_idempotencia,hash_idempotencia,justificativa) VALUES ('20000000-0000-4000-8000-000000000011','10000000-0000-4000-8000-000000000001','folga','50000000-0000-4000-8000-000000000011',repeat('a',64),'fixture idempotency')" >/dev/null
+duplicate_output="$("$ENGINE" exec "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 \
+  -c "INSERT INTO public.banco_horas_solicitacoes (id,policial_id,tipo,chave_idempotencia,hash_idempotencia,justificativa) VALUES ('20000000-0000-4000-8000-000000000012','10000000-0000-4000-8000-000000000001','folga','50000000-0000-4000-8000-000000000011',repeat('a',64),'fixture duplicate')" 2>&1 || true)"
+[[ "$duplicate_output" == *"duplicate key value violates unique constraint"* ]] || { echo 'RUNNER_FAIL|reason=idempotency_unique_constraint_not_enforced' >&2; exit 8; }
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 \
   -f - < "$ASSERTIONS" >/dev/null
+"$ENGINE" exec -i "$container" psql -X -U postgres -d "$DB" -v ON_ERROR_STOP=1 -f - < "$ROOT/../../supabase/manual/20261224_banco_horas_publicacao_postcheck.sql" >/dev/null
 
 expect_denied() {
   local label="$1" sql="$2" output rc
@@ -164,6 +196,6 @@ status="$("$ENGINE" exec "$container" psql -X -U postgres -d "$DB" -Atqc \
 [[ "$status" == 'pendente' ]] || { echo 'RUNNER_FAIL|reason=rollback_not_preserved' >&2; exit 8; }
 
 echo 'SYNTHETIC_FIXTURE|status=PASS|postgresql=17.6|network=none|published_ports=0|pgdata=tmpfs'
-echo 'SYNTHETIC_ASSERTIONS|status=PASS|schema=ok|rls_acl=ok|constraints=ok|rollback=ok'
+echo 'SYNTHETIC_ASSERTIONS|status=PASS|schema=ok|rls_acl=ok|constraints=ok|idempotency=unique|rollback=ok'
 echo 'SYNTHETIC_PERMISSION_TESTS|status=PASS|client_denied=2|service_protected_update_denied=1|service_delete_denied=1'
 echo 'SYNTHETIC_CONCURRENCY|status=PASS|attachment_first=serialized|rpc_first=attachment_rejected'

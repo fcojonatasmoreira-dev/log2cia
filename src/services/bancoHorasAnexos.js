@@ -75,3 +75,17 @@ export async function enviarAnexoSolicitacaoBancoHoras({ solicitacaoId, arquivo,
 export function cancelarAnexoPendenteBancoHoras(solicitacaoId) {
   return postAcaoAnexoBancoHoras("anexo_cancelar", { solicitacao_id: solicitacaoId });
 }
+
+export async function enviarAnexoMovimentacaoBancoHoras({ movimentacaoId, arquivo, onProgress }) {
+  const validacao=validarMetadadosAnexoBancoHoras({nome:arquivo?.name,mime:arquivo?.type,tamanho:arquivo?.size});
+  if(validacao)throw new Error(validacao);
+  const sha256=await sha256ArquivoBancoHoras(arquivo);
+  const reserva=await postAcaoAnexoBancoHoras("movimentacao_anexo_reservar",{movimentacao_id:movimentacaoId,nome_arquivo:arquivo.name,mime_type:arquivo.type,tamanho_bytes:arquivo.size,sha256});
+  if(reserva.ja_disponivel)return reserva.anexo;
+  let erroEnvio;
+  try{await putArquivoAssinado(reserva.signed_url,arquivo,onProgress);}catch(error){erroEnvio=error;}
+  const validado=await postAcaoAnexoBancoHoras("movimentacao_anexo_validar_upload",{movimentacao_id:movimentacaoId});
+  if(erroEnvio&&!validado.anexo)throw erroEnvio;
+  onProgress?.(100);
+  return validado.anexo;
+}

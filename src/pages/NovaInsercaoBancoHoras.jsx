@@ -10,6 +10,8 @@ import { getPoliciaisBancoHoras } from "../services/policiaisService";
 import { Skeleton, SkeletonPage, SkeletonTable } from "../components/ui/Skeleton";
 import CampoDuracaoUtilizacaoFolga from "../components/banco-horas/CampoDuracaoUtilizacaoFolga.js";
 import { criarPayloadUtilizacaoFolga } from "../utils/bancoHorasManual";
+import { enviarAnexoMovimentacaoBancoHoras } from "../services/bancoHorasAnexos.js";
+import { sha256ArquivoBancoHoras } from "../utils/bancoHorasAnexos.js";
 
 const formatarData = (valor) => {
   if (!valor) return "—";
@@ -42,6 +44,8 @@ export default function NovaInsercaoBancoHoras() {
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState("");
   const [sucesso, setSucesso] = useState("");
+  const [arquivoComprovante, setArquivoComprovante] = useState(null);
+  const [movimentacaoAnexoPendente, setMovimentacaoAnexoPendente] = useState("");
 
   const carregarPoliciais = useCallback(async () => {
     const policiais = await getPoliciaisBancoHoras();
@@ -207,6 +211,22 @@ export default function NovaInsercaoBancoHoras() {
           turno_descricao: turno === "OUTRO" ? turnoDescricao.trim() : null,
         };
       }
+      let anexoComprobatorio = null;
+      if(tipo==="concessao_folga"&&arquivoComprovante){
+        anexoComprobatorio={nome_arquivo:arquivoComprovante.name,mime_type:arquivoComprovante.type,tamanho_bytes:arquivoComprovante.size,sha256:await sha256ArquivoBancoHoras(arquivoComprovante)};
+      }
+      if(tipo==="concessao_folga"&&!movimentacaoAnexoPendente){
+        const rascunho=JSON.stringify({...body,anexo_comprobatorio:anexoComprobatorio});
+        const storageKey=`bh-concessao-idempotencia:${policialId}`;
+        let registro=null;try{registro=JSON.parse(localStorage.getItem(storageKey)||"null");}catch{}
+        let chave=registro?.hash===rascunho?registro.chave:"";
+        if(!chave){chave=globalThis.crypto?.randomUUID?.();if(!chave)throw new Error("Este navegador não permite gerar uma chave segura para a concessão.");localStorage.setItem(storageKey,JSON.stringify({hash:rascunho,chave}));}
+        body={...body,chave_idempotencia:chave,anexo_comprobatorio:anexoComprobatorio};
+      }
+      if(tipo==="concessao_folga"&&movimentacaoAnexoPendente){
+        if(!arquivoComprovante)throw new Error("Selecione novamente o comprovante para concluir o envio pendente.");
+        await enviarAnexoMovimentacaoBancoHoras({movimentacaoId:movimentacaoAnexoPendente,arquivo:arquivoComprovante});
+      } else {
       const response = await fetch("/api/banco-horas", {
         method: "POST",
         credentials: "include",
@@ -218,6 +238,13 @@ export default function NovaInsercaoBancoHoras() {
         throw new Error(
           json.error || "Não foi possível registrar a movimentação.",
         );
+      const movimentoId=json.movimentacao?.id||"";
+      if(tipo==="concessao_folga"&&arquivoComprovante){
+        if(!movimentoId)throw new Error("A concessão foi registrada, mas não foi possível confirmar o identificador para anexar o comprovante.");
+        setMovimentacaoAnexoPendente(movimentoId);
+        await enviarAnexoMovimentacaoBancoHoras({movimentacaoId:movimentoId,arquivo:arquivoComprovante});
+      }
+      }
       setSucesso(
         tipo === "credito"
           ? "Crédito registrado com sucesso."
@@ -235,6 +262,9 @@ export default function NovaInsercaoBancoHoras() {
       setDataReferencia("");
       setTurno("");
       setTurnoDescricao("");
+      setArquivoComprovante(null);
+      setMovimentacaoAnexoPendente("");
+      localStorage.removeItem(`bh-concessao-idempotencia:${policialId}`);
       await carregarMovimentacoes(policialId);
     } catch (e2) {
       setErro(e2.message);
@@ -344,7 +374,7 @@ export default function NovaInsercaoBancoHoras() {
             </div>
             <div>
               <label className="block text-xs font-bold uppercase text-slate-500 mb-1">
-                Tipo de lançamento
+                O que deseja registrar?
               </label>
               <select
                 value={tipo}
@@ -359,18 +389,29 @@ export default function NovaInsercaoBancoHoras() {
                 }}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm bg-white"
               >
-                <option value="credito">Crédito de horas</option>
-                <option value="debito">Débito de horas</option>
+                <option value="credito">Adicionar horas ao saldo do policial</option>
+                <option value="debito">Descontar horas do saldo do policial</option>
                 <option value="dispensa">
-                  Dispensa de serviço (débito no banco)
+                  Registrar dispensa de serviço (débito no banco)
                 </option>
                 <option value="concessao_folga">
-                  Concessão de folga de serviço
+                  Adicionar folga ao saldo do policial
                 </option>
                 <option value="utilizacao_folga">
-                  Utilização de folga de serviço
+                  Descontar folga do saldo do policial
                 </option>
               </select>
+              <p className="mt-1 text-xs text-slate-500">
+                {tipo === "credito"
+                  ? "Aumenta o saldo de horas do policial."
+                  : tipo === "debito"
+                    ? "Reduz o saldo de horas do policial."
+                    : tipo === "concessao_folga"
+                      ? "Inclui uma ou mais folgas disponíveis no saldo do policial."
+                      : tipo === "utilizacao_folga"
+                        ? "Registra a utilização de uma folga já disponível."
+                        : "Registra uma dispensa de serviço e sua compensação."}
+              </p>
             </div>
             {tipo === "utilizacao_folga" ? null : (
               <div>
@@ -492,6 +533,13 @@ export default function NovaInsercaoBancoHoras() {
                 className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm resize-y"
               />
             </div>
+            {tipo === "concessao_folga" && <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <label className="block text-xs font-bold uppercase text-slate-600">Comprovante opcional da concessão</label>
+              <p className="mt-1 text-xs text-slate-500">PDF ou imagem, até 5 MiB. O documento ficará privado e vinculado à movimentação.</p>
+              <input type="file" accept="application/pdf,image/jpeg,image/png,.pdf,.jpg,.jpeg,.png" disabled={Boolean(movimentacaoAnexoPendente)} onChange={e=>setArquivoComprovante(e.target.files?.[0]||null)} className="mt-2 block w-full text-sm" />
+              {arquivoComprovante && <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-white p-2 text-xs"><span className="truncate">{arquivoComprovante.name} · {(arquivoComprovante.size/1024).toLocaleString("pt-BR",{maximumFractionDigits:0})} KB</span><button type="button" disabled={Boolean(movimentacaoAnexoPendente)} onClick={()=>setArquivoComprovante(null)} className="font-semibold text-rose-700 disabled:opacity-50">Remover</button></div>}
+              {movimentacaoAnexoPendente && <p role="status" className="mt-2 text-xs font-medium text-amber-700">A concessão já foi registrada. Reenvie para concluir o comprovante; não será criada outra movimentação.</p>}
+            </div>}
             <div className="sm:col-span-2 flex justify-end">
               <button
                 type="submit"
@@ -584,6 +632,7 @@ export default function NovaInsercaoBancoHoras() {
                     </td>
                     <td className="p-3 min-w-64">
                       {m.descricao || "—"}
+                      {(m.anexos_comprobatorios||[]).map(anexo=><a key={anexo.id} href={`/api/banco-horas?acao=movimentacao_anexo_arquivo&id=${encodeURIComponent(anexo.id)}`} target="_blank" rel="noreferrer" className="ml-2 inline-flex text-xs font-semibold text-blue-700 underline">Comprovante · {anexo.nome_arquivo}</a>)}
                       {m.turno ? (
                         <span className="ml-2 text-xs text-slate-500">
                           Turno {m.turno}

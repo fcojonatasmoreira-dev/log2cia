@@ -12,6 +12,9 @@ import {
 import { CARGA_PADRAO_DISPENSA, textoTurnoDispensa } from "../utils/bancoHorasDispensa.js";
 import { solicitarRevalidacaoSessao } from "../services/sessionService";
 import AnexoSolicitacao from "../components/banco-horas/AnexoSolicitacao.jsx";
+import { enviarAnexoSolicitacaoBancoHoras } from "../services/bancoHorasAnexos.js";
+import { validarMetadadosAnexoBancoHoras } from "../utils/bancoHorasAnexos.js";
+import { sha256ArquivoBancoHoras } from "../utils/bancoHorasAnexos.js";
 
 const dataBR = (valor) => {
   if (!valor) return "—";
@@ -62,6 +65,8 @@ export default function BancoHorasPolicial({ user }) {
   const [turnoDescricao, setTurnoDescricao] = useState("");
   const [ocorrencia, setOcorrencia] = useState("");
   const [justificativa, setJustificativa] = useState("");
+  const [arquivoComprovante, setArquivoComprovante] = useState(null);
+  const [solicitacaoComAnexoPendente, setSolicitacaoComAnexoPendente] = useState("");
 
   const carregar = useCallback(async () => {
     return consulta.run(async () => {
@@ -122,33 +127,58 @@ export default function BancoHorasPolicial({ user }) {
     }
     setEnviando(true);
     try {
-      const response = await fetch("/api/banco-horas", {
-        method: "POST",
-        credentials: "include",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(montarPayloadSolicitacaoBancoHoras({
-          tipo,
-          origemDispensa,
-          horas,
-          quantidadeFolgas,
-          dataFatoFolga,
-          dataServico,
-          turno,
-          turnoDescricao,
-          ocorrencia,
-          justificativa,
-        })),
-      });
-      const json = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        if (response.status === 401 || response.status === 403) solicitarRevalidacaoSessao();
-        const error = new Error(json.error || "Não foi possível enviar a solicitação.");
-        error.status = response.status;
-        throw error;
+      let solicitacaoId = solicitacaoComAnexoPendente;
+      if (!solicitacaoId) {
+        const payload = montarPayloadSolicitacaoBancoHoras({
+          tipo, origemDispensa, horas, quantidadeFolgas, dataFatoFolga,
+          dataServico, turno, turnoDescricao, ocorrencia, justificativa,
+        });
+        const anexoComprobatorio = arquivoComprovante && tipo === "folga" ? {
+          nome_arquivo: arquivoComprovante.name,
+          mime_type: arquivoComprovante.type,
+          tamanho_bytes: arquivoComprovante.size,
+          sha256: await sha256ArquivoBancoHoras(arquivoComprovante),
+        } : null;
+        const hashRascunho = JSON.stringify({ ...payload, anexo_comprobatorio: anexoComprobatorio });
+        const storageKey = `bh-solicitacao-idempotencia:${chaveContextoSessao() || "sessao"}`;
+        let chaveIdempotencia;
+        try {
+          const salvo = JSON.parse(localStorage.getItem(storageKey) || "null");
+          chaveIdempotencia = salvo?.hash === hashRascunho ? salvo.chave : "";
+        } catch { chaveIdempotencia = ""; }
+        if (!chaveIdempotencia) {
+          chaveIdempotencia = globalThis.crypto?.randomUUID?.();
+          if (!chaveIdempotencia) throw new Error("Este navegador não permite gerar uma chave segura para o envio.");
+          localStorage.setItem(storageKey, JSON.stringify({ hash: hashRascunho, chave: chaveIdempotencia }));
+        }
+        const response = await fetch("/api/banco-horas", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...payload, chave_idempotencia: chaveIdempotencia, anexo_comprobatorio: anexoComprobatorio }),
+        });
+        const json = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          if (response.status === 401 || response.status === 403) solicitarRevalidacaoSessao();
+          const error = new Error(json.error || "Não foi possível enviar a solicitação.");
+          error.status = response.status;
+          throw error;
+        }
+        solicitacaoId = json.solicitacao?.id || "";
+        if (arquivoComprovante && tipo === "folga" && !solicitacaoId) {
+          throw new Error("A solicitação foi recebida, mas não foi possível confirmar o identificador para enviar o comprovante. Atualize a tela antes de tentar novamente.");
+        }
+        if (arquivoComprovante && tipo === "folga") setSolicitacaoComAnexoPendente(solicitacaoId);
       }
+      if (arquivoComprovante && tipo === "folga") await enviarAnexoSolicitacaoBancoHoras({ solicitacaoId, arquivo: arquivoComprovante });
       setSucesso(
-        "Solicitação enviada com sucesso. Ela ficará pendente até a análise do P1.",
+        arquivoComprovante && tipo === "folga"
+          ? "Solicitação e comprovante enviados. Ela ficará pendente até a análise do P1."
+          : "Solicitação enviada com sucesso. Ela ficará pendente até a análise do P1.",
       );
+      setSolicitacaoComAnexoPendente("");
+      localStorage.removeItem(`bh-solicitacao-idempotencia:${chaveContextoSessao() || "sessao"}`);
+      setArquivoComprovante(null);
       setFormAberto(false);
       setTipo("inclusao_horas");
       setOrigemDispensa("banco_horas");
@@ -223,7 +253,7 @@ export default function BancoHorasPolicial({ user }) {
             className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-700"
           >
             <PlusCircle className="w-4 h-4" />
-            {formAberto ? "Fechar formulário" : "Nova inserção"}
+            {formAberto ? "Fechar formulário" : "Nova solicitação"}
           </button>
           <button
             onClick={() => {
@@ -284,7 +314,7 @@ export default function BancoHorasPolicial({ user }) {
           >
             <div>
               <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
-                Tipo de solicitação
+                O que você deseja solicitar?
               </label>
               <select
                 value={tipo}
@@ -302,10 +332,17 @@ export default function BancoHorasPolicial({ user }) {
                 }}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm"
               >
-                <option value="inclusao_horas">Inclusão de horas</option>
-                <option value="folga">Solicitar crédito de folga</option>
+                <option value="inclusao_horas">Solicitar inclusão de horas ao meu saldo</option>
+                <option value="folga">Solicitar inclusão de folga ao meu saldo</option>
                 <option value="dispensa">Solicitar dispensa de serviço</option>
               </select>
+              <p className="mt-1 text-xs text-slate-500">
+                {tipo === "folga"
+                  ? "Use esta opção para pedir que uma ou mais folgas sejam incluídas no seu saldo."
+                  : tipo === "dispensa"
+                    ? "Use esta opção para pedir dispensa de um serviço informado abaixo."
+                    : "Use esta opção para pedir que horas sejam incluídas no seu saldo."}
+              </p>
             </div>
             {tipo === "folga" ? (
               <>
@@ -523,6 +560,31 @@ export default function BancoHorasPolicial({ user }) {
                 />
               </div>
             )}
+            {tipo === "folga" && (
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-bold uppercase text-slate-500" htmlFor="comprovante-solicitacao-folga">Comprovante (opcional)</label>
+                <input
+                  id="comprovante-solicitacao-folga"
+                  type="file"
+                  accept=".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"
+                  onChange={(event) => {
+                    const arquivo = event.target.files?.[0] || null;
+                    const validacao = arquivo ? validarMetadadosAnexoBancoHoras({ nome: arquivo.name, mime: arquivo.type, tamanho: arquivo.size }) : null;
+                    if (validacao) {
+                      setArquivoComprovante(null);
+                      setErro(validacao);
+                    } else {
+                      setArquivoComprovante(arquivo);
+                      setErro("");
+                    }
+                  }}
+                  className="block w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"
+                />
+                {arquivoComprovante && <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs"><span className="break-all">{arquivoComprovante.name} · {(arquivoComprovante.size / (1024 * 1024)).toFixed(2)} MiB</span><button type="button" onClick={() => setArquivoComprovante(null)} className="font-semibold text-rose-700">Remover</button></div>}
+                {solicitacaoComAnexoPendente && <p role="status" className="mt-1 text-xs text-amber-700">A solicitação já foi criada. Reenvie para concluir o comprovante; não será criada outra solicitação.</p>}
+                <p className="mt-1 text-xs text-slate-500">PDF ou imagem JPEG/PNG, até 5 MiB.</p>
+              </div>
+            )}
             <div className="sm:col-span-2">
               <label className="mb-1 block text-xs font-bold uppercase text-slate-500">
                 Justificativa
@@ -540,7 +602,7 @@ export default function BancoHorasPolicial({ user }) {
             <div className="sm:col-span-2 flex justify-end">
               <button
                 type="submit"
-                disabled={enviando || carregando}
+                disabled={enviando || carregando || Boolean(solicitacaoComAnexoPendente && !arquivoComprovante)}
                 className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50"
               >
                 <PlusCircle className="h-4 w-4" />
@@ -622,7 +684,7 @@ export default function BancoHorasPolicial({ user }) {
                     {cancelandoId === s.id ? "Cancelando…" : "Cancelar solicitação"}
                   </button>
                 )}
-                {s.tipo === "inclusao_horas" && (
+                {(s.tipo === "inclusao_horas" || s.tipo === "folga") && (
                   <AnexoSolicitacao
                     anexo={s.anexo_comprobatorio}
                     solicitacaoId={s.id}
@@ -690,6 +752,7 @@ export default function BancoHorasPolicial({ user }) {
                     </td>
                     <td className="min-w-64 p-3">
                       {m.descricao || "—"}
+                      {(m.anexos_comprobatorios||[]).map(anexo=><a key={anexo.id} href={`/api/banco-horas?acao=movimentacao_anexo_arquivo&id=${encodeURIComponent(anexo.id)}`} target="_blank" rel="noreferrer" className="ml-2 inline-flex text-xs font-semibold text-blue-700 underline">Comprovante · {anexo.nome_arquivo}</a>)}
                       {m.tipo === "utilizacao_folga" && <p className="mt-1 text-xs text-slate-600">Folga: {m.folga_unidade?.origem_descricao || "Origem não registrada neste movimento histórico"}{m.folga_unidade?.data_concessao ? ` · Folga cadastrada em ${dataBR(m.folga_unidade.data_concessao)}` : ""}{m.folga_unidade?.responsavel?.nome_guerra ? ` · Folga cadastrada por ${m.folga_unidade.responsavel.nome_guerra}` : ""}</p>}
                       {m.estorno && <p className="mt-1 text-xs text-emerald-700">Estornado em {dataHoraBR(m.estorno.ocorrido_em)} por {m.estorno.responsavel?.nome_guerra || "Responsável não registrado"}. Justificativa: {m.estorno.justificativa}</p>}
                       {m.turno ? (

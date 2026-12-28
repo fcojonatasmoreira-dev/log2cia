@@ -669,7 +669,7 @@ export default function BancoHoras() {
                       </> : <button type="button" onClick={() => carregarOpcoesFolga(s.id)} className="mt-2 rounded-lg border border-emerald-300 bg-white px-3 py-2 text-sm font-semibold text-emerald-900">Carregar saldo e folgas</button>}
                     </section>
                   )}
-                  {s.tipo === "inclusao_horas" && (
+                  {(s.tipo === "inclusao_horas" || s.tipo === "folga") && (
                     <div className="rounded-xl border border-slate-200 p-3">
                       <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Comprovante</p>
                       <AnexoSolicitacao anexo={s.anexo_comprobatorio} solicitacaoId={s.id} aoAtualizar={carregar} />

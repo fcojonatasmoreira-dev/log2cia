@@ -89,9 +89,10 @@ async function executarRota({ role = "policial", modo = "policial", method = "GE
   }
 }
 
-test("anexo é permitido somente para inclusão de horas e respeita 5 MiB", () => {
+test("anexo é permitido para inclusão de horas e pedido de folga e respeita 5 MiB", () => {
   assert.equal(permiteAnexoComprobatorioBancoHoras("inclusao_horas"), true);
-  for (const tipo of ["dispensa", "folga", "outro"]) assert.equal(permiteAnexoComprobatorioBancoHoras(tipo), false);
+  assert.equal(permiteAnexoComprobatorioBancoHoras("folga"), true);
+  for (const tipo of ["dispensa", "outro"]) assert.equal(permiteAnexoComprobatorioBancoHoras(tipo), false);
   for (const [nome, mime] of [["comprovante.pdf", "application/pdf"], ["comprovante.jpg", "image/jpeg"], ["comprovante.png", "image/png"]]) {
     assert.equal(validarMetadadosAnexoBancoHoras({ nome, mime, tamanho: LIMITE_ANEXO_BANCO_HORAS }), null, `${mime} no limite`);
   }

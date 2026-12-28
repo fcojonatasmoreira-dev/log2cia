@@ -1,7 +1,7 @@
 export const LIMITE_ANEXO_BANCO_HORAS = 5 * 1024 * 1024;
 
 export function permiteAnexoComprobatorioBancoHoras(tipo) {
-  return tipo === "inclusao_horas";
+  return tipo === "inclusao_horas" || tipo === "folga";
 }
 
 const EXTENSOES_POR_MIME = {

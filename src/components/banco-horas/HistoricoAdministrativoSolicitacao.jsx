@@ -78,7 +78,7 @@ export default function HistoricoAdministrativoSolicitacao({ solicitacao, solici
         </div>
       )}
 
-      {mostrarAnexo && solicitacao?.tipo === "inclusao_horas" && (
+      {mostrarAnexo && (solicitacao?.tipo === "inclusao_horas" || solicitacao?.tipo === "folga") && (
         <div className="space-y-2 border-t border-blue-100 pt-3">
           <h5 className="flex items-center gap-2 text-xs font-bold uppercase tracking-wide text-slate-800"><FileText aria-hidden="true" className="h-4 w-4 text-blue-700" /> Comprovante da solicitação</h5>
           <AnexoSolicitacao anexo={solicitacao.anexo_comprobatorio} solicitacaoId={solicitacao.id} aoAtualizar={aoAtualizar} />
