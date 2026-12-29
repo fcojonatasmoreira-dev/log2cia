@@ -13,6 +13,7 @@ import CampoDuracaoUtilizacaoFolga from "../components/banco-horas/CampoDuracaoU
 import { criarPayloadUtilizacaoFolga } from "../utils/bancoHorasManual";
 import { enviarAnexoMovimentacaoBancoHoras } from "../services/bancoHorasAnexos.js";
 import { sha256ArquivoBancoHoras } from "../utils/bancoHorasAnexos.js";
+import { filtrarPoliciaisPorBusca } from "../utils/hierarquiaPolicial.js";
 
 const formatarData = (valor) => {
   if (!valor) return "—";
@@ -117,23 +118,8 @@ export default function NovaInsercaoBancoHoras() {
     [policiais, policialId],
   );
   const policiaisFiltrados = useMemo(() => {
-    const termo = buscaPolicial.trim().toLocaleLowerCase("pt-BR");
-    if (!termo || policialId) return [];
-    return policiais
-      .filter((p) =>
-        [
-          p.nome_guerra,
-          p.nome_completo,
-          p.numeral,
-          p.matricula,
-          p.posto_graduacao,
-        ]
-          .filter(Boolean)
-          .join(" ")
-          .toLocaleLowerCase("pt-BR")
-          .includes(termo),
-      )
-      .slice(0, 10);
+    if (!buscaPolicial.trim() || policialId) return [];
+    return filtrarPoliciaisPorBusca(policiais, { busca: buscaPolicial }).slice(0, 10);
   }, [policiais, buscaPolicial, policialId]);
   const nomePolicial = (p) =>
     `${p.posto_graduacao ? `${p.posto_graduacao} ` : ""}${p.nome_guerra || p.nome_completo || "Policial sem nome"} — ${p.numeral ? `${p.numeral} • ` : ""}${p.matricula || "Sem matrícula"}`;

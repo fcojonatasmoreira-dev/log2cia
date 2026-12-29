@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dataIsoDrsoValida, disponibilidadeCobreServico, filtrarDisponibilidadesCompativeis, intervaloDrso, minutosHorario, ultimosDrsosRealizados } from "../src/utils/drsoAvailability.js";
+import { dataIsoDrsoValida, disponibilidadeCobreServico, filtrarDisponibilidadesCompativeis, intervaloDrso, minutosHorario, prazoVoluntariedade, ultimosDrsosRealizados, voluntariedadeBloqueada } from "../src/utils/drsoAvailability.js";
 
 test("valida horários e constrói intervalo que cruza a meia-noite", () => {
   assert.equal(dataIsoDrsoValida("2026-02-31"), false);
@@ -41,4 +41,24 @@ test("usa a última DRSO voluntária realizada mesmo quando ocorreu em outro mê
   ];
   assert.deepEqual(ultimosDrsosRealizados(vinculos, escalas, "2027-01-03 12:00:00"), { "i:p1": "2026-12-27" });
   assert.deepEqual(ultimosDrsosRealizados(vinculos, escalas, "2027-01-03 17:00:00"), { "i:p1": "2027-01-03" });
+});
+
+test("calcula o prazo de voluntariado nos sete dias e ajusta fins de semana e segunda-feira", () => {
+  const casos = [
+    ["2026-12-28", "2026-12-25"], // segunda
+    ["2026-12-29", "2026-12-28"], // terça
+    ["2026-12-30", "2026-12-29"], // quarta
+    ["2026-12-31", "2026-12-30"], // quinta
+    ["2027-01-01", "2026-12-31"], // sexta, virada do ano
+    ["2027-01-02", "2027-01-01"], // sábado
+    ["2027-01-03", "2027-01-01"], // domingo
+  ];
+  for (const [servico, limite] of casos) assert.deepEqual(prazoVoluntariedade(servico), { data: limite, hora: "10:00", local: `${limite} 10:00:00`, timeZone: "America/Fortaleza" });
+  assert.equal(prazoVoluntariedade("2027-01-04").data, "2027-01-01");
+});
+
+test("bloqueia no instante das 10h em Fortaleza, inclusive, e permite antes do limite", () => {
+  assert.equal(voluntariedadeBloqueada("2027-01-05", new Date("2027-01-04T12:59:59.000Z")), false);
+  assert.equal(voluntariedadeBloqueada("2027-01-05", new Date("2027-01-04T13:00:00.000Z")), true);
+  assert.equal(voluntariedadeBloqueada("2027-01-05", new Date("2027-01-04T13:00:01.000Z")), true);
 });

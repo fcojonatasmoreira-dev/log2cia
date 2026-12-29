@@ -1,18 +1,10 @@
+import { filtrarPoliciaisPorBusca, normalizarTextoPolicial } from "./hierarquiaPolicial.js";
+
 export function normalizarBuscaPolicial(valor) {
-  return String(valor ?? "")
-    .normalize("NFD")
-    .replace(/\p{M}/gu, "")
-    .toLocaleLowerCase("pt-BR")
-    .trim();
+  return normalizarTextoPolicial(valor);
 }
 
 export function filtrarPoliciaisBancoHoras(policiais, termo) {
-  const consulta = normalizarBuscaPolicial(termo);
-  if (!consulta) return [];
-
-  return (policiais || []).filter((policial) => [
-    policial.nome_guerra,
-    policial.matricula,
-    policial.numeral,
-  ].some((campo) => normalizarBuscaPolicial(campo).includes(consulta)));
+  if (!normalizarBuscaPolicial(termo)) return [];
+  return filtrarPoliciaisPorBusca(policiais, { busca: termo });
 }

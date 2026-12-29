@@ -305,6 +305,7 @@ export default function Permutas({ user }) {
   const [permutasArmazenadas, setPermutas] = useState([]);
   const [contextoPermutasCarregadas, setContextoPermutasCarregadas] = useState("");
   const [policiais, setPoliciais] = useState([]);
+  const [buscaPolicialFiltro, setBuscaPolicialFiltro] = useState("");
   const [policiaisCalendario, setPoliciaisCalendario] = useState([]);
   const [carregando, setCarregando] = useState(true);
   const [carregandoPoliciais, setCarregandoPoliciais] = useState(podeCriarPermuta);
@@ -532,6 +533,11 @@ export default function Permutas({ user }) {
   const substitutosFiltrados = useMemo(() => filtrarPoliciaisSubstitutos(policiais, { usuarioId, busca: buscaSubstituto }), [policiais, usuarioId, buscaSubstituto]);
   const substitutosEdicaoFiltrados = useMemo(() => filtrarPoliciaisSubstitutos(policiais, { usuarioId, busca: buscaSubstitutoEdicao }), [policiais, usuarioId, buscaSubstitutoEdicao]);
   const policiaisCalendarioFiltrados = useMemo(() => filtrarPoliciaisPorBusca(policiaisCalendario, { busca: buscaPolicialCalendario }), [policiaisCalendario, buscaPolicialCalendario]);
+  const policiaisOrdenados = useMemo(() => {
+    const encontrados = filtrarPoliciaisPorBusca(policiais, { busca: buscaPolicialFiltro });
+    const selecionado = policiais.find((item) => String(item.id) === String(filtroPolicialId));
+    return filtrarPoliciaisPorBusca(selecionado && !encontrados.some((item) => item.id === selecionado.id) ? [...encontrados, selecionado] : encontrados);
+  }, [policiais, buscaPolicialFiltro, filtroPolicialId]);
   const idsMiniCalendarios = useMemo(() => obterIdsMiniCalendariosAbertos(permutas, miniCalendariosAbertos, {
     usuarioId, podeConsultarGeral,
   }), [permutas, podeConsultarGeral, usuarioId, miniCalendariosAbertos]);
@@ -1442,9 +1448,10 @@ export default function Permutas({ user }) {
             </select>
           </label>
           <label className="grid gap-1 text-xs font-semibold text-slate-600">Policial envolvido
+            <input type="search" aria-label="Pesquisar policial envolvido" value={buscaPolicialFiltro} onChange={(evento) => setBuscaPolicialFiltro(evento.target.value)} placeholder="Matrícula, nome ou numeral" className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal" />
             <select value={filtroPolicialId} onChange={(evento) => alterarFiltroLista("policial_id", evento.target.value)} className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm font-normal">
               <option value="">Todos os policiais</option>
-              {policiais.map((policial) => <option key={policial.id} value={policial.id}>{policial.posto_graduacao ? `${policial.posto_graduacao} · ` : ""}{nomePolicial(policial)}</option>)}
+              {policiaisOrdenados.map((policial) => <option key={policial.id} value={policial.id}>{policial.posto_graduacao ? `${policial.posto_graduacao} · ` : ""}{nomePolicial(policial)}</option>)}
             </select>
           </label>
           <div className="flex flex-wrap gap-2 sm:col-span-2 xl:col-span-3">

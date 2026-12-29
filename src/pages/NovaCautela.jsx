@@ -7,31 +7,7 @@ import { executarOperacaoCautela } from "../services/cautelasService";
 import { Html5QrcodeScanner } from "html5-qrcode";
 import { Search } from "lucide-react";
 import { TIPOS_CAUTELA } from "../utils/classificacaoAcervo";
-
-const obterPesoHierarquia = (posto) => {
-  const p = String(posto || "")
-    .trim()
-    .toUpperCase();
-  if (p.includes("CORONEL") && !p.includes("TENENTE")) return 1;
-  if (p.includes("TENENTE CORONEL") || p.includes("TC")) return 2;
-  if (p.includes("MAJOR")) return 3;
-  if (p.includes("CAPITÃO") || p.includes("CAP")) return 4;
-  if (p.includes("1º TENENTE") || p.includes("PRIMEIRO TENENTE")) return 5;
-  if (p.includes("2º TENENTE") || p.includes("SEGUNDO TENENTE")) return 6;
-  if (p.includes("ASPIRANTE")) return 7;
-  if (p.includes("SUBTENENTE") || p.includes("SUB TENente")) return 8;
-  if (p.includes("1º SARGENTO") || p.includes("PRIMEIRO SARGENTO")) return 9;
-  if (p.includes("2º SARGENTO") || p.includes("SEGUNDO SARGENTO")) return 10;
-  if (
-    p.includes("3º SARGENTO") ||
-    p.includes("TERCEIRO SARGENTO") ||
-    p.includes("3º SGT")
-  )
-    return 11;
-  if (p.includes("CABO") || p.includes("CB")) return 12;
-  if (p.includes("SOLDADO") || p.includes("SD")) return 13;
-  return 99;
-};
+import { filtrarPoliciaisPorBusca, ordenarPoliciaisHierarquicamente } from "../utils/hierarquiaPolicial.js";
 
 export default function NovaCautela() {
   const navigate = useNavigate();
@@ -81,23 +57,10 @@ export default function NovaCautela() {
       const data = await getPoliciais({ uso: "nova-cautela" });
       if (data) {
         const roleAtual = String(userRole || "").toLowerCase();
-        let listaTrabalho = data;
+        let listaTrabalho = ordenarPoliciaisHierarquicamente(data);
         if (roleAtual !== "master" && policialLogadoId) {
           listaTrabalho = data.filter((p) => p.id !== policialLogadoId);
         }
-
-        listaTrabalho.sort((a, b) => {
-          const pesoA = obterPesoHierarquia(a.posto_graduacao);
-          const pesoB = obterPesoHierarquia(b.posto_graduacao);
-
-          if (pesoA !== pesoB) {
-            return pesoA - pesoB;
-          }
-
-          const nomeA = String(a.nome_guerra || "").toUpperCase();
-          const nomeB = String(b.nome_guerra || "").toUpperCase();
-          return nomeA.localeCompare(nomeB);
-        });
 
         setPoliciais(listaTrabalho);
       }
@@ -241,19 +204,7 @@ export default function NovaCautela() {
     }
   };
 
-  const policiaisFiltrados = policiais.filter((p) => {
-    if (!buscaPolicial) return true;
-    const termo = buscaPolicial.toLowerCase();
-    const nomeGuerra = String(p.nome_guerra || "").toLowerCase();
-    const matricula = String(p.matricula || "").toLowerCase();
-    const nomeCompleto = String(p.nome_completo || "").toLowerCase();
-
-    return (
-      nomeGuerra.includes(termo) ||
-      matricula.includes(termo) ||
-      nomeCompleto.includes(termo)
-    );
-  });
+  const policiaisFiltrados = filtrarPoliciaisPorBusca(policiais, { busca: buscaPolicial });
 
   useEffect(() => {
     if (buscaPolicial.trim() !== "" && policiaisFiltrados.length === 1) {

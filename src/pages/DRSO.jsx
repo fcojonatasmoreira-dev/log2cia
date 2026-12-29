@@ -12,6 +12,8 @@ import ResultadosServicosDRSO from "../components/drso/ResultadosServicosDRSO.js
 import EscalasWorkspaceDRSO from "../components/drso/EscalasWorkspaceDRSO.jsx";
 import DisponibilidadesGerenciaDRSO from "../components/drso/DisponibilidadesGerenciaDRSO.jsx";
 import MeusServicosDRSO from "../components/drso/MeusServicosDRSO.jsx";
+import PreVARGeralDRSO from "../components/drso/PreVARGeralDRSO.jsx";
+import { compararAntiguidadePolicial, filtrarPoliciaisPorBusca, normalizarTextoPolicial } from "../utils/hierarquiaPolicial.js";
 
 const DADOS_DRSO_VAZIOS = { escalas: [], voluntarios: [], policiais: [], viaturas: [], permissoes: { gerenciar: false } };
 
@@ -20,49 +22,8 @@ const hojeISO = `${dataPartesHoje.find(p=>p.type==="year").value}-${dataPartesHo
 const mesAtual = hojeISO.slice(0, 7);
 const dataBR = (v) => v ? String(v).split("-").reverse().join("/") : "—";
 const horaBR = (v) => String(v || "").slice(0,5);
-const normalizarBusca = (valor) => String(valor || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
-const pesoHierarquia = (posto) => {
-  const p = normalizarBusca(posto).toUpperCase()
-    .replace(/[º°]/g, "")
-    .replace(/\bSGT\b/g, "SARGENTO")
-    .replace(/\bTEN\b/g, "TENENTE")
-    .replace(/\bST\b/g, "SUBTENENTE")
-    .replace(/\bCB\b/g, "CABO")
-    .replace(/\bSD\b/g, "SOLDADO")
-    .replace(/\bASP\b/g, "ASPIRANTE")
-    .replace(/\bCEL\b/g, "CORONEL")
-    .replace(/\bMAJ\b/g, "MAJOR")
-    .replace(/\bTC\b/g, "TENENTE CORONEL")
-    .replace(/[._-]/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (p.includes("CORONEL") && !p.includes("TENENTE")) return 1;
-  if (p.includes("TENENTE CORONEL") || p === "TC") return 2;
-  if (p.includes("MAJOR")) return 3;
-  if (p.includes("CAPITAO") || p === "CAP") return 4;
-  if (p.includes("1 TENENTE") || p.includes("PRIMEIRO TENENTE")) return 5;
-  if (p.includes("2 TENENTE") || p.includes("SEGUNDO TENENTE")) return 6;
-  if (p.includes("ASPIRANTE")) return 7;
-  if (p.includes("SUBTENENTE")) return 8;
-  if (p.includes("1 SARGENTO") || p.includes("PRIMEIRO SARGENTO")) return 9;
-  if (p.includes("2 SARGENTO") || p.includes("SEGUNDO SARGENTO")) return 10;
-  if (p.includes("3 SARGENTO") || p.includes("TERCEIRO SARGENTO")) return 11;
-  if (p.includes("CABO")) return 12;
-  if (p.includes("SOLDADO")) return 13;
-  return 99;
-};
-// Critério provisório de antiguidade: hierarquia primeiro e numeral crescente
-// dentro da mesma graduação. A data da última promoção poderá substituir o numeral futuramente.
-const valorNumeral = (valor) => {
-  const n = String(valor ?? "").match(/\d+/)?.[0];
-  return n == null ? Number.POSITIVE_INFINITY : Number(n);
-};
 const chavePolicialDRSO = (id, externo = false) => `${externo ? "externo" : "local"}:${id}`;
 const chaveVinculoDRSO = (v) => v.chave_policial || chavePolicialDRSO(v.policial_externo_id || v.policial_id, Boolean(v.policial_externo_id));
-const compararAntiguidade = (a, b) =>
-  pesoHierarquia(a?.posto_graduacao) - pesoHierarquia(b?.posto_graduacao) ||
-  valorNumeral(a?.numeral) - valorNumeral(b?.numeral) ||
-  String(a?.nome_guerra || a?.nome_completo || "").localeCompare(String(b?.nome_guerra || b?.nome_completo || ""), "pt-BR");
 
 export default function DRSO() {
   const [mes, setMes] = useState(mesAtual);
@@ -153,7 +114,7 @@ export default function DRSO() {
   const policialDoVinculo = (v) => policiaisPorChave.get(chaveVinculoDRSO(v)) || { nome_exibicao: v.nome_exibicao };
   const funcoesPorEscala = useCallback((escalaId) => {
     const equipe = dados.voluntarios.filter(v => v.escala_id === escalaId && v.status === "selecionado");
-    const ordenados = equipe.map(v => ({ ...v, policial: policiaisPorChave.get(chaveVinculoDRSO(v)) })).sort((a,b) => compararAntiguidade(a.policial,b.policial));
+    const ordenados = equipe.map(v => ({ ...v, policial: policiaisPorChave.get(chaveVinculoDRSO(v)) })).sort((a,b) => compararAntiguidadePolicial(a.policial,b.policial));
     const funcoes = new Map();
     if (!ordenados.length) return funcoes;
     // O mais antigo é sempre comandante, independentemente da função salva anteriormente.
@@ -174,10 +135,9 @@ export default function DRSO() {
     return funcoes;
   }, [dados.voluntarios, policiaisPorChave]);
   const policiaisEncontrados = (termo) => {
-    const busca = normalizarBusca(termo);
+    const busca = normalizarTextoPolicial(termo);
     if (!busca) return [];
-    return dados.policiais.filter(p => [p.nome_guerra, p.nome_completo, p.nome_exibicao, p.matricula, p.numeral, p.posto_graduacao].some(campo => normalizarBusca(campo).includes(busca)))
-      .sort(compararAntiguidade)
+    return filtrarPoliciaisPorBusca(dados.policiais, { busca })
       .slice(0, 8);
   };
   const nomeViatura = (v) => [v?.identificacao, v?.placa].filter(Boolean).join(" · ");
@@ -348,7 +308,7 @@ export default function DRSO() {
           .sort((a, b) => {
             const policialA = policiaisPorChave.get(chaveVinculoDRSO(a));
             const policialB = policiaisPorChave.get(chaveVinculoDRSO(b));
-            return compararAntiguidade(policialA, policialB);
+            return compararAntiguidadePolicial(policialA, policialB);
           });
         for (const vinculo of equipe) {
           const policial = policiaisPorChave.get(chaveVinculoDRSO(vinculo)) || {};
@@ -465,6 +425,7 @@ export default function DRSO() {
     ["escalas", "Escalas"],
     ...(podeAcoesPessoais || dados.permissoes.gerenciar ? [["disponibilidades", "Disponibilidades"]] : []),
     ...(podeAcoesPessoais || dados.permissoes.gerenciar ? [["servicos", "Serviços realizados"]] : []),
+    ...(dados.permissoes.gerenciar ? [["pre_var", "Pré-VAR"]] : []),
     ...(dados.permissoes.consultar_var ? [["var", "VAR geral"]] : []),
   ];
   const abaAtualDrso = abasDrso.some(([id]) => id === aba) ? aba : "escalas";
@@ -498,8 +459,9 @@ export default function DRSO() {
       {abaAtualDrso === "escalas" && <div className="space-y-3">{formAberto && <form onSubmit={salvarEscala} className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4"><h2 className="font-bold text-slate-800">{escalaEditandoId ? "Editar escala" : "Cadastrar escala"}</h2><div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
       <label className="text-sm">Data<input required type="date" value={form.data_servico} onChange={e=>setForm({...form,data_servico:e.target.value})} className="mt-1 w-full rounded-lg border p-2"/></label><label className="text-sm">Horário inicial<input required type="time" value={form.horario_inicio} onChange={e=>setForm({...form,horario_inicio:e.target.value})} className="mt-1 w-full rounded-lg border p-2"/></label><label className="text-sm">Horário final<input required type="time" value={form.horario_fim} onChange={e=>setForm({...form,horario_fim:e.target.value})} className="mt-1 w-full rounded-lg border p-2"/></label><fieldset className="text-sm sm:col-span-2 rounded-xl border border-slate-200 p-3"><legend className="px-1 font-medium">Áreas de atuação</legend><div className="mb-2 flex flex-wrap items-center justify-between gap-2"><label className="flex items-center gap-2"><input type="checkbox" checked={macroareas.filter(m=>m.ativa).length>0&&macroareas.filter(m=>m.ativa).every(m=>idsMacroIntegrais.has(m.id))} onChange={e=>alternarTodasAreas(e.target.checked)}/>Selecionar todas as macroáreas</label><span className="text-xs text-slate-500">Áreas inativas já vinculadas são preservadas.</span></div><div className="max-h-64 space-y-2 overflow-y-auto">{macroareas.filter(m=>m.ativa||areasSelecionadas.some(a=>a.macroarea_id===m.id)).map(macro=>{const selecionada=idsMacroIntegrais.has(macro.id);const parcial=macroareaParcial(macro);const microareas=(macro.microareas_operacao||[]).filter(m=>m.ativa||idsMicroSelecionadas.has(m.id));return <div key={macro.id} className="rounded-lg border border-slate-100 bg-slate-50"><div className="flex items-center gap-2 p-2"><button type="button" aria-label={`${areasExpandidas.includes(macro.id)?"Recolher":"Expandir"} ${macro.nome}`} onClick={()=>setAreasExpandidas(atual=>atual.includes(macro.id)?atual.filter(id=>id!==macro.id):[...atual,macro.id])} className="rounded p-1 hover:bg-white">{areasExpandidas.includes(macro.id)?<ChevronDown className="h-4 w-4"/>:<ChevronRight className="h-4 w-4"/>}</button><input type="checkbox" checked={selecionada} ref={el=>{if(el)el.indeterminate=parcial}} disabled={!macro.ativa&&areasSelecionadas.some(a=>a.macroarea_id===macro.id)} onChange={e=>alternarMacroarea(macro,e.target.checked)}/><span className="font-medium">{macro.nome}</span>{!macro.ativa&&<span className="text-xs text-amber-700">Inativa</span>}{parcial&&<span className="text-xs text-slate-500">Seleção parcial</span>}</div>{areasExpandidas.includes(macro.id)&&<div className="space-y-1 border-t bg-white p-2 pl-10">{microareas.map(micro=><label key={micro.id} className="flex items-center gap-2 py-1"><input type="checkbox" checked={selecionada||idsMicroSelecionadas.has(micro.id)} disabled={!macro.ativa||!micro.ativa} onChange={e=>alternarMicroarea(macro,micro,e.target.checked)}/><span>{micro.nome}</span>{!micro.ativa&&<span className="text-xs text-amber-700">Inativa</span>}</label>)}</div>}</div>})}</div><div className="mt-3 border-t pt-3"><label className="flex items-center gap-2"><input type="checkbox" checked={areaSelecionada==="__outro__"} onChange={e=>setAreaSelecionada(e.target.checked?"__outro__":"")}/>Outro</label>{areaSelecionada==="__outro__"&&<input required={areaSelecionada==="__outro__"} value={localOutroRascunho} onChange={e=>setLocalOutroRascunho(e.target.value)} className="mt-2 w-full rounded-lg border p-2" placeholder="Informe outra área de atuação"/>}</div>{escalaEditandoId&&!areasSelecionadas.length&&areaSelecionada!=="__outro__"&&form.local&&<p className="mt-2 text-xs text-slate-500">Escala antiga sem áreas estruturadas. O local registrado será preservado: {form.local}</p>}</fieldset><label className="text-sm">Viatura<select required value={form.viatura} onChange={e=>setForm({...form,viatura:e.target.value,viaturaOutra:""})} className="mt-1 w-full rounded-lg border p-2" aria-busy={carregandoViaturas}><option value="">Selecione a viatura</option>{viaturas.map(v=><option key={v.id} value={nomeViatura(v)}>{nomeViatura(v)}</option>)}{viaturasCarregadas&&viaturas.length===0&&!erroViaturas&&<option disabled value="">Nenhuma viatura operacional disponível</option>}<option value="__outra__">Outra</option></select>{carregandoViaturas&&<Skeleton className="mt-2 h-7 w-full rounded-md"/>}{erroViaturas&&<span role="alert" className="mt-1 block text-xs text-rose-700">{erroViaturas}</span>}{form.viatura === "__outra__" && <input required value={form.viaturaOutra} onChange={e=>setForm({...form,viaturaOutra:e.target.value})} className="mt-2 w-full rounded-lg border p-2" placeholder="Informe o prefixo e a placa da viatura"/>}{viaturasCarregadas&&viaturas.length===0&&!erroViaturas&&<span className="mt-1 block text-xs text-amber-700">Nenhuma viatura operacional disponível no cadastro. Você pode selecionar “Outra”.</span>}</label><label className="text-sm">Quantidade de vagas<input required type="number" min="1" max="100" value={form.vagas} onChange={e=>setForm({...form,vagas:e.target.value})} className="mt-1 w-full rounded-lg border p-2"/></label></div><div className="grid gap-2 sm:grid-cols-2"><label className="flex gap-2 text-sm"><input type="checkbox" checked={form.regra_composicao} onChange={e=>setForm({...form,regra_composicao:e.target.checked})}/>Exigir composição hierárquica da equipe</label><label className="flex gap-2 text-sm"><input type="checkbox" checked={form.excecao_soldados} onChange={e=>setForm({...form,excecao_soldados:e.target.checked})}/>Autorizar exceção: equipe só de soldados</label><label className="flex gap-2 text-sm"><input type="checkbox" checked={form.equipe_oficial} onChange={e=>setForm({...form,equipe_oficial:e.target.checked})}/>Permitir escolha de equipe pelo oficial</label><label className="flex gap-2 text-sm"><input type="checkbox" checked={form.compulsoria} onChange={e=>setForm({...form,compulsoria:e.target.checked})}/>Escala compulsória</label></div><label className="block text-sm">Observações<textarea value={form.observacoes} onChange={e=>setForm({...form,observacoes:e.target.value})} className="mt-1 w-full rounded-lg border p-2" rows="2"/></label><div className="flex justify-end gap-2"><button type="button" onClick={()=>{setFormAberto(false);setEscalaEditandoId(null);}} className="rounded-xl border px-4 py-2 text-sm">Cancelar</button><button disabled={enviando} className="rounded-xl bg-blue-600 px-4 py-2 text-sm font-semibold text-white">{enviando?"Salvando...":escalaEditandoId?"Salvar alterações":"Cadastrar escala"}</button></div></form>}<EscalasWorkspaceDRSO escalas={dados.escalas} vinculos={dados.voluntarios} disponibilidades={dados.disponibilidades || []} policiais={dados.policiais} usuarioId={dados.usuario_id} gerenciar={dados.permissoes.gerenciar && !podeAcoesPessoais} pessoal={podeAcoesPessoais} carregando={carregandoMes} mes={mes} setMes={setMes} executando={enviando} executar={executar} atualizarDados={carregar} editarEscala={abrirEdicaoEscala} iniciarNovaEscala={iniciarNovaEscala} policiaisEncontrados={policiaisEncontrados} policialDireto={policialDireto} setPolicialDireto={setPolicialDireto} funcoesPorEscala={funcoesPorEscala} policialDoVinculo={policialDoVinculo} /></div>}
       {abaAtualDrso === "disponibilidades" && (podeAcoesPessoais ? <MinhasDisponibilidades disponibilidades={dados.disponibilidades || []} atualizar={carregar} /> : dados.permissoes.gerenciar ? <DisponibilidadesGerenciaDRSO disponibilidades={dados.disponibilidades || []} policiais={dados.policiais} mes={mes} setMes={setMes} carregando={carregandoMes} /> : null)}
-      {abaAtualDrso === "servicos" && (podeAcoesPessoais ? <MeusServicosDRSO escalas={dados.escalas} vinculos={dados.voluntarios} /> : dados.permissoes.gerenciar ? <ResultadosServicosDRSO escalas={dados.escalas} vinculos={dados.voluntarios} aoAtualizar={carregar} /> : null)}
+      {abaAtualDrso === "servicos" && (podeAcoesPessoais ? <MeusServicosDRSO escalas={dados.escalas} vinculos={dados.voluntarios} /> : dados.permissoes.gerenciar ? <ResultadosServicosDRSO escalas={dados.escalas} vinculos={dados.voluntarios} policiais={dados.policiais} aoAtualizar={carregar} /> : null)}
       {abaAtualDrso === "var" && dados.permissoes.consultar_var && <VARGeralDRSO />}
+      {abaAtualDrso === "pre_var" && dados.permissoes.gerenciar && <PreVARGeralDRSO />}
     </div>
     {enviando && <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-slate-950/40 p-4 backdrop-blur-[2px]" role="alertdialog" aria-modal="true" aria-live="assertive" aria-label="Operação em andamento"><div className="flex min-w-[250px] flex-col items-center gap-3 rounded-2xl border border-slate-200 bg-white px-8 py-6 text-center shadow-2xl"><LoaderCircle aria-hidden="true" className="h-9 w-9 animate-spin text-blue-600" /><p className="font-semibold text-slate-800">Processando operação…</p><p className="text-sm text-slate-500">Aguarde e não clique novamente.</p></div></div>}
   </div>;

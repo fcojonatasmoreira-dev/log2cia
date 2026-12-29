@@ -29,7 +29,7 @@ export default function VARGeralDRSO() {
 
   return <section className="rounded-2xl border border-slate-200 bg-white p-4 drso-dark:border-slate-700 drso-dark:bg-slate-900 sm:p-5">
     <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-      <div><h2 className="font-bold text-slate-900 drso-dark:text-slate-100">VAR geral/oficial</h2><p className="text-xs text-slate-500">Somente serviços registrados como realizados. Consulta somente leitura.</p></div>
+      <div><h2 className="font-bold text-slate-900 drso-dark:text-slate-100">VAR geral/oficial</h2><p className="text-xs text-slate-500">Serviços de escalas fechadas, separados por modalidade. A realização segue registrada em Serviços realizados.</p></div>
       <div className="flex flex-wrap gap-2">
         <label className="text-xs text-slate-600">Mês<input aria-label="Mês do VAR" type="month" value={mes} onChange={e => setMes(e.target.value)} className="ml-2 min-h-11 rounded-lg border border-slate-300 bg-white p-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" /></label>
         <label className="relative"><span className="sr-only">Pesquisar policial</span><Search className="absolute left-2 top-2.5 h-4 w-4 text-slate-400"/><input value={busca} onChange={e=>setBusca(e.target.value)} placeholder="Pesquisar policial" className="min-h-11 rounded-lg border border-slate-300 bg-white py-2 pl-8 pr-3 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100"/></label>
