@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { aplicarTema, obterTemaSalvo, TEMAS, THEME_STORAGE_KEY } from "../src/utils/theme.js";
 
 function criarStorage(inicial = {}) {
@@ -39,4 +40,16 @@ test("alternar tema atualiza a raiz e persiste sem depender de navegador", () =>
   aplicarTema("claro", raiz, storage);
   assert.equal(raiz.style.colorScheme, "light");
   assert.equal(obterTemaSalvo(storage), TEMAS.CLARO);
+});
+
+
+test("variante visual DRSO segue o tema do aplicativo sem redefinir dark global", () => {
+  const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  const drso = readFileSync(new URL("../src/pages/DRSO.jsx", import.meta.url), "utf8");
+  const outroModulo = readFileSync(new URL("../src/pages/Dashboard.jsx", import.meta.url), "utf8");
+
+  assert.match(css, /@custom-variant drso-dark .*data-theme=\\?"escuro/);
+  assert.doesNotMatch(css, /@custom-variant dark /);
+  assert.match(drso, /drso-dark:/);
+  assert.doesNotMatch(outroModulo, /drso-dark:/);
 });
