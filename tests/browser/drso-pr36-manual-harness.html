@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>DRSO — homologação sintética local</title>
+  </head>
+  <body class="min-h-screen bg-slate-100 p-4 text-slate-900">
+    <main class="mx-auto max-w-5xl space-y-4">
+      <header class="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+        <strong>Homologação local com dados sintéticos.</strong>
+        Esta página intercepta o envio no navegador e não acessa API nem banco.
+      </header>
+      <div class="flex justify-end gap-2">
+        <button type="button" data-theme-choice="claro" class="rounded-lg border bg-white px-3 py-2 text-sm">Tema claro</button>
+        <button type="button" data-theme-choice="escuro" class="rounded-lg border bg-white px-3 py-2 text-sm">Tema escuro</button>
+      </div>
+      <section class="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 drso-dark:border-slate-700 drso-dark:bg-slate-950 sm:p-6">
+        <h1 class="text-2xl font-bold">DRSO</h1>
+        <div id="volunteer-root"></div>
+        <div role="tablist" aria-label="Seções sintéticas do DRSO" class="flex gap-2 rounded-xl border p-2">
+          <button type="button" role="tab" aria-selected="true" class="rounded-lg bg-blue-700 px-3 py-2 text-sm font-semibold text-white">Escalas</button>
+          <button type="button" role="tab" aria-selected="false" class="rounded-lg px-3 py-2 text-sm">Disponibilidades</button>
+        </div>
+        <p class="rounded-lg bg-slate-50 p-4 text-sm text-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-200">Nenhuma escala sintética cadastrada. O botão de voluntariado deve continuar disponível acima das abas.</p>
+        <div class="rounded-xl border border-slate-200 p-3 text-sm drso-dark:border-slate-700">
+          <p class="font-semibold">Resultado sintético do envio</p>
+          <p id="fixture-status" class="mt-1 text-slate-600 drso-dark:text-slate-300">Nenhum envio realizado.</p>
+          <pre id="fixture-payload" class="mt-2 overflow-auto whitespace-pre-wrap text-xs"></pre>
+        </div>
+      </section>
+    </main>
+    <script type="module">
+      import React from "react";
+      import { createRoot } from "react-dom/client";
+      import VoluntariarMeDRSO from "../../src/components/drso/VoluntariarMeDRSO.jsx";
+      import "../../src/index.css";
+
+      document.documentElement.dataset.theme = "claro";
+      for (const button of document.querySelectorAll("[data-theme-choice]")) {
+        button.addEventListener("click", () => { document.documentElement.dataset.theme = button.dataset.themeChoice; });
+      }
+      globalThis.fetch = async (input, options = {}) => {
+        const url = new URL(String(input), location.href);
+        if (url.pathname !== "/api/drso" || options.method !== "POST") {
+          return new Response(JSON.stringify({ error: "A chamada não pertence ao fixture sintético." }), { status: 400, headers: { "content-type": "application/json" } });
+        }
+        const payload = JSON.parse(options.body || "{}");
+        document.querySelector("#fixture-payload").textContent = JSON.stringify(payload, null, 2);
+        document.querySelector("#fixture-status").textContent = "POST interceptado localmente; nenhum dado foi persistido.";
+        return new Response(JSON.stringify({ sucesso: true, disponibilidade_ids: payload.opcoes.map((_, index) => `fixture-${index + 1}`) }), { status: 201, headers: { "content-type": "application/json" } });
+      };
+      createRoot(document.querySelector("#volunteer-root")).render(React.createElement(VoluntariarMeDRSO, {
+        atualizar: async (periodo) => {
+          document.querySelector("#fixture-status").textContent = `Período selecionado: ${periodo}. Atualização sintética concluída.`;
+          return true;
+        },
+      }));
+    </script>
+  </body>
+</html>

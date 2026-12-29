@@ -31,6 +31,21 @@ const hojeFortalezaApi = () => {
   return `${partes.find((item) => item.type === "year").value}-${partes.find((item) => item.type === "month").value}-${partes.find((item) => item.type === "day").value}`;
 };
 const horaValida = (valor) => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(valor || ""));
+const prazoRpcEncerrado = (error) => error?.code === "P0001" && error?.message === "PRAZO_VOLUNTARIADO_ENCERRADO";
+const mensagemRpcIndisponivel = (nome) => `A operação transacional ${nome} não está disponível no schema PostgREST consultado. Verifique a assinatura RPC, o projeto Supabase configurado e o cache de schema.`;
+const registrarRpcPostgrestIndisponivel = (erro) => {
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
+  let supabaseProjectRef = null;
+  try {
+    const hostname = new URL(url).hostname;
+    const correspondencia = hostname.match(/^([a-z0-9-]+)\.supabase\.co$/i);
+    if (correspondencia) supabaseProjectRef = correspondencia[1];
+  } catch { /* URL inválida não deve vazar para o log. */ }
+  console.warn("[drso] postgrest_rpc_unavailable", {
+    supabaseProjectRef,
+    postgrestCode: erro?.code === "PGRST202" ? erro.code : null,
+  });
+};
 async function listarPaginado(criarConsulta, tamanho = 1000) {
   const itens = [];
   for (let inicio = 0; ; inicio += tamanho) {
@@ -236,7 +251,7 @@ export default async function handler(req, res) {
         p_escala_id: body.escala_id,
         p_usuario_id: usuario.id,
       });
-      if (error?.code === "PGRST202") return respostaErro(res, 503, "A proteção transacional de seleção DRSO ainda precisa ser instalada.");
+      if (error?.code === "PGRST202") { registrarRpcPostgrestIndisponivel(error); return respostaErro(res, 503, mensagemRpcIndisponivel("de seleção")); }
       const mensagens = {
         ESCALA_NAO_ABERTA: "A escala não está aberta para seleção.",
         DISPONIBILIDADE_INDISPONIVEL: "Esta disponibilidade já foi selecionada ou cancelada.",
@@ -283,9 +298,9 @@ export default async function handler(req, res) {
           p_data_servico: dataServico,
           p_opcoes: opcoes,
         });
-        if (error?.message === "PRAZO_VOLUNTARIADO_ENCERRADO") return respostaErro(res, 409, "O prazo de voluntariado para esta DRSO já encerrou às 10h (America/Fortaleza).");
+        if (prazoRpcEncerrado(error)) return respostaErro(res, 409, "O prazo de voluntariado para esta DRSO já encerrou às 10h (America/Fortaleza).");
         if (error?.code === "23505") return respostaErro(res, 409, "Uma ou mais opções já estão cadastradas; nenhuma opção foi registrada.");
-        if (error?.code === "PGRST202") return respostaErro(res, 503, "A proteção transacional de voluntariado ainda precisa ser instalada.");
+        if (error?.code === "PGRST202") { registrarRpcPostgrestIndisponivel(error); return respostaErro(res, 503, mensagemRpcIndisponivel("de voluntariado")); }
         if (error) throw error;
         return res.status(201).json({ sucesso: true, disponibilidade_ids: data || [] });
       }
@@ -301,9 +316,9 @@ export default async function handler(req, res) {
           p_data_servico: dataServico,
           p_opcoes: [{ tipo_horario: tipoHorario, horario_inicio: inicio, horario_fim: fim }],
         });
-        if (error?.message === "PRAZO_VOLUNTARIADO_ENCERRADO") return respostaErro(res, 409, "O prazo de voluntariado para esta DRSO já encerrou às 10h (America/Fortaleza).");
+        if (prazoRpcEncerrado(error)) return respostaErro(res, 409, "O prazo de voluntariado para esta DRSO já encerrou às 10h (America/Fortaleza).");
         if (error?.code === "23505") return respostaErro(res, 409, "Esta disponibilidade já está cadastrada.");
-        if (error?.code === "PGRST202") return respostaErro(res, 503, "A proteção transacional de voluntariado ainda precisa ser instalada.");
+        if (error?.code === "PGRST202") { registrarRpcPostgrestIndisponivel(error); return respostaErro(res, 503, mensagemRpcIndisponivel("de voluntariado")); }
         if (error) throw error;
         return res.status(201).json({ sucesso: true, disponibilidade_ids: data || [] });
       }
@@ -335,8 +350,9 @@ export default async function handler(req, res) {
         PRESELECAO_INCONSISTENTE: "Não foi possível sincronizar a pré-seleção; nenhuma alteração foi concluída.",
         CONCORRENCIA_REPETIR: "A disponibilidade foi selecionada durante o cancelamento. Atualize a tela e tente novamente.",
       };
+      if (prazoRpcEncerrado(error)) return respostaErro(res, 409, mensagens.PRAZO_VOLUNTARIADO_ENCERRADO);
       if (mensagens[error?.message]) return respostaErro(res, 409, mensagens[error.message]);
-      if (error?.code === "PGRST202") return respostaErro(res, 503, "A proteção transacional de cancelamento ainda precisa ser instalada.");
+      if (error?.code === "PGRST202") { registrarRpcPostgrestIndisponivel(error); return respostaErro(res, 503, mensagemRpcIndisponivel("de cancelamento")); }
       if (error) throw error;
       return res.status(200).json({ sucesso: true, disponibilidade_ids: data || [], quantidade_cancelada: (data || []).length });
     }
@@ -345,9 +361,9 @@ export default async function handler(req, res) {
       const escalaId = txt(body.escala_id); if (!uuidValido(escalaId)) return respostaErro(res,400,"Selecione uma escala válida.");
       const vinculoBase=externo?{policial_id:null,policial_externo_id:usuario.id}:{policial_id:usuario.id,policial_externo_id:null};
       const {data,error}=await db.rpc("registrar_drso_vinculo_voluntario_v1",{p_escala_id:escalaId,...vinculoBase});
-      if(error?.message==="PRAZO_VOLUNTARIADO_ENCERRADO")return respostaErro(res,409,"O prazo para voluntariar-se encerrou às 10h (America/Fortaleza).");
+      if(prazoRpcEncerrado(error))return respostaErro(res,409,"O prazo para voluntariar-se encerrou às 10h (America/Fortaleza).");
       if(error?.message==="ESCALA_NAO_ABERTA")return respostaErro(res,409,"Esta escala não está recebendo voluntários.");
-      if(error?.code==="PGRST202")return respostaErro(res,503,"A proteção transacional de voluntariado ainda precisa ser instalada.");
+      if(error?.code==="PGRST202"){registrarRpcPostgrestIndisponivel(error);return respostaErro(res,503,mensagemRpcIndisponivel("de voluntariado"));}
       if(error?.code==="23505"){
         const {data:existente,error:erroExistente}=await db.from("drso_voluntarios").select("*").eq("escala_id",escalaId).eq(externo?"policial_externo_id":"policial_id",usuario.id).maybeSingle();
         if(erroExistente)throw erroExistente;
@@ -364,10 +380,10 @@ export default async function handler(req, res) {
       if (!externo && usuario.modo_acesso !== "policial") return respostaErro(res, 403, "A retirada do voluntariado pessoal está disponível somente no modo Policial.");
       const escalaId=txt(body.escala_id); if(!uuidValido(escalaId))return respostaErro(res,400,"Selecione uma escala válida.");
       const {error}=await db.rpc("retirar_drso_vinculo_voluntario_v1",{p_escala_id:escalaId,p_policial_id:externo?null:usuario.id,p_policial_externo_id:externo?usuario.id:null});
-      if(error?.message==="PRAZO_VOLUNTARIADO_ENCERRADO")return respostaErro(res,409,"O prazo de cancelamento encerrou às 10h (America/Fortaleza).");
+      if(prazoRpcEncerrado(error))return respostaErro(res,409,"O prazo de cancelamento encerrou às 10h (America/Fortaleza).");
       if(error?.message==="ESCALA_NAO_ABERTA")return respostaErro(res,409,"Após o fechamento, solicite desistência ao escalante.");
       if(error?.message==="VINCULO_VOLUNTARIO_NAO_REMOVIVEL")return respostaErro(res,409,"Uma seleção da pré-escala só pode ser alterada pelo escalante.");
-      if(error?.code==="PGRST202")return respostaErro(res,503,"A proteção transacional de voluntariado ainda precisa ser instalada.");
+      if(error?.code==="PGRST202"){registrarRpcPostgrestIndisponivel(error);return respostaErro(res,503,mensagemRpcIndisponivel("de retirada do voluntariado"));}
       if(error)throw error;
       return res.status(200).json({sucesso:true});
     }
