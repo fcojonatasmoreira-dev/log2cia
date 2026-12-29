@@ -1,7 +1,7 @@
 import { supabaseAdmin, normalizarRole, respostaErro } from "../_server.js";
 import { usuarioDaSessao } from "../auth/_accessMode.js";
 import { lerSessao } from "../auth/_session.js";
-import { dataIsoDrsoValida, prazoVoluntariedade, ultimosDrsosRealizados, voluntariedadeBloqueada } from "../../../src/utils/drsoAvailability.js";
+import { chaveHorarioDisponibilidade, dataIsoDrsoValida, disponibilidadesAtivasDuplicadas, prazoVoluntariedade, rotuloHorarioDisponibilidade, ultimosDrsosRealizados, voluntariedadeBloqueada } from "../../../src/utils/drsoAvailability.js";
 import { agregarHorasDrso } from "../../../src/utils/drsoVar.js";
 import { compararAntiguidadePolicial, policialCorrespondeBusca } from "../../../src/utils/hierarquiaPolicial.js";
 const ehEscalante = (usuario) => usuario?.drso_escalante === true && normalizarRole(usuario) === "p1";
@@ -46,6 +46,24 @@ const registrarRpcPostgrestIndisponivel = (erro) => {
     postgrestCode: erro?.code === "PGRST202" ? erro.code : null,
   });
 };
+async function diagnosticarDuplicidadesDisponibilidade(db, usuario, externo, dataServico, opcoes) {
+  const colunaPolicial = externo ? "policial_externo_id" : "policial_id";
+  const { data, error } = await db.from("drso_disponibilidades")
+    .select("data_servico,tipo_horario,horario_inicio,horario_fim,situacao")
+    .eq(colunaPolicial, usuario.id)
+    .eq("data_servico", dataServico)
+    .in("situacao", ["DISPONIVEL", "SELECIONADA"]);
+  if (error) return null;
+  const repetidas = disponibilidadesAtivasDuplicadas(opcoes, data || [], dataServico);
+  const unicas = new Map();
+  for (const opcao of repetidas) {
+    const chave = chaveHorarioDisponibilidade(opcao);
+    const oficial = HORARIOS_DISPONIBILIDADE[opcao.tipo_horario];
+    const rotulo = rotuloHorarioDisponibilidade({ ...opcao, ...(oficial ? { horario_inicio: oficial[0], horario_fim: oficial[1] } : {}) });
+    unicas.set(chave, { ...opcao, chave, rotulo });
+  }
+  return [...unicas.values()];
+}
 async function listarPaginado(criarConsulta, tamanho = 1000) {
   const itens = [];
   for (let inicio = 0; ; inicio += tamanho) {
@@ -299,7 +317,14 @@ export default async function handler(req, res) {
           p_opcoes: opcoes,
         });
         if (prazoRpcEncerrado(error)) return respostaErro(res, 409, "O prazo de voluntariado para esta DRSO já encerrou às 10h (America/Fortaleza).");
-        if (error?.code === "23505") return respostaErro(res, 409, "Uma ou mais opções já estão cadastradas; nenhuma opção foi registrada.");
+        if (error?.code === "23505") {
+          const duplicadas = await diagnosticarDuplicidadesDisponibilidade(db, usuario, externo, dataServico, opcoes);
+          if (duplicadas?.length) {
+            const rotulos = duplicadas.map((item) => item.rotulo);
+            return res.status(409).json({ error: `Já registrados nesta data: ${rotulos.join(", ")}. Os demais horários não foram registrados; confirme novamente para cadastrá-los.`, horarios_duplicados: rotulos, opcoes_duplicadas: duplicadas });
+          }
+          return respostaErro(res, 409, "Uma ou mais opções já estão cadastradas; nenhuma opção foi registrada.");
+        }
         if (error?.code === "PGRST202") { registrarRpcPostgrestIndisponivel(error); return respostaErro(res, 503, mensagemRpcIndisponivel("de voluntariado")); }
         if (error) throw error;
         return res.status(201).json({ sucesso: true, disponibilidade_ids: data || [] });
@@ -701,7 +726,12 @@ export default async function handler(req, res) {
       return res.status(200).json({ escala: publicada, voluntarios: equipePublicada || [], selecionados: (equipePublicada || []).length });
     }
     if(acao==="reabrir_escala"){
-      const id=txt(body.escala_id);const {data,error}=await db.from("drso_escalas").update({status:"aberta",fechada_em:null,fechada_por:null}).eq("id",id).select("*").single();if(error)throw error;return res.status(200).json({escala:data});
+      const id=txt(body.escala_id);
+      const {data,error}=await db.rpc("reabrir_drso_escala_v1",{p_escala_id:id,p_usuario_id:usuario.id});
+      if(error?.message==="ESCALA_NAO_FECHADA")return respostaErro(res,409,"Esta escala não está fechada ou já foi reaberta.");
+      if(error?.code==="PGRST202")return respostaErro(res,503,"A migration de auditoria e reabertura DRSO ainda precisa ser aplicada.");
+      if(error)throw error;
+      return res.status(200).json({escala:data});
     }
     return respostaErro(res,400,"Ação não reconhecida.");
   } catch(error){console.error("Erro no módulo DRSO:",error);return respostaErro(res,500,"Não foi possível concluir a operação DRSO.");}

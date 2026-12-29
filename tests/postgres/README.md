@@ -1,5 +1,20 @@
 # Teste local das migrations em PostgreSQL 17.6
 
+## Ciclo de auditoria do VAR DRSO
+
+`bash tests/postgres/run-drso-var-lifecycle.sh` executa somente o ciclo
+fechar–reabrir–editar–fechar novamente em um PostgreSQL 17.6 descartável,
+isolado com `--network=none` e `PGDATA` em tmpfs. Reaplica a fixture DRSO e as
+migrations de publicação/Pré-VAR necessárias, depois valida o preflight, a
+migration aditiva de auditoria, o pós-check e as transições. Também comprova
+que o fechamento anterior disponível é preservado ao reabrir, que a migration
+não preenche eventos históricos e que campos antigos ausentes continuam nulos.
+O runner remove o container temporário ao terminar e não conecta ao Supabase.
+Na janela entre migration e deploy, a API antiga não consegue reabrir por
+`UPDATE` direto: a trigger exige o ator GUC definido pelas RPCs auditadas e
+rejeita a mutação sem alterar a escala. Fechamento continua usando a RPC
+existente, com a assinatura preservada.
+
 ## Sincronização de solicitação com comprovante
 
 `bash tests/postgres/run-banco-horas-submission-sync.sh` cria um container

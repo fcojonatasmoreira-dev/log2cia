@@ -1,6 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { dataIsoDrsoValida, disponibilidadeCobreServico, filtrarDisponibilidadesCompativeis, intervaloDrso, minutosHorario, prazoVoluntariedade, ultimosDrsosRealizados, voluntariedadeBloqueada } from "../src/utils/drsoAvailability.js";
+import { chaveHorarioDisponibilidade, dataIsoDrsoValida, disponibilidadeCobreServico, disponibilidadesAtivasDuplicadas, filtrarDisponibilidadesCompativeis, intervaloDrso, minutosHorario, prazoVoluntariedade, ultimosDrsosRealizados, voluntariedadeBloqueada } from "../src/utils/drsoAvailability.js";
+
+test("horários oficiais e personalizados equivalentes são duplicados somente quando ativos", () => {
+  const ativos = [
+    { data_servico: "2048-05-12", situacao: "DISPONIVEL", tipo_horario: "06_12_FEIRA", horario_inicio: "06:00:00", horario_fim: "12:00:00" },
+    { data_servico: "2048-05-12", situacao: "CANCELADA", tipo_horario: "10_16", horario_inicio: "10:00:00", horario_fim: "16:00:00" },
+  ];
+  const opcoes = [
+    { tipo_horario: "OUTRO", horario_inicio: "06:00", horario_fim: "12:00" },
+    { tipo_horario: "10_16" },
+    { tipo_horario: "QUALQUER" },
+  ];
+
+  assert.equal(chaveHorarioDisponibilidade({ tipo_horario: "06_12_FEIRA" }), "06:00|12:00");
+  assert.deepEqual(disponibilidadesAtivasDuplicadas(opcoes, ativos, "2048-05-12"), [opcoes[0]]);
+});
 
 test("valida horários e constrói intervalo que cruza a meia-noite", () => {
   assert.equal(dataIsoDrsoValida("2026-02-31"), false);
