@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { normalizarRole, supabaseAdmin, usuarioAutenticado } from "../_server.js";
-import { calcularAfastamento, LIMITE_ARQUIVO_LICENCA, contemMarcadorClinicoExplicito, permissaoLicenca, validarAnexoMedico, validarComparecimento } from "../../../src/utils/licencasAtestados.js";
+import { calcularAfastamento, LIMITE_ARQUIVO_LICENCA, contemMarcadorClinicoExplicito, normalizarCrmUf, permissaoLicenca, validarAnexoMedico, validarComparecimento } from "../../../src/utils/licencasAtestados.js";
 import { FILTROS_INDICADORES_LICENCAS, registrosDoIndicadorLicencas } from "../../../src/utils/licencasIndicadores.js";
 
 const BUCKET = "licencas-medicas";
@@ -73,12 +73,14 @@ function validarEdicaoAdministrativa(registro, dados) {
       || calculado.categoria !== registro.categoria) {
       throw new TypeError("As datas não correspondem ao período e à categoria atuais do registro.");
     }
+    const crm = Object.hasOwn(dados, "crm_uf") ? normalizarCrmUf(dados.crm_uf) : null;
     return {
       data_emissao: dados.data_emissao,
       data_inicio: dados.data_inicio,
       data_fim: calculado.data_fim,
       retorno_previsto: calculado.retorno_previsto,
       observacao_administrativa: nota,
+      ...(crm ? { crm_uf: crm } : {}),
     };
   }
   if (registro.tipo_documental === "DECLARACAO_COMPARECIMENTO") {
@@ -609,9 +611,12 @@ async function executarMutacao(req, res, db, usuario) {
       dados.cid = null;
     } else {
       dados.tipo_documental = "LICENCA_ATESTADO";
-      const medico = String(dados.medico_nome || "").trim();
-      const crm = String(dados.crm_uf || "").trim();
-      if (!medico || medico.length > 180 || !/^[0-9]{1,12}\s*\/\s*[A-Za-z]{2}$/.test(crm)) return respostaPrivada(res, 400, { error: "Dados do profissional de saúde inválidos." });
+      const medicoNome = String(dados.medico_nome || "").trim();
+      let crm;
+      try { crm = normalizarCrmUf(dados.crm_uf); } catch { return respostaPrivada(res, 400, { error: "Dados do profissional de saúde inválidos." }); }
+      if (!medicoNome || medicoNome.length > 180) return respostaPrivada(res, 400, { error: "Dados do profissional de saúde inválidos." });
+      dados.medico_nome = medicoNome;
+      dados.crm_uf = crm;
       if (dados.cid != null && (typeof dados.cid !== "string" || dados.cid.trim().length > 32)) return respostaPrivada(res, 400, { error: "CID inválido." });
       dados.cid = typeof dados.cid === "string" ? dados.cid.trim() || null : null;
     }
@@ -646,16 +651,18 @@ async function executarMutacao(req, res, db, usuario) {
     : acao === "pericia_evento" && (dados.motivo_informado || dados.observacoes_administrativas)
       ? "pericia_evento_v2"
       : acao;
+  const usaV5 = acao === "receber" || (acao === "editar_registro" && Object.hasOwn(dados, "crm_uf"));
   const usaV4 = ["editar_registro", "anexo_reservar", "laudo_reservar"].includes(acao);
   if (acao === "editar_registro" || acao === "anexo_reservar" || acao === "laudo_reservar") dados.modo_acesso = usuario.modo_acesso;
-  const rpc = usaV4 ? "licencas_operar_v4" : "licencas_operar_v3";
+  const rpc = usaV5 ? "licencas_operar_v5" : usaV4 ? "licencas_operar_v4" : "licencas_operar_v3";
   const rpcAcao = acao === "laudo_reservar" ? "laudo_reservar" : acao === "anexo_reservar" ? "anexo_reservar" : acaoRpc;
   const dadosRpc = acao === "editar_registro" ? { ...dados } : dados;
   if (acao === "editar_registro") delete dadosRpc.acao;
   const { data: resultado, error } = await db.rpc(rpc, { p_acao: rpcAcao, p_ator_id: usuario.id, p_dados: dadosRpc });
   if (error) {
-    if (error.code === "42883") return respostaPrivada(res, 503, { error: usaV4
-      ? "A atualização manual de edição e laudos ainda não foi aplicada. Nenhuma alteração foi registrada."
+    if (error.code === "42883") return respostaPrivada(res, 503, { error: usaV5
+      ? "A atualização manual de recebimento e CRM ainda não foi aplicada. Nenhuma alteração foi registrada."
+      : usaV4 ? "A atualização manual de edição e laudos ainda não foi aplicada. Nenhuma alteração foi registrada."
       : "A atualização manual das operações de Licenças ainda não foi aplicada. Nenhuma alteração foi registrada." });
     if (["pericia_agendar_v2", "pericia_evento_v2"].includes(acaoRpc) && error.code === "22023" && /Operação inválida/i.test(error.message || "")) {
       return respostaPrivada(res, 503, { error: "O controle completo de perícias depende da atualização manual da RPC. Nenhuma alteração foi registrada." });

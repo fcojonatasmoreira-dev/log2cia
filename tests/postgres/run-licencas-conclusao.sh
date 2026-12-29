@@ -49,6 +49,7 @@ for path in \
   tests/postgres/fixture-licencas-conclusao.sql \
   tests/postgres/seed-licencas-legacy.sql \
   tests/postgres/assert-licencas-conclusao.sql \
+  tests/postgres/assert-licencas-crm-atestado.sql \
   tests/postgres/prepare-licencas-concurrency.sql \
   tests/postgres/call-licencas-concurrent-conclude.sql \
   tests/postgres/call-licencas-concurrent-reopen.sql \
@@ -59,7 +60,9 @@ for path in \
   supabase/manual/20261203_licencas_master_admin_acoes.sql \
   supabase/manual/20261204_licencas_notificacoes.sql \
   supabase/manual/20261208_licencas_comparecimento_exclusao_entrega.sql \
-  supabase/manual/20261208_licencas_conclusao_reabertura.sql; do
+  supabase/manual/20261208_licencas_conclusao_reabertura.sql \
+  supabase/manual/20261216_licencas_edicao_laudo_pericia.sql \
+  supabase/manual/20261229_licencas_crm_atestado_conclusao.sql; do
   podman cp "$ROOT/$path" "$CONTAINER_NAME:$REMOTE_DIR/$(basename "$path")" >/dev/null
 done
 
@@ -80,7 +83,10 @@ psql_file 20261204_licencas_notificacoes.sql
 psql_file seed-licencas-legacy.sql
 psql_file 20261208_licencas_comparecimento_exclusao_entrega.sql
 psql_file 20261208_licencas_conclusao_reabertura.sql
+psql_file 20261216_licencas_edicao_laudo_pericia.sql
+psql_file 20261229_licencas_crm_atestado_conclusao.sql
 psql_file assert-licencas-conclusao.sql
+psql_file assert-licencas-crm-atestado.sql
 psql_file prepare-licencas-concurrency.sql
 
 run_race() {
@@ -129,4 +135,4 @@ if [[ "${DELIVERY_RESULT%%|*}" != "PASS" || "${MASTER_RESULT%%|*}" != "PASS" ]];
   echo "BLOCKER: um ou mais cenários específicos divergem dos critérios explícitos." >&2
   exit 1
 fi
-echo "RESULT: migrations 7/7; fluxo Master, assertions, notificações, service_role e concorrência passaram no banco local descartável."
+echo "RESULT: migrations 9/9; fluxo Master, assertions, notificações, CRM, conclusão automática, service_role e concorrência passaram no banco local descartável."

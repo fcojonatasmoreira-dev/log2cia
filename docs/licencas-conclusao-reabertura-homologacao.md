@@ -82,3 +82,27 @@ e recebida. A conclusão e reabertura de Master também passaram com as RPCs v3.
 ## Critério de aprovação
 
 Aprovar a migration somente depois de: execução sem erro na instância descartável; todos os casos acima passarem; inspeção dos grants e triggers; teste de rollback; e revisão QA sobre os resultados. Não executar em produção ou homologação a partir deste roteiro.
+
+## Atualização local — 29/12/2026
+
+Foi preparada `supabase/manual/20261229_licencas_crm_atestado_conclusao.sql`, sem
+aplicação remota. A migration amplia a validação do CRM para letras e números
+antes da barra, preserva UF e comprimento, normaliza para maiúsculas e não
+reescreve registros existentes. A API e a tela aplicam a mesma normalização no
+cadastro e na edição administrativa; a edição mantém a autorização atual e
+registra ator e data no histórico sem copiar valores médicos para o evento.
+
+A RPC v5 confirma o recebimento físico e, na mesma transação, conclui somente
+registros documentais `LICENCA_ATESTADO` de categoria `ATESTADO`. O recebimento
+mantém seu responsável, timestamp e evento; a conclusão acrescenta um evento
+idempotente, sem depender de perícia, laudo ou fim do período. Registros LTS e
+declarações continuam pelo fluxo anterior. A migration requer a RPC v4 de
+16/12; a API usa v5 para recebimento e edição que inclua CRM. A aplicação da SQL
+manual precisa preceder a publicação desse backend.
+
+Em PostgreSQL 17.6 local descartável, sem rede, o runner estendido aplicou as
+nove migrations e passou assertions de cadastro/edição do CRM, conclusão após
+recebimento, idempotência, preservação de período, ausência de perícia em
+Atestado e continuidade do fluxo LTS, além das verificações anteriores de
+conclusão, ACL e concorrência. Isso não confirma schema ou comportamento de
+produção.

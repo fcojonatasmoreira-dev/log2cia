@@ -26,7 +26,10 @@ test("valida dados mínimos do documento e permite CID somente como campo opcion
   assert.equal(dados.categoria, "LTS");
   assert.equal(dados.cid, null);
   assert.equal(dados.crm_uf, "12345/CE");
+  assert.equal(validarDocumentoMedico({ emissao: "2026-11-30", inicio: "2026-12-01", dias: 1, medicoNome: "Dra. Exemplo", crmUf: "abC123 / ce" }).crm_uf, "ABC123/CE");
+  assert.equal(validarDocumentoMedico({ emissao: "2026-11-30", inicio: "2026-12-01", dias: 1, medicoNome: "Dra. Exemplo", crmUf: "123Ab/CE" }).crm_uf, "123AB/CE");
   assert.throws(() => validarDocumentoMedico({ emissao: "2026-11-30", inicio: "2026-12-01", dias: 7, medicoNome: "Dra.", crmUf: "inválido" }), /CRM\/UF/);
+  assert.throws(() => validarDocumentoMedico({ emissao: "2026-11-30", inicio: "2026-12-01", dias: 7, medicoNome: "Dra.", crmUf: "AB#3/CE" }), /CRM\/UF/);
 });
 
 test("valida declaração com chegada e saída sem gerar período de afastamento", () => {
