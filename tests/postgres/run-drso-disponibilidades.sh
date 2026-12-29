@@ -26,6 +26,7 @@ version="$("$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -Atqc 'sho
 "$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$TESTS/assert-drso-disponibilidades.sql"
 "$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$TESTS/assert-drso-voluntariedade.sql"
 "$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$TESTS/assert-drso-cancelamentos.sql"
+"$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$TESTS/assert-drso-var-lifecycle.sql"
 "$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261224_drso_publicacao_postcheck.sql" >/dev/null
 "$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261229_drso_prevar_postcheck.sql" >/dev/null
 "$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261229_drso_voluntariedade_postcheck.sql" >/dev/null

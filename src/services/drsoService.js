@@ -13,6 +13,7 @@ async function request(options = {}, mes, acao) {
     if (response.status === 401 || response.status === 403) solicitarRevalidacaoSessao();
     const error = new Error(data.error || "Não foi possível concluir a operação DRSO.");
     error.status = response.status;
+    error.data = data;
     throw error;
   }
   return data;

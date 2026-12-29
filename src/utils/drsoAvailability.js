@@ -1,4 +1,29 @@
 const pad = (value) => String(value).padStart(2, "0");
+const HORARIOS_OFICIAIS_DISPONIBILIDADE = Object.freeze({
+  "06_12_FEIRA": ["06:00", "12:00"],
+  "10_16": ["10:00", "16:00"],
+  "17_23": ["17:00", "23:00"],
+  "18_00": ["18:00", "00:00"],
+});
+
+export function chaveHorarioDisponibilidade(item) {
+  if (item?.tipo_horario === "QUALQUER") return "QUALQUER";
+  const [inicioOficial, fimOficial] = HORARIOS_OFICIAIS_DISPONIBILIDADE[item?.tipo_horario] || [];
+  const inicio = String(item?.horario_inicio || inicioOficial || "").slice(0, 5);
+  const fim = String(item?.horario_fim || fimOficial || "").slice(0, 5);
+  return inicio && fim ? `${inicio}|${fim}` : "";
+}
+
+export function disponibilidadesAtivasDuplicadas(opcoes, existentes, dataServico) {
+  const chavesAtivas = new Set((existentes || [])
+    .filter((item) => item?.data_servico === dataServico && item?.situacao !== "CANCELADA")
+    .map(chaveHorarioDisponibilidade)
+    .filter(Boolean));
+  return (opcoes || []).filter((item) => {
+    const chave = chaveHorarioDisponibilidade(item);
+    return Boolean(chave && chavesAtivas.has(chave));
+  });
+}
 
 function deslocarDataIso(dataIso, dias) {
   const [ano, mes, dia] = String(dataIso || "").split("-").map(Number);

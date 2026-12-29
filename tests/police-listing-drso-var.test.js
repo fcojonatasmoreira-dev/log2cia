@@ -61,3 +61,51 @@ test("reabertura move programação para pré-VAR e mantém serviços realizados
   assert.equal(resultado.horas_pre_selecionadas, 6);
   assert.equal(resultado.total_previsto, 12);
 });
+
+test("ciclo fechar, reabrir, editar e fechar novamente transfere o VAR sem duplicar vínculos", () => {
+  const policiais = [
+    { id: "p1", posto_graduacao: "Capitão", numeral: "2" },
+    { id: "p2", posto_graduacao: "Soldado", numeral: "1" },
+  ];
+  let escala = { id: "s1", status: "aberta", data_servico: "2041-01-10", horario_inicio: "06:00", horario_fim: "12:00", vagas: 2 };
+  const vinculos = policiais.map((policial, index) => ({
+    id: `v${index + 1}`, escala_id: "s1", policial_id: policial.id,
+    status: "selecionado", realizacao_status: "LEGADO_NAO_CONFIRMADO", modalidade_servico: "VOLUNTARIA",
+  }));
+  const medir = () => agregarHorasDrso({ policiais, escalas: [escala], vinculos, modo: "pre_var" })
+    .reduce((soma, pessoa) => ({
+      horas_oficiais: soma.horas_oficiais + pessoa.horas_oficiais,
+      horas_pre_selecionadas: soma.horas_pre_selecionadas + pessoa.horas_pre_selecionadas,
+      total_previsto: soma.total_previsto + pessoa.total_previsto,
+    }), { horas_oficiais: 0, horas_pre_selecionadas: 0, total_previsto: 0 });
+
+  let total = medir();
+  assert.equal(total.horas_oficiais, 0);
+  assert.equal(total.horas_pre_selecionadas, 12);
+  assert.equal(vinculos.length, escala.vagas);
+
+  escala = { ...escala, status: "fechada" };
+  vinculos.forEach((vinculo) => { vinculo.realizacao_status = "PROGRAMADO"; });
+  total = medir();
+  assert.equal(total.horas_oficiais, 12);
+  assert.equal(total.horas_pre_selecionadas, 0);
+  assert.equal(total.total_previsto, 12);
+
+  escala = { ...escala, status: "aberta" };
+  total = medir();
+  assert.equal(total.horas_oficiais, 0);
+  assert.equal(total.horas_pre_selecionadas, 12);
+  assert.equal(total.total_previsto, 12);
+
+  escala = { ...escala, horario_inicio: "07:00", horario_fim: "14:00" };
+  total = medir();
+  assert.equal(total.horas_pre_selecionadas, 14);
+  assert.equal(vinculos.length, escala.vagas);
+
+  escala = { ...escala, status: "fechada" };
+  total = medir();
+  assert.equal(total.horas_oficiais, 14);
+  assert.equal(total.horas_pre_selecionadas, 0);
+  assert.equal(total.total_previsto, 14);
+  assert.equal(vinculos.length, 2);
+});

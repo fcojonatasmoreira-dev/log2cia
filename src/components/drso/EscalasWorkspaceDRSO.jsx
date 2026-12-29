@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, CheckCircle2, Pencil, Plus, RotateCcw, Trash2, UserPlus } from "lucide-react";
+import { ArrowLeft, BarChart3, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Pencil, Plus, RotateCcw, Trash2, UserPlus } from "lucide-react";
 import VoluntariosDisponiveisDRSO from "./VoluntariosDisponiveisDRSO.jsx";
+import VARDoDiaDRSO from "./VARDoDiaDRSO.jsx";
 import { ordenarRegistrosPorAntiguidade } from "../../utils/hierarquiaPolicial.js";
 
 const dataBR = (valor) => valor ? String(valor).split("-").reverse().join("/") : "—";
@@ -12,15 +13,17 @@ const faixaHora = (escala) => `${horaBR(escala.horario_inicio)}–${horaBR(escal
 
 export default function EscalasWorkspaceDRSO({
   escalas = [], vinculos = [], disponibilidades = [], policiais = [], usuarioId, gerenciar = false, pessoal = false,
-  carregando = false, mes, setMes, executando = false, executar, atualizarDados, editarEscala, iniciarNovaEscala,
+  carregando = false, mes, setMes, diaSelecionado, setDiaSelecionado, executando = false, executar, atualizarDados, editarEscala, iniciarNovaEscala,
   policiaisEncontrados, policialDireto, setPolicialDireto, funcoesPorEscala, policialDoVinculo,
 }) {
   const [selecionadaId, setSelecionadaId] = useState("");
   const [filtroHorario, setFiltroHorario] = useState("");
   const [filtroSituacao, setFiltroSituacao] = useState("");
+  const [modoVisualizacao, setModoVisualizacao] = useState("dia");
+  const [varDiaAberto, setVarDiaAberto] = useState(false);
   const [mobileDetalhe, setMobileDetalhe] = useState(false);
   const escalasOrdenadas = useMemo(() => escalas.slice().sort((a, b) => `${a.data_servico}|${a.horario_inicio}|${a.id}`.localeCompare(`${b.data_servico}|${b.horario_inicio}|${b.id}`)), [escalas]);
-  const escalasFiltradas = useMemo(() => escalasOrdenadas.filter((item) => (!filtroHorario || faixaHora(item) === filtroHorario) && (!filtroSituacao || item.status === filtroSituacao)), [escalasOrdenadas, filtroHorario, filtroSituacao]);
+  const escalasFiltradas = useMemo(() => escalasOrdenadas.filter((item) => (modoVisualizacao === "mes" || item.data_servico === diaSelecionado) && (!filtroHorario || faixaHora(item) === filtroHorario) && (!filtroSituacao || item.status === filtroSituacao)), [escalasOrdenadas, modoVisualizacao, diaSelecionado, filtroHorario, filtroSituacao]);
   const selecionadaIdAtual = escalasFiltradas.some((item) => item.id === selecionadaId) ? selecionadaId : escalasFiltradas[0]?.id || "";
   const escala = escalasFiltradas.find((item) => item.id === selecionadaIdAtual);
   const horarios = useMemo(() => [...new Set(escalasOrdenadas.map(faixaHora))].sort(), [escalasOrdenadas]);
@@ -46,21 +49,46 @@ export default function EscalasWorkspaceDRSO({
   const selecionados = equipe.filter((item) => item.status === "selecionado").length;
   const buscarPessoa = (id) => policiaisPorId.get(id);
 
+  const escalasDoDia = escalas.filter((item) => item.data_servico === diaSelecionado);
+  const moverDia = (delta) => {
+    const data = new Date(`${diaSelecionado}T12:00:00Z`);
+    data.setUTCDate(data.getUTCDate() + delta);
+    setDiaSelecionado(data.toISOString().slice(0, 10));
+  };
+  const moverMes = (delta) => {
+    const [ano, numeroMes] = mes.split("-").map(Number);
+    const proximo = new Date(Date.UTC(ano, numeroMes - 1 + delta, 1)).toISOString().slice(0, 7);
+    setMes(proximo);
+  };
+  const controles = <section aria-label="Navegação diária das escalas" className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3 drso-dark:border-slate-700 drso-dark:bg-slate-900 sm:p-4">
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 drso-dark:text-slate-300"><CalendarDays aria-hidden="true" className="h-4 w-4"/>Dia</span>
+      <button type="button" aria-label="Dia anterior" onClick={() => moverDia(-1)} className="grid min-h-10 min-w-10 place-items-center rounded-lg border border-slate-300 drso-dark:border-slate-600 drso-dark:text-slate-100"><ChevronLeft className="h-4 w-4"/></button>
+      <input aria-label="Dia, mês e ano das escalas" type="date" value={diaSelecionado} onChange={(evento) => { if (evento.target.value) setDiaSelecionado(evento.target.value); }} className="min-h-10 rounded-lg border border-slate-300 bg-white px-2 text-sm font-semibold drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" />
+      <button type="button" aria-label="Próximo dia" onClick={() => moverDia(1)} className="grid min-h-10 min-w-10 place-items-center rounded-lg border border-slate-300 drso-dark:border-slate-600 drso-dark:text-slate-100"><ChevronRight className="h-4 w-4"/></button>
+      <button type="button" aria-label="Mês anterior" onClick={() => moverMes(-1)} className="grid min-h-10 min-w-10 place-items-center rounded-lg border border-slate-300 drso-dark:border-slate-600 drso-dark:text-slate-100"><ChevronLeft className="h-4 w-4"/></button>
+      <span className="text-xs text-slate-500">{mes}</span>
+      <button type="button" aria-label="Próximo mês" onClick={() => moverMes(1)} className="grid min-h-10 min-w-10 place-items-center rounded-lg border border-slate-300 drso-dark:border-slate-600 drso-dark:text-slate-100"><ChevronRight className="h-4 w-4"/></button>
+      <span className="rounded-full bg-blue-50 px-3 py-2 text-xs font-bold text-blue-800 drso-dark:bg-blue-950/50 drso-dark:text-blue-200">{escalasDoDia.length} escala(s) no dia</span>
+      <div className="inline-flex rounded-lg border border-slate-200 p-0.5 drso-dark:border-slate-700"><button type="button" aria-pressed={modoVisualizacao === "dia"} onClick={() => setModoVisualizacao("dia")} className={`min-h-9 rounded-md px-3 text-xs font-semibold ${modoVisualizacao === "dia" ? "bg-blue-700 text-white" : "text-slate-600 drso-dark:text-slate-300"}`}>Dia</button><button type="button" aria-pressed={modoVisualizacao === "mes"} onClick={() => setModoVisualizacao("mes")} className={`min-h-9 rounded-md px-3 text-xs font-semibold ${modoVisualizacao === "mes" ? "bg-blue-700 text-white" : "text-slate-600 drso-dark:text-slate-300"}`}>Mês inteiro</button></div>
+    </div>
+    {gerenciar && <div className="flex flex-wrap gap-2"><button type="button" onClick={() => iniciarNovaEscala(diaSelecionado)} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-blue-700 px-3 text-sm font-semibold text-white"><Plus aria-hidden="true" className="h-4 w-4"/>Nova escala</button><button type="button" onClick={() => setVarDiaAberto((aberto) => !aberto)} className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-blue-300 bg-blue-50 px-3 text-sm font-semibold text-blue-900 drso-dark:border-blue-800 drso-dark:bg-blue-950/50 drso-dark:text-blue-100"><BarChart3 aria-hidden="true" className="h-4 w-4"/>{varDiaAberto ? "Ocultar VAR" : "VAR do dia"}</button></div>}
+  </section>;
+
   const lista = <section aria-label="Lista de escalas" className="overflow-hidden rounded-2xl border border-slate-200 bg-white drso-dark:border-slate-700 drso-dark:bg-slate-900">
-    <div className="border-b border-slate-200 p-3 drso-dark:border-slate-700"><div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3">
-      <label className="text-xs font-semibold text-slate-600 drso-dark:text-slate-300">Mês<input aria-label="Mês das escalas" type="month" value={mes} onChange={(evento) => setMes(evento.target.value)} className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" /></label>
-      <label className="text-xs font-semibold text-slate-600 drso-dark:text-slate-300">Horário<select value={filtroHorario} onChange={(evento) => setFiltroHorario(evento.target.value)} className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100"><option value="">Todos os horários</option>{horarios.map((item) => <option key={item}>{item}</option>)}</select></label>
-      <label className="text-xs font-semibold text-slate-600 drso-dark:text-slate-300">Situação<select value={filtroSituacao} onChange={(evento) => setFiltroSituacao(evento.target.value)} className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100"><option value="">Todas</option><option value="aberta">Aberta</option><option value="fechada">Fechada</option></select></label>
-    </div></div>
-    {carregando ? <p role="status" className="p-4 text-sm text-slate-500">Carregando escalas…</p> : grupos.length ? <div className="max-h-[72vh] overflow-y-auto">{grupos.map(([data, itens]) => <section key={data} aria-label={`Escalas de ${dataBR(data)}`} className="border-b border-slate-100 last:border-0 drso-dark:border-slate-800"><h3 className="sticky top-0 z-10 bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500 drso-dark:bg-slate-800">{dataBR(data)}</h3>{itens.map((item) => {
+    <div className="border-b border-slate-200 p-3 drso-dark:border-slate-700"><div className="grid gap-2 sm:grid-cols-3"><label className="text-xs font-semibold text-slate-600 drso-dark:text-slate-300">Mês<input aria-label="Mês das escalas" type="month" value={mes} onChange={(evento) => setMes(evento.target.value)} className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" /></label><label className="text-xs font-semibold text-slate-600 drso-dark:text-slate-300">Horário<select value={filtroHorario} onChange={(evento) => setFiltroHorario(evento.target.value)} className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100"><option value="">Todos os horários</option>{horarios.map((item) => <option key={item}>{item}</option>)}</select></label><label className="text-xs font-semibold text-slate-600 drso-dark:text-slate-300">Situação<select value={filtroSituacao} onChange={(evento) => setFiltroSituacao(evento.target.value)} className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100"><option value="">Todas</option><option value="aberta">Aberta</option><option value="fechada">Fechada</option></select></label></div></div>
+    {carregando ? <p role="status" className="p-4 text-sm text-slate-500">Carregando escalas…</p> : grupos.length ? <div className="max-h-[72vh] overflow-y-auto">{grupos.map(([data, itens]) => <section key={data} aria-label={`Escalas de ${dataBR(data)}`} className="border-b border-slate-100 last:border-0 drso-dark:border-slate-800"><h3 className="sticky top-0 z-10 flex justify-between bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500 drso-dark:bg-slate-800"><span>{dataBR(data)}</span><span>{itens.length} escala(s)</span></h3>{itens.map((item) => {
       const preenchidas = vinculos.filter((vinculo) => vinculo.escala_id === item.id && vinculo.status === "selecionado").length;
       const ativo = item.id === selecionadaIdAtual;
-      return <button type="button" key={item.id} aria-pressed={ativo} onClick={() => { setSelecionadaId(item.id); setMobileDetalhe(true); }} className={`block min-h-11 w-full border-l-4 px-3 py-3 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 ${ativo ? "border-blue-700 bg-blue-50 drso-dark:bg-blue-950/40" : "border-transparent hover:bg-slate-50 drso-dark:hover:bg-slate-800"}`}>
-        <span className="flex items-start justify-between gap-2"><span className="min-w-0"><span className="block text-sm font-bold text-slate-900 drso-dark:text-slate-100">{faixaHora(item)} <span className="font-normal text-slate-500">· {item.local || "Local não informado"}</span></span><span className="mt-1 block truncate text-xs text-slate-500">{item.viatura || "Sem viatura"}</span></span><span className={`shrink-0 rounded-full px-2 py-1 text-[10px] font-bold ${item.status === "fechada" ? "bg-slate-200 text-slate-700" : "bg-emerald-100 text-emerald-800"}`}>{statusBR(item.status)}</span></span>
-        <span className="mt-2 block text-xs font-semibold tabular-nums text-slate-600 drso-dark:text-slate-300">Vagas {preenchidas}/{item.vagas}</span>
-      </button>;
+      return <details key={item.id} className={`group border-b border-slate-100 last:border-0 drso-dark:border-slate-800 ${ativo ? "border-l-4 border-l-blue-700" : ""}`}>
+        <summary onClick={() => setSelecionadaId(item.id)} className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-3 py-3 text-left hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 drso-dark:hover:bg-slate-800">
+          <span className="min-w-0"><span className="block truncate text-sm font-bold text-slate-900 drso-dark:text-slate-100">{faixaHora(item)} · {item.local || "Local não informado"}</span><span className="mt-1 block truncate text-xs text-slate-500">{item.viatura || "Sem viatura"} · Vagas {preenchidas}/{item.vagas}</span></span><span className="flex shrink-0 items-center gap-2"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${item.status === "fechada" ? "bg-slate-200 text-slate-700" : "bg-emerald-100 text-emerald-800"}`}>{statusBR(item.status)}</span><ChevronRight aria-hidden="true" className="h-4 w-4 text-slate-500 transition-transform group-open:rotate-90"/></span>
+        </summary>
+        <div className="space-y-2 bg-slate-50 px-3 pb-3 pt-1 text-sm drso-dark:bg-slate-800/60"><p className="text-xs text-slate-600 drso-dark:text-slate-300">{dataBR(item.data_servico)} · {faixaHora(item)} · {item.local || "Local não informado"} · {preenchidas}/{item.vagas} vagas{item.observacoes ? ` · ${item.observacoes}` : ""}</p><div className="flex flex-wrap gap-2"><button type="button" onClick={() => { setSelecionadaId(item.id); setMobileDetalhe(true); }} className="min-h-9 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100">Ver efetivo e detalhes</button>{gerenciar && item.status === "aberta" && <><button type="button" disabled={executando} onClick={() => editarEscala(item)} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100"><Pencil className="h-3.5 w-3.5"/>Editar</button><button type="button" disabled={executando} onClick={() => executar({ acao: "fechar_escala", escala_id: item.id }, "Escala fechada.")} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100"><CheckCircle2 className="h-3.5 w-3.5"/>Fechar escala</button></>}{gerenciar && item.status === "fechada" && <button type="button" disabled={executando} onClick={() => executar({ acao: "reabrir_escala", escala_id: item.id }, "Escala reaberta.")} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100"><RotateCcw className="h-3.5 w-3.5"/>Reabrir</button>}</div></div>
+      </details>;
     })}</section>)}</div> : <p className="p-4 text-sm text-slate-500">Nenhuma escala corresponde aos filtros.</p>}
   </section>;
+
 
   const detalhe = <section aria-label="Detalhes da escala selecionada" className="min-w-0 overflow-hidden rounded-2xl border border-slate-200 bg-white drso-dark:border-slate-700 drso-dark:bg-slate-900">
     {!escala ? <div className="flex min-h-56 flex-col items-center justify-center p-5 text-center text-sm text-slate-500"><p>Selecione uma escala para consultar os detalhes.</p>{gerenciar && <button type="button" onClick={iniciarNovaEscala} className="mt-3 inline-flex min-h-11 items-center gap-2 rounded-lg bg-blue-700 px-4 font-semibold text-white"><Plus className="h-4 w-4" />Nova escala</button>}</div> : <>
@@ -88,8 +116,12 @@ export default function EscalasWorkspaceDRSO({
     </>}
   </section>;
 
-  return <div className="grid gap-3 lg:grid-cols-[35fr_65fr]">
+  return <div className="space-y-3">
+    {controles}
+    {varDiaAberto && gerenciar && <VARDoDiaDRSO data={diaSelecionado} escalas={escalas} vinculos={vinculos} disponibilidades={disponibilidades} policiais={policiais} aoFechar={() => setVarDiaAberto(false)} />}
+    <div className="grid gap-3 lg:grid-cols-[35fr_65fr]">
     <div className={mobileDetalhe ? "hidden lg:block" : "block"}>{lista}</div>
     <div className={mobileDetalhe ? "block" : "hidden lg:block"}>{detalhe}</div>
+    </div>
   </div>;
 }

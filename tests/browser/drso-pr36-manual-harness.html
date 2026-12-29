@@ -9,7 +9,7 @@
     <main class="mx-auto max-w-5xl space-y-4">
       <header class="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
         <strong>Homologação local com dados sintéticos.</strong>
-        Esta página intercepta o envio no navegador e não acessa API nem banco.
+        Esta página intercepta as consultas e o envio no navegador; não acessa API real nem banco.
       </header>
       <div class="flex justify-end gap-2">
         <button type="button" data-theme-choice="claro" class="rounded-lg border bg-white px-3 py-2 text-sm">Tema claro</button>
@@ -42,6 +42,10 @@
       }
       globalThis.fetch = async (input, options = {}) => {
         const url = new URL(String(input), location.href);
+        if (url.pathname === "/api/drso" && !options.method) {
+          const disponibilidades = url.searchParams.get("mes") === "2099-12" ? [{ id: "fixture-registered-1", data_servico: "2099-12-01", tipo_horario: "06_12_FEIRA", horario_inicio: "06:00:00", horario_fim: "12:00:00", situacao: "DISPONIVEL" }] : [];
+          return new Response(JSON.stringify({ disponibilidades }), { status: 200, headers: { "content-type": "application/json" } });
+        }
         if (url.pathname !== "/api/drso" || options.method !== "POST") {
           return new Response(JSON.stringify({ error: "A chamada não pertence ao fixture sintético." }), { status: 400, headers: { "content-type": "application/json" } });
         }
