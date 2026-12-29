@@ -1,5 +1,5 @@
 export function normalizarTextoPolicial(valor) {
-  return String(valor || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+  return String(valor ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR").trim();
 }
 
 function normalizarPosto(valor) {
@@ -46,11 +46,19 @@ function numeralPolicial(valor) {
   return numeral == null ? Number.POSITIVE_INFINITY : Number(numeral);
 }
 
-export function ordenarPoliciaisHierarquicamente(policiais) {
-  return [...(policiais || [])].sort((a, b) =>
-    pesoHierarquiaPolicial(a?.posto_graduacao) - pesoHierarquiaPolicial(b?.posto_graduacao)
+export function compararAntiguidadePolicial(a, b) {
+  return pesoHierarquiaPolicial(a?.posto_graduacao) - pesoHierarquiaPolicial(b?.posto_graduacao)
     || numeralPolicial(a?.numeral) - numeralPolicial(b?.numeral)
-    || String(a?.nome_guerra || a?.nome_completo || "").localeCompare(String(b?.nome_guerra || b?.nome_completo || ""), "pt-BR"));
+    || String(a?.nome_guerra || a?.nome_completo || "").localeCompare(String(b?.nome_guerra || b?.nome_completo || ""), "pt-BR", { sensitivity: "base" })
+    || String(a?.id ?? "").localeCompare(String(b?.id ?? ""));
+}
+
+export function ordenarPoliciaisHierarquicamente(policiais) {
+  return [...(policiais || [])].sort(compararAntiguidadePolicial);
+}
+
+export function ordenarRegistrosPorAntiguidade(registros, obterPolicial = (item) => item?.policial || item) {
+  return [...(registros || [])].sort((a, b) => compararAntiguidadePolicial(obterPolicial(a), obterPolicial(b)));
 }
 
 export function formatarIdentificacaoPolicial(policial) {
@@ -62,15 +70,28 @@ export function formatarIdentificacaoPolicial(policial) {
   return `${identificacao ? `${identificacao} – ` : ""}${nome || "Nome de guerra não informado"}`;
 }
 
-export function filtrarPoliciaisPorBusca(policiais, { busca = "" } = {}) {
+export function policialCorrespondeBusca(policial, busca) {
   const termo = normalizarTextoPolicial(busca);
-  const filtrados = (policiais || []).filter((policial) => {
-    if (!policial?.id) return false;
-    if (!termo) return true;
-    return [policial.nome_guerra, policial.numeral, policial.posto_graduacao]
-      .some((valor) => normalizarTextoPolicial(valor).includes(termo));
-  });
-  return ordenarPoliciaisHierarquicamente(filtrados);
+  if (!termo) return true;
+  return [
+    policial?.matricula,
+    policial?.nome_guerra,
+    policial?.numeral,
+    policial?.nome_completo,
+    policial?.nome_exibicao,
+    policial?.posto_graduacao,
+  ].some((valor) => normalizarTextoPolicial(valor).includes(termo));
+}
+
+export function filtrarRegistrosPoliciais(registros, { busca = "", obterPolicial = (item) => item?.policial || item } = {}) {
+  return ordenarRegistrosPorAntiguidade(
+    (registros || []).filter((item) => policialCorrespondeBusca(obterPolicial(item), busca)),
+    obterPolicial,
+  );
+}
+
+export function filtrarPoliciaisPorBusca(policiais, { busca = "" } = {}) {
+  return filtrarRegistrosPoliciais((policiais || []).filter((policial) => policial?.id != null), { busca });
 }
 
 export function filtrarPoliciaisSubstitutos(policiais, { usuarioId, busca = "" } = {}) {

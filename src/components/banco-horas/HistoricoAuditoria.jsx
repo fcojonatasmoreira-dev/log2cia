@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Filter, RotateCcw } from "lucide-react";
+import { filtrarPoliciaisPorBusca, ordenarPoliciaisHierarquicamente } from "../../utils/hierarquiaPolicial.js";
 
 const LIMITE = 25;
 const OPERACOES = Object.freeze({ INSERT: "Inclusão", UPDATE: "Alteração", DELETE: "Exclusão" });
@@ -72,10 +73,16 @@ export default function HistoricoAuditoria({ policiais = [] }) {
   const [rascunho, setRascunho] = useState({ policial_id: "", operacao: "", de: "", ate: "" });
   const [filtros, setFiltros] = useState({ policial_id: "", operacao: "", de: "", ate: "" });
   const [pagina, setPagina] = useState(1);
+  const [buscaPolicial, setBuscaPolicial] = useState("");
   const [resultado, setResultado] = useState({ eventos: [], total: 0 });
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState("");
   const policiaisPorId = useMemo(() => new Map(policiais.map((item) => [String(item.id), item])), [policiais]);
+  const policiaisOrdenados = useMemo(() => {
+    const encontrados = filtrarPoliciaisPorBusca(policiais, { busca: buscaPolicial });
+    const selecionado = policiais.find((item) => String(item.id) === String(rascunho.policial_id));
+    return ordenarPoliciaisHierarquicamente(selecionado && !encontrados.some((item) => item.id === selecionado.id) ? [...encontrados, selecionado] : encontrados);
+  }, [policiais, buscaPolicial, rascunho.policial_id]);
 
   useEffect(() => {
     const params = new URLSearchParams({ acao: "auditoria_movimentacoes", pagina: String(pagina), limite: String(LIMITE) });
@@ -122,9 +129,10 @@ export default function HistoricoAuditoria({ policiais = [] }) {
       </div>
       <form onSubmit={filtrar} className="grid grid-cols-1 gap-3 border-b border-blue-100 p-4 sm:grid-cols-2 lg:grid-cols-5">
         <label className="text-xs font-semibold text-slate-600">Policial
+          <input aria-label="Pesquisar policial" type="search" value={buscaPolicial} onChange={(event) => setBuscaPolicial(event.target.value)} placeholder="Matrícula, nome ou numeral" className="mt-1 block w-full rounded-lg border border-blue-200 bg-white p-2 text-sm" />
           <select aria-label="Filtrar policial" className="mt-1 block w-full rounded-lg border border-blue-200 bg-white p-2 text-sm" value={rascunho.policial_id} onChange={(event) => setRascunho({ ...rascunho, policial_id: event.target.value })}>
             <option value="">Todos os policiais</option>
-            {policiais.map((item) => <option key={item.id} value={item.id}>{pessoa(item)}</option>)}
+            {policiaisOrdenados.map((item) => <option key={item.id} value={item.id}>{pessoa(item)}</option>)}
           </select>
         </label>
         <label className="text-xs font-semibold text-slate-600">Operação

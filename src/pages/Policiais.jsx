@@ -27,6 +27,7 @@ import * as XLSX from "xlsx";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { SkeletonPage, SkeletonTable, SkeletonText } from "../components/ui/Skeleton";
+import { ordenarPoliciaisHierarquicamente, policialCorrespondeBusca } from "../utils/hierarquiaPolicial.js";
 
 const postosOficiais = [
   "ASPIRANTE",
@@ -281,22 +282,12 @@ export default function Policiais() {
   const isP4OrMaster = userRole === "master" || userRole === "p4";
 
   // Lógica de Filtragem Avançada
-  const filteredPoliciais = policiais.filter((p) => {
-    const nomeGuerra = String(p.nome_guerra || "").toLowerCase();
-    const nomeCompleto = String(p.nome_completo || "").toLowerCase();
-    const matricula = String(p.matricula || "").toLowerCase();
+  const filteredPoliciais = ordenarPoliciaisHierarquicamente(policiais.filter((p) => {
     const posto = String(p.posto_graduacao || "").trim();
     const roleItem = String(p.role || "policial").toLowerCase();
     const statusItem = String(p.status || "").toLowerCase();
 
-    if (filtroBusca) {
-      const termo = filtroBusca.toLowerCase();
-      const matchBusca =
-        nomeGuerra.includes(termo) ||
-        nomeCompleto.includes(termo) ||
-        matricula.includes(termo);
-      if (!matchBusca) return false;
-    }
+    if (!policialCorrespondeBusca(p, filtroBusca)) return false;
 
     const ehOficial = postosOficiais.some(
       (op) => op.toLowerCase() === posto.toLowerCase(),
@@ -324,7 +315,7 @@ export default function Policiais() {
     }
 
     return true;
-  });
+  }));
 
   // Funções de Exportação com Delay e Feedback Visual
   const exportarExcel = () => {

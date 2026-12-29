@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Search, RefreshCw, Pencil, Power, History, X, Save, Trash2 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { SkeletonCard, SkeletonPage, SkeletonTable } from "../components/ui/Skeleton";
+import { ordenarPoliciaisHierarquicamente, policialCorrespondeBusca, normalizarTextoPolicial } from "../utils/hierarquiaPolicial.js";
 
 const vazio = { nome_completo:"", nome_guerra:"", matricula:"", numeral:"", posto_graduacao:"Soldado", unidade_origem:"", tipo:"policial" };
 const dataBR = (v) => v ? String(v).slice(0,10).split("-").reverse().join("/") : "—";
@@ -31,8 +32,7 @@ export default function EfetivoExternoDRSO() {
   },[]);
   useEffect(()=>{carregar();},[carregar]);
   const filtrados=useMemo(()=>{
-    const termo=busca.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim();
-    return policiais.filter(p=>!termo||[p.nome_completo,p.nome_guerra,p.matricula,p.numeral,p.unidade_origem,p.posto_graduacao].some(v=>String(v||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes(termo)));
+    return ordenarPoliciaisHierarquicamente(policiais.filter(p=>policialCorrespondeBusca(p,busca)||normalizarTextoPolicial(p.unidade_origem).includes(normalizarTextoPolicial(busca))));
   },[policiais,busca]);
   const editar=(p)=>{setSelecionado(p);setForm({nome_completo:p.nome_completo||"",nome_guerra:p.nome_guerra||"",matricula:p.matricula||"",numeral:p.numeral||"",posto_graduacao:p.posto_graduacao||"Soldado",unidade_origem:p.unidade_origem||"",tipo:p.tipo||"policial"});setErro("");setSucesso("");};
   const salvar=async(e)=>{e.preventDefault();if(!selecionado)return;setSalvando(true);setErro("");setSucesso("");try{await requisitar({acao:"editar_policial_externo",policial_id:selecionado.id,...form});setSucesso("Cadastro atualizado.");setSelecionado(null);await carregar();}catch(e){setErro(e.message);}finally{setSalvando(false);}};

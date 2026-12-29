@@ -1,5 +1,31 @@
 const pad = (value) => String(value).padStart(2, "0");
 
+function deslocarDataIso(dataIso, dias) {
+  const [ano, mes, dia] = String(dataIso || "").split("-").map(Number);
+  if (!ano || !mes || !dia) return null;
+  return new Date(Date.UTC(ano, mes - 1, dia + dias)).toISOString().slice(0, 10);
+}
+
+export function prazoVoluntariedade(dataServico) {
+  if (!dataIsoDrsoValida(dataServico)) return null;
+  const [ano, mes, dia] = dataServico.split("-").map(Number);
+  const diaSemana = new Date(Date.UTC(ano, mes - 1, dia)).getUTCDay();
+  const diasAtras = diaSemana === 1 ? 3 : diaSemana === 0 ? 2 : 1;
+  const dataLimite = deslocarDataIso(dataServico, -diasAtras);
+  return { data: dataLimite, hora: "10:00", local: `${dataLimite} 10:00:00`, timeZone: "America/Fortaleza" };
+}
+
+export function voluntariedadeBloqueada(dataServico, agora = new Date()) {
+  const prazo = prazoVoluntariedade(dataServico);
+  if (!prazo || !(agora instanceof Date) || !Number.isFinite(agora.getTime())) return true;
+  const partes = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Fortaleza", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  }).formatToParts(agora);
+  const localAgora = `${partes.find((item) => item.type === "year").value}-${partes.find((item) => item.type === "month").value}-${partes.find((item) => item.type === "day").value} ${partes.find((item) => item.type === "hour").value}:${partes.find((item) => item.type === "minute").value}:${partes.find((item) => item.type === "second").value}`;
+  return localAgora >= prazo.local;
+}
+
 export function dataIsoDrsoValida(valor) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(valor || ""))) return false;
   const data = new Date(`${valor}T00:00:00.000Z`);

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Search, UserCheck } from "lucide-react";
 import { acaoDrso, consultarUltimoDrso } from "../../services/drsoService.js";
 import { filtrarDisponibilidadesCompativeis, rotuloHorarioDisponibilidade } from "../../utils/drsoAvailability.js";
+import { policialCorrespondeBusca, ordenarRegistrosPorAntiguidade } from "../../utils/hierarquiaPolicial.js";
 
 const horas = (escala) => {
   const [hi, mi] = String(escala.horario_inicio).slice(0, 5).split(":").map(Number);
@@ -11,7 +12,6 @@ const horas = (escala) => {
   return total / 60;
 };
 const nome = (policial) => [policial?.posto_graduacao, policial?.numeral, policial?.nome_guerra || policial?.nome_completo].filter(Boolean).join(" ") || "Policial";
-const buscar = (valor) => String(valor || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 const intervalo = (escala) => {
   const base = Date.parse(`${escala.data_servico}T00:00:00Z`);
   const minutos = (valor) => { const [h, m] = String(valor).slice(0, 5).split(":").map(Number); return h * 60 + m; };
@@ -68,7 +68,6 @@ export default function VoluntariosDisponiveisDRSO({ escalas = [], disponibilida
   }, [vinculos, escalas]);
   const candidatos = useMemo(() => {
     if (!escala) return [];
-    const query = buscar(busca);
     const selecionadosNaEscala = new Set(vinculos
       .filter((item) => item.escala_id === escala.id && item.status === "selecionado")
       .map((item) => `${item.policial_externo_id ? "e" : "i"}:${item.policial_externo_id || item.policial_id}`));
@@ -77,12 +76,12 @@ export default function VoluntariosDisponiveisDRSO({ escalas = [], disponibilida
       const chave = `${disponibilidade.policial_externo_id ? "e" : "i"}:${disponibilidade.policial_externo_id || disponibilidade.policial_id}`;
       if (selecionadosNaEscala.has(chave)) continue;
       const policial = pessoas.get(chave);
-      if (query && !buscar(nome(policial)).includes(query)) continue;
+      if (!policialCorrespondeBusca(policial, busca)) continue;
       const candidato = porPolicial.get(chave) || { disponibilidade, disponibilidades: [], policial };
       candidato.disponibilidades.push(disponibilidade);
       porPolicial.set(chave, candidato);
     }
-    return [...porPolicial.values()].sort((a, b) => nome(a.policial).localeCompare(nome(b.policial), "pt-BR"));
+    return ordenarRegistrosPorAntiguidade([...porPolicial.values()], (item) => item.policial || {});
   }, [escala, disponibilidades, pessoas, busca, vinculos]);
   const selecionar = async (disponibilidade) => {
     setEnviando(disponibilidade.id); setErro("");

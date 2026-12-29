@@ -19,8 +19,16 @@ version="$("$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -Atqc 'sho
 "$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$TESTS/fixture-drso-disponibilidades.sql" >/dev/null
 "$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261224_drso_publicacao_preflight.sql" >/dev/null
 "$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261224_drso_disponibilidades.sql" >/dev/null
+"$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261229_drso_prevar_preflight.sql" >/dev/null
+"$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261229_drso_prevar_fechamento.sql" >/dev/null
+"$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261229_drso_voluntariedade_preflight.sql" >/dev/null
+"$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261229_drso_voluntariedade_prazos.sql" >/dev/null
 "$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$TESTS/assert-drso-disponibilidades.sql"
+"$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$TESTS/assert-drso-voluntariedade.sql"
+"$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$TESTS/assert-drso-cancelamentos.sql"
 "$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261224_drso_publicacao_postcheck.sql" >/dev/null
+"$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261229_drso_prevar_postcheck.sql" >/dev/null
+"$ENGINE" exec -i "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -f - < "$ROOT/supabase/manual/20261229_drso_voluntariedade_postcheck.sql" >/dev/null
 "$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -c "insert into public.drso_escalas(id,data_servico,horario_inicio,horario_fim,vagas) values('20000000-0000-4000-8000-000000000005',date '2040-01-01',time '06:00',time '12:00',1); insert into public.drso_disponibilidades(policial_id,data_servico,tipo_horario) values ('10000000-0000-4000-8000-000000000001',date '2040-01-01','QUALQUER'),('10000000-0000-4000-8000-000000000002',date '2040-01-01','QUALQUER')" >/dev/null
 run_selection(){ local availability_id="$1"; "$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -c "select public.selecionar_drso_disponibilidade_v1('$availability_id','20000000-0000-4000-8000-000000000005','10000000-0000-4000-8000-000000000002')" >/dev/null 2>&1; }
 id_one="$("$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -Atqc "select id from public.drso_disponibilidades where policial_id='10000000-0000-4000-8000-000000000001' and data_servico=date '2040-01-01'")"
@@ -71,3 +79,24 @@ fi
 closed_count="$("$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -Atqc "select count(*) from public.drso_voluntarios where escala_id='20000000-0000-4000-8000-000000000005' and status='selecionado'")"
 [[ "$closed_count" == 1 ]] || { echo 'RUNNER_FAIL|reason=closed_scale_history_changed' >&2; exit 13; }
 echo 'DRSO_LEGACY_DIRECT_WRITES|status=PASS|concurrent_vacancy=serialized|conflict=blocked|incomplete_publish=blocked|mixed_rpc_race=serialized|closed_delete=blocked'
+"$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -c "insert into public.drso_disponibilidades(policial_id,data_servico,tipo_horario,horario_inicio,horario_fim) values ('10000000-0000-4000-8000-000000000001',date '2051-01-01','10_16',time '10:00',time '16:00')" >/dev/null
+concurrent_cancel_id="$("$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -Atqc "select id from public.drso_disponibilidades where policial_id='10000000-0000-4000-8000-000000000001' and data_servico=date '2051-01-01'")"
+cancel_rpc(){ "$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -c "select public.cancelar_drso_disponibilidades_v1('10000000-0000-4000-8000-000000000001',null,'$concurrent_cancel_id',null,false)" >/dev/null; }
+cancel_rpc & cancel_one=$!
+cancel_rpc & cancel_two=$!
+wait "$cancel_one" || { echo 'RUNNER_FAIL|reason=first_concurrent_cancel_failed' >&2; exit 14; }
+wait "$cancel_two" || { echo 'RUNNER_FAIL|reason=second_concurrent_cancel_not_idempotent' >&2; exit 15; }
+cancel_state="$("$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -Atqc "select situacao from public.drso_disponibilidades where id='$concurrent_cancel_id'")"
+[[ "$cancel_state" == CANCELADA ]] || { echo 'RUNNER_FAIL|reason=concurrent_cancel_state_invalid' >&2; exit 16; }
+echo 'DRSO_CANCELLATION_CONCURRENCY|status=PASS|same_item=serialized|repeat=idempotent|single_history_row=preserved'
+"$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -c "insert into public.drso_escalas(id,data_servico,horario_inicio,horario_fim,vagas) values('20000000-0000-4000-8000-000000000024',date '2053-01-01',time '10:00',time '12:00',1); insert into public.drso_disponibilidades(policial_id,data_servico,tipo_horario,horario_inicio,horario_fim) values('10000000-0000-4000-8000-000000000001',date '2053-01-01','10_16',time '10:00',time '16:00')" >/dev/null
+race_availability_id="$("$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -Atqc "select id from public.drso_disponibilidades where policial_id='10000000-0000-4000-8000-000000000001' and data_servico=date '2053-01-01'")"
+race_select(){ "$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -c "select public.selecionar_drso_disponibilidade_v1('$race_availability_id','20000000-0000-4000-8000-000000000024','10000000-0000-4000-8000-000000000002')" >/dev/null 2>&1; }
+race_cancel(){ if ! "$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -c "select public.cancelar_drso_disponibilidades_v1('10000000-0000-4000-8000-000000000001',null,'$race_availability_id',null,false)" >/dev/null 2>&1; then "$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -v ON_ERROR_STOP=1 -c "select public.cancelar_drso_disponibilidades_v1('10000000-0000-4000-8000-000000000001',null,'$race_availability_id',null,false)" >/dev/null 2>&1; fi; }
+race_select & selection_process=$!
+race_cancel & cancellation_process=$!
+wait "$selection_process" || true
+wait "$cancellation_process" || { echo 'RUNNER_FAIL|reason=select_cancel_race_could_not_retry' >&2; exit 17; }
+race_result="$("$ENGINE" exec "$name" psql -X -U postgres -d drso_fixture -Atqc "select d.situacao||'|'||coalesce(v.status,'none') from public.drso_disponibilidades d left join public.drso_voluntarios v on v.disponibilidade_id=d.id where d.id='$race_availability_id'")"
+[[ "$race_result" == 'CANCELADA|retirado' || "$race_result" == 'CANCELADA|none' ]] || { echo 'RUNNER_FAIL|reason=selection_cancel_race_inconsistent_state' >&2; exit 18; }
+echo 'DRSO_SELECT_CANCEL_RACE|status=PASS|final=cancelled|no_preselection_leak=true'

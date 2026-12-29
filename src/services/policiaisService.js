@@ -1,3 +1,5 @@
+import { filtrarPoliciaisPorBusca, ordenarPoliciaisHierarquicamente } from "../utils/hierarquiaPolicial.js";
+
 const API = "/api/policiais";
 
 async function request(url, options = {}) {
@@ -14,7 +16,7 @@ async function request(url, options = {}) {
 export async function getPoliciais({ uso = "gestao" } = {}) {
   const query = new URLSearchParams({ uso });
   const { policiais } = await request(`${API}?${query}`);
-  return policiais;
+  return ordenarPoliciaisHierarquicamente(policiais || []);
 }
 
 export function getPoliciaisBancoHoras() {
@@ -36,7 +38,7 @@ export function getPoliciaisPermutasCalendario() {
 export async function buscarPoliciaisEntradaServico(termo) {
   const query = new URLSearchParams({ uso: "entrada-servico", q: termo });
   const { policiais } = await request(`${API}?${query}`);
-  return policiais;
+  return filtrarPoliciaisPorBusca(policiais || [], { busca: termo });
 }
 
 export async function getContagemPoliciaisAtivos() {

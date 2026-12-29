@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import FilterPanel from "../components/ui/FilterPanel";
 import { SkeletonCard, SkeletonPage, SkeletonTable } from "../components/ui/Skeleton";
-import { filtrarPoliciaisBancoHoras } from "../utils/bancoHorasPolicialSearch.js";
+import { filtrarPoliciaisPorBusca, ordenarPoliciaisHierarquicamente } from "../utils/hierarquiaPolicial.js";
 import {
   agendarPericiaLicenca, concluirAcompanhamentoLicenca, confirmarEntregaFisica, criarRegistroLicenca, excluirRegistroLicenca,
   listarAfastamentosParaEscala, listarRegistrosLicencas, obterIndicadoresLicencas,
@@ -158,6 +158,7 @@ export default function LicencasAtestados({ user }) {
   const [listaPoliciaisFiltroAberta, setListaPoliciaisFiltroAberta] = useState(false);
   const [indicePolicialFiltroAtivo, setIndicePolicialFiltroAtivo] = useState(0);
   const [policialSelecionado, setPolicialSelecionado] = useState(administrativo ? "" : user?.id || "");
+  const [buscaPolicialCadastro, setBuscaPolicialCadastro] = useState("");
   const [dados, setDados] = useState({ tipo_documental: "LICENCA_ATESTADO", data_emissao: hojeISO(), data_inicio: hojeISO(), dias_prescritos: "1", data_comparecimento: hojeISO(), horario_chegada: "", horario_saida: "", estabelecimento: "", profissional: "", registro_profissional: "", observacao_administrativa: "", cid: "", medico_nome: "", crm_uf: "" });
   const [formStep, setFormStep] = useState(1);
   const [arquivos, setArquivos] = useState([]);
@@ -186,9 +187,14 @@ export default function LicencasAtestados({ user }) {
     setVisualizacaoAnexo(null);
   }, []);
   const policiaisFiltrados = useMemo(
-    () => filtrarPoliciaisBancoHoras(policiais, filtros.busca).slice(0, 8),
+    () => filtrarPoliciaisPorBusca(policiais, { busca: filtros.busca }).slice(0, 8),
     [filtros.busca, policiais],
   );
+  const policiaisCadastroFiltrados = useMemo(() => {
+    const encontrados = filtrarPoliciaisPorBusca(policiais, { busca: buscaPolicialCadastro });
+    const selecionado = policiais.find((item) => String(item.id) === String(policialSelecionado));
+    return ordenarPoliciaisHierarquicamente(selecionado && !encontrados.some((item) => item.id === selecionado.id) ? [...encontrados, selecionado] : encontrados);
+  }, [policiais, buscaPolicialCadastro, policialSelecionado]);
   const valorBuscaPolicial = filtros.policial_id && !filtros.busca
     ? nomeExibicaoPolicial(porId.get(filtros.policial_id)) : filtros.busca;
 
@@ -700,9 +706,10 @@ export default function LicencasAtestados({ user }) {
           <section className="rounded-xl border border-blue-100 bg-slate-50/50 p-4">
             <h2 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-slate-900"><UserRound className="h-4 w-4 text-blue-700" />Identificação</h2>
             {administrativo ? <label className="grid gap-1.5 text-xs font-semibold text-slate-700" htmlFor="licenca-policial">Policial titular <span className="text-rose-600">*</span>
+              <input type="search" aria-label="Pesquisar policial titular por matrícula, nome ou numeral" value={buscaPolicialCadastro} onChange={(evento) => setBuscaPolicialCadastro(evento.target.value)} placeholder="Matrícula, nome de guerra ou numeral" className={CAMPO} />
               <select id="licenca-policial" required className={CAMPO} value={policialSelecionado} onChange={(evento) => setPolicialSelecionado(evento.target.value)}>
                 <option value="">Selecione o policial</option>
-                {policiais.map((item) => <option key={item.id} value={item.id}>{formatarIdentificacaoPolicial(item)}{item.matricula ? ` · Matrícula ${item.matricula}` : ""}</option>)}
+                {policiaisCadastroFiltrados.map((item) => <option key={item.id} value={item.id}>{formatarIdentificacaoPolicial(item)}{item.matricula ? ` · Matrícula ${item.matricula}` : ""}</option>)}
               </select>
               {policial && <span className="mt-1 text-[11px] text-slate-500">{policial.matricula ? `Matrícula ${policial.matricula}` : "Matrícula não informada"}</span>}
             </label> : <div className="flex items-center gap-3 rounded-lg border border-slate-200 bg-white p-3"><span className="grid h-9 w-9 place-items-center rounded-full bg-blue-50 text-blue-700"><UserRound className="h-5 w-5" /></span><div><p className="text-sm font-bold text-slate-900">{identificar(user, user)}</p><p className="text-xs text-slate-500">Matrícula {user?.matricula || "não informada"} · identificação vinculada à sessão</p></div></div>}

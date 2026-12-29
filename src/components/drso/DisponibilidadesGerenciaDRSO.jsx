@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { Search } from "lucide-react";
+import { compararAntiguidadePolicial, policialCorrespondeBusca } from "../../utils/hierarquiaPolicial.js";
 
 const dataBR = (valor) => valor ? String(valor).split("-").reverse().join("/") : "—";
 const hora = (valor) => String(valor || "").slice(0, 5);
-const normalizar = (valor) => String(valor || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 
 export default function DisponibilidadesGerenciaDRSO({ disponibilidades = [], policiais = [], mes, setMes, carregando }) {
   const [data, setData] = useState("");
@@ -13,12 +13,11 @@ export default function DisponibilidadesGerenciaDRSO({ disponibilidades = [], po
   const horarios = useMemo(() => [...new Set(disponibilidades.map((item) => item.tipo_horario === "QUALQUER" ? "Qualquer horário" : `${hora(item.horario_inicio)}–${hora(item.horario_fim)}`))].sort((a, b) => a.localeCompare(b, "pt-BR")), [disponibilidades]);
   const filtradas = useMemo(() => disponibilidades.filter((item) => {
     const pessoa = pessoas.get(`${item.policial_externo_id ? "e" : "i"}:${item.policial_externo_id || item.policial_id}`);
-    const identificacao = [pessoa?.posto_graduacao, pessoa?.numeral, pessoa?.nome_guerra, pessoa?.nome_completo].filter(Boolean).join(" ");
     const faixa = item.tipo_horario === "QUALQUER" ? "Qualquer horário" : `${hora(item.horario_inicio)}–${hora(item.horario_fim)}`;
     return (!data || item.data_servico === data)
       && (!horario || faixa === horario)
-      && (!busca || normalizar(identificacao).includes(normalizar(busca)));
-  }).slice().sort((a, b) => `${a.data_servico}|${a.horario_inicio || ""}|${a.id}`.localeCompare(`${b.data_servico}|${b.horario_inicio || ""}|${b.id}`)), [disponibilidades, pessoas, data, horario, busca]);
+      && policialCorrespondeBusca(pessoa, busca);
+  }).slice().sort((a, b) => `${a.data_servico}|${a.horario_inicio || ""}`.localeCompare(`${b.data_servico}|${b.horario_inicio || ""}`) || compararAntiguidadePolicial(pessoas.get(`${a.policial_externo_id ? "e" : "i"}:${a.policial_externo_id || a.policial_id}`), pessoas.get(`${b.policial_externo_id ? "e" : "i"}:${b.policial_externo_id || b.policial_id}`)) || String(a.id).localeCompare(String(b.id))), [disponibilidades, pessoas, data, horario, busca]);
 
   return <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white drso-dark:border-slate-700 drso-dark:bg-slate-900">
     <div className="border-b border-slate-200 p-4 drso-dark:border-slate-700 sm:p-5">
