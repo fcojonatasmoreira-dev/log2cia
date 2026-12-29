@@ -176,7 +176,7 @@ de criar o banco de fixtures. Ao terminar, interrompa o container para que
 
 ## Validação local de conclusão e reabertura de Licenças
 
-`run-licencas-conclusao.sh` aplica a fixture sintética e as sete migrations
+`run-licencas-conclusao.sh` aplica a fixture sintética e as nove migrations
 listadas em `docs/licencas-conclusao-reabertura-homologacao.md` em um banco com
 nome único dentro de um PostgreSQL 17.6 já iniciado. Usa somente `podman exec`
 e o socket Unix do container, cria roles sintéticas `anon`, `authenticated` e
@@ -195,11 +195,16 @@ bash tests/postgres/run-licencas-conclusao.sh
 ```
 
 A sequência aplica base 30/11, correções 02/12 e duas RPC v1 de 03/12, integração
-de notificações 04/12, insere uma linha legada sintética e aplica v2/v3 de 08/12.
+de notificações 04/12, insere uma linha legada sintética e aplica v2/v3 de 08/12,
+RPC v4 de 16/12 e RPC v5 de 29/12 para CRM alfanumérico e conclusão automática
+de atestados após recebimento físico.
 A suíte verifica cadastro e recebimento explícito por P1/Master, idempotência,
 auditoria, notificações, autorização, conclusão/reabertura, bloqueios de período,
 anexo e perícia LTS, declarações pontuais, prorrogação, exclusão lógica, ACLs,
 rollback atômico, chamada por `service_role` e corridas PostgreSQL concorrentes.
+Assertions adicionais verificam normalização no cadastro e edição do CRM,
+recebimento e responsável/data, conclusão idempotente sem alterar datas, dispensa
+de perícia para Atestado e preservação do estado de LTS.
 Não reutilize o container após uma execução interrompida.
 
 A fixture de Storage simula as tabelas, colunas, RLS e policy que as migrations

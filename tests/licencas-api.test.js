@@ -157,7 +157,7 @@ async function mutacao(role, modo, body, { rpcError, localDiagnostic = false, ve
     if (url.pathname === "/rest/v1/licencas_anexos") {
       return Response.json({ id: body.anexo_id || anexoId, registro_id: body.registro_id, objeto_path: `${actorId}/${body.registro_id}/teste.pdf`, nome_original: "teste.pdf", mime_type: "application/pdf", tamanho_bytes: assinaturaPdf.length, estado: "PENDENTE_VALIDACAO" });
     }
-    if (["/rest/v1/rpc/licencas_operar_v2", "/rest/v1/rpc/licencas_operar_v3", "/rest/v1/rpc/licencas_operar_v4"].includes(url.pathname)) {
+    if (["/rest/v1/rpc/licencas_operar_v2", "/rest/v1/rpc/licencas_operar_v3", "/rest/v1/rpc/licencas_operar_v4", "/rest/v1/rpc/licencas_operar_v5"].includes(url.pathname)) {
       const chamadaRpc = JSON.parse(opcoes.body);
       chamadaRpc.__rpc_name = url.pathname.split("/").at(-1);
       rpcCalls.push(chamadaRpc);
@@ -611,6 +611,12 @@ test("cadastro digital próprio passa pelo backend e cadastro em nome de terceir
   assert.equal(proprio.rpcCalls[0].p_dados.origem, "DIGITAL_POLICIAL");
   assert.equal(proprio.rpcCalls[0].p_dados.modo_acesso, "policial");
   assert.equal(Object.hasOwn(proprio.rpcCalls[0].p_dados, "entrega_fisica_status"), false);
+  const crmMisto = await mutacao("policial", "policial", { ...dados, crm_uf: "abC123 / ce" });
+  assert.equal(crmMisto.res.statusCode, 200);
+  assert.equal(crmMisto.rpcCalls[0].p_dados.crm_uf, "ABC123/CE");
+  const crmNumerico = await mutacao("policial", "policial", { ...dados, crm_uf: "12345/ce" });
+  assert.equal(crmNumerico.res.statusCode, 200);
+  assert.equal(crmNumerico.rpcCalls[0].p_dados.crm_uf, "12345/CE");
   const terceiro = await mutacao("policial", "policial", { ...dados, policial_id: "00000000-0000-4000-8000-000000000020" });
   assert.equal(terceiro.res.statusCode, 403);
   assert.equal(terceiro.rpcCalls.length, 0);
@@ -1032,6 +1038,27 @@ test("correção administrativa envia somente campos autorizados, ator da sessã
   });
   assert.equal(outraAcao.res.statusCode, 200);
   assert.equal(outraAcao.rpcCalls[0].__rpc_name, "licencas_operar_v3");
+});
+
+test("edição administrativa aceita CRM alfanumérico e usa a RPC versionada", async () => {
+  const resultado = await mutacao("p1", "administrativo", {
+    acao: "editar_registro", registro_id: "00000000-0000-4000-8000-000000000001",
+    data_emissao: "2026-11-30", data_inicio: "2026-12-01", data_fim: "2026-12-02",
+    retorno_previsto: "2026-12-03", observacao_administrativa: "Correção administrativa conferida.", crm_uf: "ab123/ce",
+  }, { categoria: "ATESTADO" });
+  assert.equal(resultado.res.statusCode, 200, resultado.res.body?.error || "");
+  assert.equal(resultado.rpcCalls[0].__rpc_name, "licencas_operar_v5");
+  assert.equal(resultado.rpcCalls[0].p_dados.crm_uf, "AB123/CE");
+  assert.equal(resultado.rpcCalls[0].p_dados.modo_acesso, "administrativo");
+});
+
+test("recebimento físico de atestado usa a RPC atômica de conclusão", async () => {
+  const resultado = await mutacao("master", "administrativo", {
+    acao: "receber", registro_id: "00000000-0000-4000-8000-000000000001",
+  }, { categoria: "ATESTADO" });
+  assert.equal(resultado.res.statusCode, 200, resultado.res.body?.error || "");
+  assert.equal(resultado.rpcCalls[0].__rpc_name, "licencas_operar_v5");
+  assert.equal(resultado.rpcCalls[0].p_acao, "receber");
 });
 
 test("edição de Declaração de Comparecimento preserva horários PostgreSQL ao corrigir apenas data ou um horário", async () => {

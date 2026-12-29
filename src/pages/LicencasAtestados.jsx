@@ -17,7 +17,7 @@ import {
 } from "../services/licencasService";
 import { getPoliciaisLicencas } from "../services/policiaisService";
 import {
-  calcularAfastamento, dataAtualAmericaFortaleza, LIMITE_ARQUIVO_LICENCA, MAX_ANEXOS_LICENCA,
+  calcularAfastamento, dataAtualAmericaFortaleza, LIMITE_ARQUIVO_LICENCA, MAX_ANEXOS_LICENCA, normalizarCrmUf,
   podeAcessarModuloLicencas, permissaoLicenca, situacaoTemporalAfastamento,
   SITUACOES_TEMPORAIS_AFASTAMENTO, validarComparecimento,
 } from "../utils/licencasAtestados";
@@ -388,7 +388,7 @@ export default function LicencasAtestados({ user }) {
           dias_prescritos: Number(dados.dias_prescritos),
           cid: dados.cid.trim() || null,
           medico_nome: dados.medico_nome.trim(),
-          crm_uf: dados.crm_uf.trim(),
+          crm_uf: normalizarCrmUf(dados.crm_uf),
         }),
       });
       idCriado = resposta.resultado?.id || "";
@@ -418,7 +418,11 @@ export default function LicencasAtestados({ user }) {
     setErro("");
     try {
       await confirmarEntregaFisica(detalhe.registro.id);
-      setDetalhe(await obterRegistroLicenca(detalhe.registro.id));
+      const [registroAtualizado] = await Promise.all([
+        obterRegistroLicenca(detalhe.registro.id),
+        carregarPainel(),
+      ]);
+      setDetalhe(registroAtualizado);
     } catch (errorConfirmar) { setErro(errorConfirmar.message || "Não foi possível registrar o recebimento."); }
     finally { setConfirmandoEntrega(false); }
   };
@@ -490,6 +494,7 @@ export default function LicencasAtestados({ user }) {
       data_inicio: periodoEfetivo?.data_inicio || registro.data_inicio || "",
       data_fim: periodoEfetivo?.data_fim || registro.data_fim_efetiva || registro.data_fim || "",
       retorno_previsto: periodoEfetivo?.retorno_previsto || registro.retorno_previsto_efetivo || registro.retorno_previsto || "",
+      crm_uf: detalhe.dados_restritos?.crm_uf || "",
       observacao_administrativa: detalhe.dados_restritos?.observacao_administrativa || "",
     });
     setErro("");
@@ -503,6 +508,7 @@ export default function LicencasAtestados({ user }) {
     let campos = { ...dadosEdicao };
     try {
       if (registro.tipo_documental === "LICENCA_ATESTADO") {
+        campos.crm_uf = normalizarCrmUf(campos.crm_uf);
         const inicio = new Date(`${campos.data_inicio}T00:00:00.000Z`);
         const fim = new Date(`${campos.data_fim}T00:00:00.000Z`);
         const dias = Math.round((fim - inicio) / 86400000) + 1;
@@ -827,6 +833,7 @@ export default function LicencasAtestados({ user }) {
             {registro.categoria === "LTS" && podeGerirPericias && periciasOrdenadas.length > 0 && <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-100 bg-blue-50 p-3"><p className="text-xs text-blue-900">A correção da data da perícia usa o reagendamento, preservando cada agendamento no histórico.</p><button type="button" className={`${classeBotaoSecundario} min-h-9 px-3 py-1.5 text-xs`} disabled={salvandoEdicao} onClick={() => { setModalEdicao(false); abrirAgendamentoPericia(periciasOrdenadas.at(-1)); }}><CalendarDays className="h-4 w-4" />Corrigir data da perícia</button></div>}
             {registro.tipo_documental === "LICENCA_ATESTADO" ? <div className="mt-5 grid gap-4 sm:grid-cols-2">
               <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Data de emissão<input className={CAMPO} type="date" required value={dadosEdicao.data_emissao} onChange={(evento) => setDadosEdicao((atual) => ({ ...atual, data_emissao: evento.target.value }))} /></label>
+              <label className="grid gap-1.5 text-sm font-semibold text-slate-700">CRM/UF<input className={CAMPO} required maxLength={16} placeholder="12345/CE ou AB123/CE" value={dadosEdicao.crm_uf} onChange={(evento) => setDadosEdicao((atual) => ({ ...atual, crm_uf: evento.target.value }))} autoComplete="off" /></label>
               <label className="grid gap-1.5 text-sm font-semibold text-slate-700">Início do afastamento<input className={CAMPO} type="date" required value={dadosEdicao.data_inicio} onChange={(evento) => setDadosEdicao((atual) => {
                 try { const dias = Math.round((new Date(`${atual.data_fim}T00:00:00Z`) - new Date(`${evento.target.value}T00:00:00Z`)) / 86400000) + 1; const calculado = calcularAfastamento(evento.target.value, dias); return { ...atual, data_inicio: evento.target.value, retorno_previsto: calculado.retorno_previsto }; } catch { return { ...atual, data_inicio: evento.target.value }; }
               })} /></label>

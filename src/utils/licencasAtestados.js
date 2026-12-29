@@ -68,19 +68,24 @@ export function calcularAfastamento(dataInicio, diasPrescritos) {
   };
 }
 
+export function normalizarCrmUf(crmUf) {
+  if (typeof crmUf !== "string" || !/^[A-Za-z0-9]{1,12}\s*\/\s*[A-Za-z]{2}$/.test(crmUf.trim())) {
+    throw new TypeError("Informe CRM/UF em formato válido.");
+  }
+  return crmUf.trim().toUpperCase().replace(/\s*\/\s*/, "/");
+}
+
 export function validarDocumentoMedico({ emissao, inicio, dias, cid, medicoNome, crmUf } = {}) {
   const calculado = calcularAfastamento(inicio, dias);
   if (!dataUtc(emissao)) throw new TypeError("Data de emissão inválida.");
   if (typeof medicoNome !== "string" || !medicoNome.trim() || medicoNome.trim().length > 180) {
     throw new TypeError("Informe o nome do médico com até 180 caracteres.");
   }
-  if (typeof crmUf !== "string" || !/^[0-9]{1,12}\s*\/\s*[A-Za-z]{2}$/.test(crmUf.trim())) {
-    throw new TypeError("Informe CRM/UF em formato válido.");
-  }
+  const crm = normalizarCrmUf(crmUf);
   if (cid != null && (typeof cid !== "string" || cid.trim().length > 32)) {
     throw new TypeError("CID inválido.");
   }
-  return { data_emissao: emissao, ...calculado, medico_nome: medicoNome.trim(), crm_uf: crmUf.trim().toUpperCase(), cid: cid?.trim() || null };
+  return { data_emissao: emissao, ...calculado, medico_nome: medicoNome.trim(), crm_uf: crm, cid: cid?.trim() || null };
 }
 
 export function validarComparecimento({ data, chegada = "", saida = "", estabelecimento = "", profissional = "", registroProfissional = "", observacao = "" } = {}) {
