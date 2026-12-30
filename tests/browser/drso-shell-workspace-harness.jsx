@@ -12,6 +12,7 @@ const policiais = [
   { id: "local-a", nome_guerra: "SINTÉTICO UM", numeral: "0101", matricula: "900001", posto_graduacao: "Capitão", role: "policial", origem_efetivo: "local" },
   { id: "local-b", nome_guerra: "SINTÉTICO DOIS", numeral: "0102", matricula: "900002", posto_graduacao: "Soldado", role: "policial", origem_efetivo: "local" },
   { id: "local-c", nome_guerra: "SINTÉTICO TRÊS", numeral: "0103", matricula: "900003", posto_graduacao: "Cabo", role: "policial", origem_efetivo: "local" },
+  { id: "local-d", nome_guerra: "SINTÉTICO QUATRO", numeral: "0104", matricula: "900004", posto_graduacao: "Cabo", role: "policial", origem_efetivo: "local" },
 ];
 const escalas = [
   { id: "scale-open", data_servico: data, horario_inicio: "06:00", horario_fim: "12:00", local: "Área sintética A", viatura: "VTR-SINT-01", vagas: 2, status: "aberta", observacoes: "Fixture sem dados reais." },
@@ -28,6 +29,7 @@ const disponibilidades = [
   { id: "avail-b-first", policial_id: "local-b", data_servico: data, tipo_horario: "OUTRO", horario_inicio: "10:00", horario_fim: "16:00", situacao: "DISPONIVEL" },
   { id: "avail-b", policial_id: "local-b", data_servico: data, tipo_horario: "OUTRO", horario_inicio: "06:00", horario_fim: "12:00", situacao: "DISPONIVEL" },
   { id: "avail-c", policial_id: "local-c", data_servico: data, tipo_horario: "OUTRO", horario_inicio: "06:00", horario_fim: "12:00", situacao: "DISPONIVEL" },
+  { id: "avail-d", policial_id: "local-d", data_servico: data, tipo_horario: "OUTRO", horario_inicio: "06:00", horario_fim: "12:00", situacao: "DISPONIVEL" },
   { id: "avail-old", policial_id: "local-b", data_servico: data, tipo_horario: "10_16", horario_inicio: "10:00", horario_fim: "16:00", situacao: "CANCELADA" },
 ];
 
@@ -102,7 +104,7 @@ export function Demo() {
         pessoal={modo === "policial"}
         consultarVar
         consultarPreVar={modo === "administrativo"}
-        refreshToken={vinculosDemo.length + escalasDemo.filter((item) => item.status === "fechada").length}
+        refreshToken={vinculosDemo.length + escalasDemo.filter((item) => item.status === "fechada").length + (modo === "policial" ? 1000 : 0)}
         carregando={false}
         diaSelecionado={dia}
         setDiaSelecionado={setDia}

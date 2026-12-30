@@ -73,12 +73,12 @@ async function listarPaginado(criarConsulta, tamanho = 1000) {
     if (!data || data.length < tamanho) return itens;
   }
 }
-async function verificarConflitoNoDia(db, dataServico, policialId, escalaAtualId) {
+async function verificarConflitoNoDia(db, dataServico, policialId, escalaAtualId, externo = false) {
   const { data: escalasDia, error: e1 } = await db.from("drso_escalas").select("id,local,horario_inicio,horario_fim").eq("data_servico", dataServico).neq("id", escalaAtualId);
   if (e1) throw e1;
   const ids = (escalasDia || []).map(e => e.id);
   if (!ids.length) return null;
-  const { data: vinculos, error: e2 } = await db.from("drso_voluntarios").select("escala_id").or(`policial_id.eq.${policialId},policial_externo_id.eq.${policialId}`).eq("status", "selecionado").in("escala_id", ids);
+  const { data: vinculos, error: e2 } = await db.from("drso_voluntarios").select("escala_id").eq(externo ? "policial_externo_id" : "policial_id", policialId).in("status", ["selecionado", "desistencia_solicitada"]).in("escala_id", ids);
   if (e2) throw e2;
   const conflito = (vinculos || []).find(v => ids.includes(v.escala_id));
   if (!conflito) return null;
@@ -292,6 +292,17 @@ export default async function handler(req, res) {
     if (acao === "selecionar_disponibilidade") {
       if (!gestor) return respostaErro(res, 403, "Somente um escalante autorizado pode selecionar voluntários.");
       if (!uuidValido(body.disponibilidade_id) || !uuidValido(body.escala_id)) return respostaErro(res, 400, "Disponibilidade ou escala inválida.");
+      const [{ data: disponibilidade, error: erroDisponibilidade }, { data: escala, error: erroEscala }] = await Promise.all([
+        db.from("drso_disponibilidades").select("data_servico,policial_id,policial_externo_id").eq("id", body.disponibilidade_id).maybeSingle(),
+        db.from("drso_escalas").select("data_servico").eq("id", body.escala_id).maybeSingle(),
+      ]);
+      if (erroDisponibilidade) throw erroDisponibilidade;
+      if (erroEscala) throw erroEscala;
+      if (disponibilidade && escala) {
+        const policialId = disponibilidade.policial_externo_id || disponibilidade.policial_id;
+        const conflito = await verificarConflitoNoDia(db, escala.data_servico, policialId, body.escala_id, Boolean(disponibilidade.policial_externo_id));
+        if (conflito) return respostaErro(res, 409, conflito);
+      }
       const { data, error } = await db.rpc("selecionar_drso_disponibilidade_v1", {
         p_disponibilidade_id: body.disponibilidade_id,
         p_escala_id: body.escala_id,
@@ -304,6 +315,7 @@ export default async function handler(req, res) {
         DATA_INCOMPATIVEL: "A data da disponibilidade não corresponde à data do serviço.",
         HORARIO_INCOMPATIVEL: "O horário informado não cobre todo o período do serviço.",
         CONFLITO_SERVICO: "Este policial já tem outro serviço que coincide com este horário.",
+        CONFLITO_DRSO_NO_DIA: "Este policial já está selecionado para outra DRSO nesta data. Retire a pré-seleção anterior antes de trocar.",
         VAGAS_PREENCHIDAS: "Todas as vagas já foram preenchidas.",
         POLICIAL_JA_INCLUIDO_DIRETAMENTE: "Este policial já foi incluído diretamente na escala.",
       };
@@ -525,7 +537,7 @@ export default async function handler(req, res) {
         for (const participante of participantes || []) {
           const policialId = participante.policial_externo_id || participante.policial_id;
           if (!policialId) continue;
-          const conflito = await verificarConflitoNoDia(db, dataServico, policialId, escalaId);
+          const conflito = await verificarConflitoNoDia(db, dataServico, policialId, escalaId, Boolean(participante.policial_externo_id));
           if (conflito) return respostaErro(res, 409, conflito);
         }
       }
@@ -608,6 +620,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ sucesso: true, escala_id: removida.id });
     }
     if (acao === "escalar_diretamente") {
+      if (!gestor) return respostaErro(res, 403, "Somente um escalante autorizado pode selecionar policiais.");
       const escalaId = txt(body.escala_id), policialId = txt(body.policial_id), funcao = txt(body.funcao);
       if (!escalaId || !policialId || !["Comandante", "Patrulheiro", "Motorista"].includes(funcao)) return respostaErro(res, 400, "Selecione a escala, o policial e uma função válida.");
       const [{ data: escala, error: e1 }, { data: local, error: e2 }, { data: externo, error: e3 }] = await Promise.all([
@@ -619,7 +632,7 @@ export default async function handler(req, res) {
       if (e2) throw e2;
       if (e3) throw e3;
       if (!escala || escala.status !== "aberta") return respostaErro(res, 409, "Só é possível incluir diretamente em uma escala aberta.");
-      const conflito = await verificarConflitoNoDia(db, escala.data_servico, policialId, escalaId); if (conflito) return respostaErro(res, 409, conflito);
+      const conflito = await verificarConflitoNoDia(db, escala.data_servico, policialId, escalaId, Boolean(externo)); if (conflito) return respostaErro(res, 409, conflito);
       if (!local && (!externo || externo.ativo === false)) return respostaErro(res,404,"Policial não encontrado ou inativo.");
       if (externo && body.determinacao_oficial !== true) return respostaErro(res,400,"A inclusão direta de policial externo exige confirmação de determinação do oficial responsável.");
       const { data: vinculoId, error } = await db.rpc("incluir_drso_diretamente_v1", {
@@ -628,6 +641,7 @@ export default async function handler(req, res) {
       });
       if (error) {
         if (error.message?.includes("VAGAS_PREENCHIDAS")) return respostaErro(res,409,"Todas as vagas já estão preenchidas na pré-escala.");
+        if (error.message?.includes("CONFLITO_DRSO_NO_DIA")) return respostaErro(res,409,"Este policial já está selecionado para outra DRSO nesta data. Retire a pré-seleção anterior antes de trocar.");
         if (error.message?.includes("CONFLITO_SERVICO")) return respostaErro(res,409,"O policial já está selecionado em serviço com horário conflitante.");
         if (error.message?.includes("ESCALA_NAO_ABERTA")) return respostaErro(res,409,"Só é possível incluir diretamente em uma escala aberta.");
         throw error;
@@ -656,16 +670,27 @@ export default async function handler(req, res) {
       return res.status(200).json({ sucesso:true, vinculo_id:removido.id });
     }
     if (acao === "selecionar_voluntario") {
+      if (!gestor) return respostaErro(res, 403, "Somente um escalante autorizado pode selecionar voluntários.");
       const escalaId = txt(body.escala_id), policialId = txt(body.policial_id), selecionar = body.selecionar === true;
-      const { data, error } = await db.from("drso_voluntarios").select("id").eq("escala_id",escalaId).or(`policial_id.eq.${policialId},policial_externo_id.eq.${policialId}`).maybeSingle();
+      const { data, error } = await db.from("drso_voluntarios").select("id,policial_id,policial_externo_id").eq("escala_id",escalaId).or(`policial_id.eq.${policialId},policial_externo_id.eq.${policialId}`).maybeSingle();
       if (error) throw error;
       if (!data) return respostaErro(res,404,"Voluntário não encontrado para seleção manual.");
+      if (selecionar) {
+        const { data: escala, error: erroEscala } = await db.from("drso_escalas").select("data_servico").eq("id", escalaId).maybeSingle();
+        if (erroEscala) throw erroEscala;
+        if (escala) {
+          const idPessoa = data.policial_externo_id || data.policial_id;
+          const conflito = await verificarConflitoNoDia(db, escala.data_servico, idPessoa, escalaId, Boolean(data.policial_externo_id));
+          if (conflito) return respostaErro(res, 409, conflito);
+        }
+      }
       const { error: erroSelecao } = await db.rpc("selecionar_vinculo_drso_v1", {
         p_escala_id: escalaId, p_vinculo_id: data.id, p_selecionar: selecionar, p_usuario_id: usuario.id,
       });
       if (erroSelecao) {
         if (erroSelecao.message?.includes("VAGAS_PREENCHIDAS")) return respostaErro(res,409,"Todas as vagas já estão preenchidas na pré-escala.");
         if (erroSelecao.message?.includes("CONFLITO_SERVICO")) return respostaErro(res,409,"O policial já está selecionado em serviço com horário conflitante.");
+        if (erroSelecao.message?.includes("CONFLITO_DRSO_NO_DIA")) return respostaErro(res,409,"Este policial já está selecionado para outra DRSO nesta data. Retire a pré-seleção anterior antes de trocar.");
         if (erroSelecao.message?.includes("ESCALA_NAO_ABERTA")) return respostaErro(res,409,"A pré-escala só pode ser alterada enquanto estiver aberta.");
         throw erroSelecao;
       }

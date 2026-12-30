@@ -15,6 +15,21 @@ Na janela entre migration e deploy, a API antiga não consegue reabrir por
 rejeita a mutação sem alterar a escala. Fechamento continua usando a RPC
 existente, com a assinatura preservada.
 
+## Seleção única por dia de DRSO
+
+`bash tests/postgres/run-drso-var-lifecycle.sh` também aplica, em PostgreSQL
+17.6 descartável, a migration `20261230_drso_selecao_unica_dia.sql`, depois do
+preflight de auditoria e antes dos pós-checks. A migration usa `lock_timeout`
+de 5 segundos, bloqueia escritas em escalas/vínculos durante a verificação e o
+backfill dos claims, e repete a checagem histórica dentro dessa janela. A tabela
+privada de claims tem unicidade por tipo de efetivo, pessoa e data; ela arbitra
+concorrência mesmo quando uma transação mantém snapshot anterior. O teste cobre
+READ COMMITTED, REPEATABLE READ e SERIALIZABLE, além de timeout do cutover,
+disponibilidade múltipla, horários diferentes, voluntário legado, inclusão
+manual, efetivo interno/externo, edição de data, retirada, fechamento/reabertura
+e duplicidade na mesma escala. Em cada corrida, a sessão perdedora é observada
+aguardando o advisory lock e termina sem criar uma segunda seleção ativa.
+
 ## Sincronização de solicitação com comprovante
 
 `bash tests/postgres/run-banco-horas-submission-sync.sh` cria um container
