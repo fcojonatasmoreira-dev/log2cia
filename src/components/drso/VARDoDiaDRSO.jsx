@@ -89,16 +89,27 @@ export default function VARDoDiaDRSO({
     }), (item) => item.policial);
   }, [data, chaveConsulta, escalasDoDia, vinculos, disponibilidades, policiais, consulta.chave, consulta.linhas]);
 
-  const filtradas = linhas.filter((item) => (abaHorarioAtual === "todos" || item.horarios.includes(abaHorarioAtual)) && policialCorrespondeBusca(item.policial, busca));
+  const filtradas = linhas.filter((item) => {
+    const possuiSelecaoNoDia = item.vinculos.some((vinculo) => ["selecionado", "desistencia_solicitada"].includes(vinculo.status));
+    const horarioCompativel = abaHorarioAtual === "todos" || item.horarios.includes(abaHorarioAtual);
+    return (horarioCompativel || possuiSelecaoNoDia) && policialCorrespondeBusca(item.policial, busca);
+  });
   const erro = carregarTotais && consulta.chave === chaveConsulta ? consulta.erro : "";
   const metricasDisponiveis = carregarTotais && consulta.chave === chaveConsulta && !consulta.erro;
   const podeVerTotaisOficiais = metricasDisponiveis && consulta.podeVerTotaisOficiais;
   const selecionar = (linha) => {
-    if (!escalaSelecionada || !escalanteAutorizado || escalaSelecionada.status !== "aberta" || executando) return;
+    if (!escalaSelecionada || !escalanteAutorizado || executando) return;
+    const vinculoAtivo = linha.vinculos.find((item) => ["selecionado", "desistencia_solicitada"].includes(item.status));
+    const escalaAtiva = escalasDoDia.find((item) => item.id === vinculoAtivo?.escala_id);
+    if (vinculoAtivo) {
+      if (vinculoAtivo.status === "selecionado" && vinculoAtivo.origem !== "direto" && escalaAtiva?.status === "aberta") {
+        executar?.({ acao: "selecionar_voluntario", escala_id: escalaAtiva.id, policial_id: linha.policial.id, selecionar: false }, "Policial retirado da pré-escala.");
+      }
+      return;
+    }
+    if (escalaSelecionada.status !== "aberta") return;
     const vinculo = linha.vinculos.find((item) => item.escala_id === escalaSelecionada.id);
-    if (vinculo?.status === "selecionado" && vinculo.origem !== "direto") {
-      executar?.({ acao: "selecionar_voluntario", escala_id: escalaSelecionada.id, policial_id: linha.policial.id, selecionar: false }, "Policial retirado da pré-escala.");
-    } else if (vinculo?.status === "voluntario") {
+    if (vinculo?.status === "voluntario") {
       executar?.({ acao: "selecionar_voluntario", escala_id: escalaSelecionada.id, policial_id: linha.policial.id, selecionar: true }, "Policial selecionado para a pré-escala.");
     } else if (!vinculo) {
       const disponibilidade = linha.disponibilidades.find((item) => disponibilidadeCobreServico(item, escalaSelecionada));
@@ -115,16 +126,28 @@ export default function VARDoDiaDRSO({
     <label className="relative mb-3 block"><span className="sr-only">Pesquisar matrícula, numeral ou nome de guerra</span><Search aria-hidden="true" className="absolute left-3 top-3 h-4 w-4 text-slate-400"/><input type="search" value={busca} onChange={(evento) => setBusca(evento.target.value)} placeholder="Matrícula, numeral ou nome de guerra" className="min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" /></label>
     {escalaSelecionada && <p className="mb-3 truncate text-xs text-slate-500">Seleção na escala: <span className="font-semibold text-slate-700 drso-dark:text-slate-200">{escalaSelecionada.local || "DRSO"} · {faixa(escalaSelecionada)}</span></p>}
     {erro ? <p role="alert" className="mb-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{erro}</p> : carregando ? <p role="status" className="mb-3 flex items-center gap-2 text-sm text-slate-500"><RefreshCw className="h-4 w-4 animate-spin"/>Carregando totais do VAR…</p> : null}
-    {!filtradas.length ? <p className="py-6 text-center text-sm text-slate-500">Nenhum voluntário compatível com a data, horário e busca.</p> : <div className="max-w-full overflow-x-auto rounded-lg border border-slate-200 drso-dark:border-slate-700"><table className="w-full min-w-[590px] text-sm"><thead className="bg-slate-50 text-xs uppercase text-slate-500 drso-dark:bg-slate-800 drso-dark:text-slate-300"><tr><th className="p-2 text-left">Policial</th><th className="p-2 text-left">Horários</th>{carregarTotais && <><th title="Horas consolidadas no mês" className="whitespace-nowrap p-2 text-right">Oficial</th><th title="Horas das pré-seleções em escalas abertas no mês" className="whitespace-nowrap p-2 text-right">Pré-VAR</th><th title="Oficial mais Pré-VAR" className="whitespace-nowrap p-2 text-right">Previsto</th></>}<th className="p-2 text-center">Seleção</th></tr></thead><tbody className="divide-y divide-slate-100 drso-dark:divide-slate-800">{filtradas.map((item) => {
-      const vinculo = item.vinculos.find((registro) => registro.escala_id === escalaSelecionada?.id);
-      const selecionado = vinculo?.status === "selecionado";
-      const fechado = selecionado && escalaSelecionada?.status === "fechada";
-      const voluntario = vinculo?.status === "voluntario";
+    {!filtradas.length ? <p className="py-6 text-center text-sm text-slate-500">Nenhum voluntário compatível com a data, horário e busca.</p> : <div className="max-w-full overflow-x-auto rounded-lg border border-slate-200 drso-dark:border-slate-700"><table className="w-full min-w-[590px] text-sm"><thead className="bg-slate-50 text-xs uppercase text-slate-500 drso-dark:bg-slate-800 drso-dark:text-slate-300"><tr><th className="p-2 text-left">Policial</th><th title="Horas consolidadas no mês" className="whitespace-nowrap p-2 text-right">Oficial</th><th title="Horas das pré-seleções em escalas abertas no mês" className="whitespace-nowrap p-2 text-right">Pré-VAR</th><th title="Oficial mais Pré-VAR" className="whitespace-nowrap p-2 text-right">Previsto</th><th className="p-2 text-center">Seleção</th></tr></thead><tbody className="divide-y divide-slate-100 drso-dark:divide-slate-800">{filtradas.map((item) => {
+      const vinculoAtivo = item.vinculos.find((registro) => ["selecionado", "desistencia_solicitada"].includes(registro.status));
+      const escalaAtiva = escalasDoDia.find((registro) => registro.id === vinculoAtivo?.escala_id);
+      const vinculoAlvo = item.vinculos.find((registro) => registro.escala_id === escalaSelecionada?.id);
       const disponibilidade = item.disponibilidades.find((registro) => disponibilidadeCobreServico(registro, escalaSelecionada));
-      const podeAcionar = Boolean(escalanteAutorizado && escalaSelecionada?.status === "aberta" && (selecionado && vinculo?.origem !== "direto" || voluntario || !vinculo && disponibilidade));
+      const preSelecaoRetiravel = vinculoAtivo?.status === "selecionado" && vinculoAtivo.origem !== "direto" && escalaAtiva?.status === "aberta";
+      const podeAcionar = Boolean(escalanteAutorizado && !executando && (preSelecaoRetiravel || !vinculoAtivo && escalaSelecionada?.status === "aberta" && (vinculoAlvo?.status === "voluntario" || !vinculoAlvo && disponibilidade)));
       const nomeVisivel = [item.policial.posto_graduacao, item.policial.numeral, item.policial.nome_guerra || item.policial.nome_completo].filter(Boolean).join(" ") || "Policial";
       const podeMostrarHora = podeVerTotaisOficiais || !ehPostoOficial(item.policial.posto_graduacao);
-      return <tr key={item.chave}><td className="max-w-[210px] p-2 font-semibold"><span className="block truncate">{nomeVisivel}</span>{item.policial.origem_efetivo === "externo" && <span className="text-[10px] font-bold text-violet-700">Externo</span>}</td><td className="p-2 text-xs">{item.horarios.join(" · ") || "—"}</td>{carregarTotais && <><td className="whitespace-nowrap p-2 text-right font-medium tabular-nums">{metricasDisponiveis && podeMostrarHora ? formatarHoras(item.horasOficiais) : "—"}</td><td className="whitespace-nowrap p-2 text-right tabular-nums">{metricasDisponiveis && podeMostrarHora ? formatarHoras(item.horasPreSelecionadas) : "—"}</td><td className="whitespace-nowrap p-2 text-right font-semibold tabular-nums">{metricasDisponiveis && podeMostrarHora ? formatarHoras(item.totalPrevisto) : "—"}</td></>}<td className="p-2 text-center">{fechado ? <span title="Confirmado em escala fechada" aria-label="Confirmado em escala fechada" className="inline-flex text-emerald-700"><ArrowUp aria-hidden="true" className="h-5 w-5"/></span> : selecionado ? (podeAcionar ? <button type="button" title={`Retirar ${nomeVisivel} da pré-seleção`} aria-label={`Retirar ${nomeVisivel} da pré-seleção`} disabled={executando} onClick={() => selecionar(item)} className="inline-grid min-h-9 min-w-9 place-items-center rounded-full text-blue-700 disabled:opacity-50"><Circle aria-hidden="true" className="h-4 w-4 fill-current"/></button> : <span title="Pré-selecionado" aria-label="Pré-selecionado" className="inline-flex text-blue-700"><Circle aria-hidden="true" className="h-4 w-4 fill-current"/></span>) : podeAcionar ? <button type="button" title={`Selecionar ${nomeVisivel} para ${escalaSelecionada.local || "esta escala"}`} aria-label={`Selecionar ${nomeVisivel} para ${escalaSelecionada.local || "esta escala"}`} disabled={executando} onClick={() => selecionar(item)} className="inline-grid min-h-9 min-w-9 place-items-center rounded-full text-slate-600 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50 drso-dark:text-slate-300 drso-dark:hover:bg-blue-950"><Plus aria-hidden="true" className="h-5 w-5"/></button> : <span className="text-slate-400">—</span>}</td></tr>;
+      const horarioAtivo = faixa(escalaAtiva || {});
+      return <tr key={item.chave}>
+        <td className="max-w-[210px] p-2 font-semibold"><span className="block truncate">{nomeVisivel}</span>{item.policial.origem_efetivo === "externo" && <span className="text-[10px] font-bold text-violet-700">Externo</span>}</td>
+        <td className="whitespace-nowrap p-2 text-right font-medium tabular-nums">{metricasDisponiveis && podeMostrarHora ? formatarHoras(item.horasOficiais) : "—"}</td>
+        <td className="whitespace-nowrap p-2 text-right tabular-nums">{metricasDisponiveis && podeMostrarHora ? formatarHoras(item.horasPreSelecionadas) : "—"}</td>
+        <td className="whitespace-nowrap p-2 text-right font-semibold tabular-nums">{metricasDisponiveis && podeMostrarHora ? formatarHoras(item.totalPrevisto) : "—"}</td>
+        <td className="p-2 text-center">
+          {vinculoAtivo ? (podeAcionar ? <button type="button" title={`Retirar ${nomeVisivel} da pré-seleção · ${horarioAtivo}`} aria-label={`Retirar ${nomeVisivel} da pré-seleção · ${horarioAtivo}`} disabled={executando} onClick={() => selecionar(item)} className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full px-2 text-blue-700 disabled:opacity-50"><Circle aria-hidden="true" className="h-4 w-4 fill-current"/><span className="whitespace-nowrap text-xs font-semibold tabular-nums">{horarioAtivo}</span></button> : <span aria-label={`${escalaAtiva?.status === "fechada" ? "Confirmado" : "Pré-selecionado"} às ${horarioAtivo}`} className={`inline-flex items-center justify-center gap-1.5 ${escalaAtiva?.status === "fechada" ? "text-emerald-700" : "text-blue-700"}`} title={`${escalaAtiva?.status === "fechada" ? "Confirmado" : "Pré-selecionado"} ${horarioAtivo}`}>
+            {escalaAtiva?.status === "fechada" ? <ArrowUp aria-hidden="true" className="h-5 w-5"/> : <Circle aria-hidden="true" className="h-4 w-4 fill-current"/>}
+            <span className="whitespace-nowrap text-xs font-semibold tabular-nums">{horarioAtivo}</span>
+          </span>) : podeAcionar ? <button type="button" title={`Selecionar ${nomeVisivel} para ${escalaSelecionada.local || "esta escala"} · ${faixa(escalaSelecionada)}`} aria-label={`Selecionar ${nomeVisivel} para ${escalaSelecionada.local || "esta escala"} · ${faixa(escalaSelecionada)}`} disabled={executando} onClick={() => selecionar(item)} className="inline-grid min-h-9 min-w-9 place-items-center rounded-full text-slate-600 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50 drso-dark:text-slate-300 drso-dark:hover:bg-blue-950"><Plus aria-hidden="true" className="h-5 w-5"/></button> : <span className="text-slate-400">—</span>}
+        </td>
+      </tr>;
     })}</tbody></table></div>}
     <div aria-label="Legenda da seleção" className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-slate-600 drso-dark:text-slate-300"><span className="inline-flex items-center gap-1"><Plus className="h-4 w-4"/>Disponível</span><span className="inline-flex items-center gap-1 text-blue-700"><Circle className="h-3.5 w-3.5 fill-current"/>Pré-selecionado</span><span className="inline-flex items-center gap-1 text-emerald-700"><ArrowUp className="h-4 w-4"/>Escala fechada</span></div>
   </section>;

@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowLeft, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Pencil, Plus, RotateCcw, Trash2, UserPlus } from "lucide-react";
+import { ArrowLeft, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Eye, Pencil, Plus, RotateCcw, Trash2, UserPlus } from "lucide-react";
 import VARDoDiaDRSO from "./VARDoDiaDRSO.jsx";
 import { ordenarRegistrosPorAntiguidade } from "../../utils/hierarquiaPolicial.js";
 import { voluntariedadeBloqueada } from "../../utils/drsoAvailability.js";
@@ -17,15 +17,13 @@ export default function EscalasWorkspaceDRSO({
   policiaisEncontrados, policialDireto, setPolicialDireto, funcoesPorEscala, policialDoVinculo,
 }) {
   const [selecionadaId, setSelecionadaId] = useState("");
-  const [filtroHorario, setFiltroHorario] = useState("");
-  const [filtroSituacao, setFiltroSituacao] = useState("");
-  const [modoVisualizacao, setModoVisualizacao] = useState("dia");
+  const [mostrarEscalas, setMostrarEscalas] = useState(true);
+  const [mostrarVar, setMostrarVar] = useState(true);
   const [mobileDetalhe, setMobileDetalhe] = useState(false);
   const escalasOrdenadas = useMemo(() => escalas.slice().sort((a, b) => `${a.data_servico}|${a.horario_inicio}|${a.id}`.localeCompare(`${b.data_servico}|${b.horario_inicio}|${b.id}`)), [escalas]);
-  const escalasFiltradas = useMemo(() => escalasOrdenadas.filter((item) => (modoVisualizacao === "mes" || item.data_servico === diaSelecionado) && (!filtroHorario || faixaHora(item) === filtroHorario) && (!filtroSituacao || item.status === filtroSituacao)), [escalasOrdenadas, modoVisualizacao, diaSelecionado, filtroHorario, filtroSituacao]);
+  const escalasFiltradas = useMemo(() => escalasOrdenadas.filter((item) => item.data_servico === diaSelecionado), [escalasOrdenadas, diaSelecionado]);
   const selecionadaIdAtual = escalasFiltradas.some((item) => item.id === selecionadaId) ? selecionadaId : escalasFiltradas[0]?.id || "";
   const escala = escalasFiltradas.find((item) => item.id === selecionadaIdAtual);
-  const horarios = useMemo(() => [...new Set(escalasOrdenadas.map(faixaHora))].sort(), [escalasOrdenadas]);
   const grupos = useMemo(() => {
     const porData = new Map();
     for (const item of escalasFiltradas) {
@@ -54,7 +52,7 @@ export default function EscalasWorkspaceDRSO({
     data.setUTCDate(data.getUTCDate() + delta);
     setDiaSelecionado(data.toISOString().slice(0, 10));
   };
-  const controles = <section aria-label="Navegação e filtros das escalas" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3 drso-dark:border-slate-700 drso-dark:bg-slate-900 sm:p-4">
+  const controles = <section aria-label="Navegação DRSO por data" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3 drso-dark:border-slate-700 drso-dark:bg-slate-900 sm:p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 drso-dark:text-slate-300"><CalendarDays aria-hidden="true" className="h-4 w-4"/>Data</span>
@@ -62,13 +60,12 @@ export default function EscalasWorkspaceDRSO({
         <input aria-label="Dia, mês e ano das escalas" type="date" value={diaSelecionado} onChange={(evento) => { if (evento.target.value) setDiaSelecionado(evento.target.value); }} className="min-h-10 min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-semibold drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" />
         <button type="button" aria-label="Próximo dia" onClick={() => moverDia(1)} className="grid min-h-10 min-w-10 place-items-center rounded-lg border border-slate-300 drso-dark:border-slate-600 drso-dark:text-slate-100"><ChevronRight className="h-4 w-4"/></button>
         <span className="rounded-full bg-blue-50 px-3 py-2 text-xs font-bold text-blue-800 drso-dark:bg-blue-950/50 drso-dark:text-blue-200">{escalasDoDia.length} escala(s) no dia</span>
-        <div aria-label="Período exibido" className="inline-flex rounded-lg border border-slate-200 p-0.5 drso-dark:border-slate-700"><button type="button" aria-pressed={modoVisualizacao === "dia"} onClick={() => setModoVisualizacao("dia")} className={`min-h-9 rounded-md px-3 text-xs font-semibold ${modoVisualizacao === "dia" ? "bg-blue-700 text-white" : "text-slate-600 drso-dark:text-slate-300"}`}>Dia</button><button type="button" aria-pressed={modoVisualizacao === "mes"} onClick={() => setModoVisualizacao("mes")} className={`min-h-9 rounded-md px-3 text-xs font-semibold ${modoVisualizacao === "mes" ? "bg-blue-700 text-white" : "text-slate-600 drso-dark:text-slate-300"}`}>Mês inteiro</button></div>
       </div>
       {gerenciar && <div className="flex flex-wrap gap-2"><button type="button" onClick={() => iniciarNovaEscala(diaSelecionado)} className="inline-flex min-h-10 items-center gap-2 rounded-lg bg-blue-700 px-3 text-sm font-semibold text-white"><Plus aria-hidden="true" className="h-4 w-4"/>Nova escala</button></div>}
     </div>
-    <div className="grid gap-2 border-t border-slate-100 pt-3 sm:grid-cols-2 drso-dark:border-slate-800">
-      <label className="text-xs font-semibold text-slate-600 drso-dark:text-slate-300">Horário<select value={filtroHorario} onChange={(evento) => setFiltroHorario(evento.target.value)} className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100"><option value="">Todos os horários</option>{horarios.map((item) => <option key={item}>{item}</option>)}</select></label>
-      <label className="text-xs font-semibold text-slate-600 drso-dark:text-slate-300">Situação<select value={filtroSituacao} onChange={(evento) => setFiltroSituacao(evento.target.value)} className="mt-1 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100"><option value="">Todas</option><option value="aberta">Aberta</option><option value="fechada">Fechada</option></select></label>
+    <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-3 drso-dark:border-slate-800">
+      <button type="button" aria-expanded={mostrarEscalas} aria-pressed={mostrarEscalas} onClick={() => { setMostrarEscalas((atual) => !atual); setMobileDetalhe(false); }} className={`inline-flex min-h-10 items-center gap-2 rounded-lg border px-3 text-sm font-semibold ${mostrarEscalas ? "border-blue-700 bg-blue-50 text-blue-800 drso-dark:bg-blue-950/40 drso-dark:text-blue-200" : "border-slate-300 text-slate-700 drso-dark:border-slate-600 drso-dark:text-slate-100"}`}><Eye aria-hidden="true" className="h-4 w-4"/>Ver escalas do dia</button>
+      <button type="button" aria-expanded={mostrarVar} aria-pressed={mostrarVar} onClick={() => setMostrarVar((atual) => !atual)} className={`inline-flex min-h-10 items-center gap-2 rounded-lg border px-3 text-sm font-semibold ${mostrarVar ? "border-blue-700 bg-blue-50 text-blue-800 drso-dark:bg-blue-950/40 drso-dark:text-blue-200" : "border-slate-300 text-slate-700 drso-dark:border-slate-600 drso-dark:text-slate-100"}`}><Eye aria-hidden="true" className="h-4 w-4"/>Ver VAR do dia</button>
     </div>
   </section>;
 
@@ -82,7 +79,7 @@ export default function EscalasWorkspaceDRSO({
         </summary>
         <div className="space-y-2 bg-slate-50 px-3 pb-3 pt-1 text-sm drso-dark:bg-slate-800/60"><p className="text-xs text-slate-600 drso-dark:text-slate-300">{dataBR(item.data_servico)} · {faixaHora(item)} · {item.local || "Local não informado"} · {preenchidas}/{item.vagas} vagas{item.observacoes ? ` · ${item.observacoes}` : ""}</p><div className="flex flex-wrap gap-2"><button type="button" onClick={() => { setSelecionadaId(item.id); setMobileDetalhe(true); }} className="min-h-9 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100">Ver efetivo e detalhes</button>{gerenciar && item.status === "aberta" && <><button type="button" disabled={executando} onClick={() => editarEscala(item)} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100"><Pencil className="h-3.5 w-3.5"/>Editar</button><button type="button" disabled={executando} onClick={() => executar({ acao: "fechar_escala", escala_id: item.id }, "Escala fechada.")} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100"><CheckCircle2 className="h-3.5 w-3.5"/>Fechar escala</button></>}{gerenciar && item.status === "fechada" && <button type="button" disabled={executando} onClick={() => executar({ acao: "reabrir_escala", escala_id: item.id }, "Escala reaberta.")} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100"><RotateCcw className="h-3.5 w-3.5"/>Reabrir</button>}</div></div>
       </details>;
-    })}</section>)}</div> : <p className="p-4 text-sm text-slate-500">Nenhuma escala corresponde aos filtros.</p>}
+    })}</section>)}</div> : <p className="p-4 text-sm text-slate-500">Nenhuma escala cadastrada para esta data.</p>}
   </section>;
 
 
@@ -113,12 +110,12 @@ export default function EscalasWorkspaceDRSO({
 
   return <div className="space-y-3">
     {controles}
-    <div className="grid min-w-0 gap-3 lg:grid-cols-[42fr_58fr]">
-    <div className={`min-w-0 space-y-3 ${mobileDetalhe ? "hidden lg:block" : "block"}`}>
-      {lista}
-      <VARDoDiaDRSO data={diaSelecionado} escalas={escalas} vinculos={varVinculos || vinculos} disponibilidades={varDisponibilidades || disponibilidades} policiais={varPoliciais || policiais} consultarVar={consultarVar} consultarPreVar={consultarPreVar} refreshToken={refreshToken} escalaSelecionadaId={escala?.id || ""} escalanteAutorizado={gerenciar} executando={executando} executar={executar} />
-    </div>
-    <div className={`min-w-0 ${mobileDetalhe ? "block" : "hidden lg:block"}`}>{detalhe}</div>
+    <div className={`grid min-w-0 gap-3 ${mostrarEscalas ? "lg:grid-cols-[42fr_58fr]" : "grid-cols-1"}`}>
+    {(mostrarEscalas || mostrarVar) && <div className={`min-w-0 space-y-3 ${mostrarEscalas && mobileDetalhe && !mostrarVar ? "hidden lg:block" : "block"}`}>
+      {mostrarEscalas && lista}
+      {mostrarVar && <VARDoDiaDRSO data={diaSelecionado} escalas={escalas} vinculos={varVinculos || vinculos} disponibilidades={varDisponibilidades || disponibilidades} policiais={varPoliciais || policiais} consultarVar={consultarVar} consultarPreVar={consultarPreVar} refreshToken={refreshToken} escalaSelecionadaId={escala?.id || ""} escalanteAutorizado={gerenciar} executando={executando} executar={executar} />}
+    </div>}
+    {mostrarEscalas && <div className={`min-w-0 ${mobileDetalhe ? "block" : "hidden lg:block"}`}>{detalhe}</div>}
     </div>
   </div>;
 }
