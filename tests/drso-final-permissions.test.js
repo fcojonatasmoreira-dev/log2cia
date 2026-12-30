@@ -69,7 +69,7 @@ test("P1 subtenente não consulta VAR geral ou Pré-VAR administrativo por chama
   }
 });
 
-test("modo Policial recebe horas mensais das graduações permitidas sem totais de oficiais", async () => {
+test("modo Policial recebe parcelas mensais das graduações permitidas sem totais de oficiais", async () => {
   const anterior = { fetch: globalThis.fetch, sessionSecret: process.env.SESSION_SECRET, supabaseUrl: process.env.SUPABASE_URL, serviceRole: process.env.SUPABASE_SERVICE_ROLE_KEY };
   const oficialId = "10000000-0000-4000-8000-000000000002";
   const usuario = { id: ids.pessoa, role: "policial", posto_graduacao: "Subtenente", modo_acesso: "policial", auth_version: 1, primeiro_acesso: false, credencial_provisionada: true, conta_suspensa: false };
@@ -109,7 +109,10 @@ test("modo Policial recebe horas mensais das graduações permitidas sem totais 
     const reqPreVar = { ...req, query: { acao: "pre_var", mes: "2020-01" } };
     const resPreVar = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
     await handler(reqPreVar, resPreVar);
-    assert.equal(resPreVar.statusCode, 403, "modo Policial não deve liberar a Pré-VAR pela API");
+    assert.equal(resPreVar.statusCode, 200, "o VAR do dia precisa da agregação Pré-VAR para compor as três colunas");
+    assert.equal(resPreVar.body.pode_ver_totais_oficiais, false);
+    assert.ok(resPreVar.body.resultado.some((linha) => linha.id === ids.pessoa));
+    assert.ok(!resPreVar.body.resultado.some((linha) => linha.id === oficialId), "a API não pode incluir linhas de oficiais para Subtenente");
   } finally {
     globalThis.fetch = anterior.fetch;
     for (const [key, value] of [["SESSION_SECRET", anterior.sessionSecret], ["SUPABASE_URL", anterior.supabaseUrl], ["SUPABASE_SERVICE_ROLE_KEY", anterior.serviceRole]]) {
