@@ -156,7 +156,7 @@ export default async function handler(req, res) {
         const acaoVar = txt(req.query?.acao);
         const modoPolicialInterno = !externo && usuario.modo_acesso === "policial";
         const podeConsultar = acaoVar === "pre_var"
-          ? gestor && ehPostoOficial(usuario.posto_graduacao)
+          ? modoPolicialInterno || (gestor && ehPostoOficial(usuario.posto_graduacao))
           : modoPolicialInterno || (gestor && ehPostoOficial(usuario.posto_graduacao));
         if (externo || !podeConsultar) return respostaErro(res,403,"Esta consulta do VAR não está disponível para o perfil atual.");
         const mesVar = txt(req.query?.mes);
