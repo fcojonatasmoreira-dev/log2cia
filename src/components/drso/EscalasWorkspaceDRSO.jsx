@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
 import { ArrowLeft, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Pencil, Plus, RotateCcw, Trash2, UserPlus } from "lucide-react";
-import VoluntariosDisponiveisDRSO from "./VoluntariosDisponiveisDRSO.jsx";
 import VARDoDiaDRSO from "./VARDoDiaDRSO.jsx";
 import { ordenarRegistrosPorAntiguidade } from "../../utils/hierarquiaPolicial.js";
 import { voluntariedadeBloqueada } from "../../utils/drsoAvailability.js";
@@ -13,8 +12,8 @@ const statusBR = (status) => status === "fechada" ? "Fechada" : "Aberta";
 const faixaHora = (escala) => `${horaBR(escala.horario_inicio)}–${horaBR(escala.horario_fim)}`;
 
 export default function EscalasWorkspaceDRSO({
-  escalas = [], vinculos = [], disponibilidades = [], policiais = [], usuarioId, gerenciar = false, pessoal = false, consultarVar = false, consultarPreVar = false, refreshToken = 0,
-  carregando = false, diaSelecionado, setDiaSelecionado, executando = false, executar, atualizarDados, editarEscala, iniciarNovaEscala,
+  escalas = [], vinculos = [], disponibilidades = [], policiais = [], varDisponibilidades, varVinculos, varPoliciais, usuarioId, gerenciar = false, pessoal = false, consultarVar = false, consultarPreVar = false, refreshToken = 0,
+  carregando = false, diaSelecionado, setDiaSelecionado, executando = false, executar, editarEscala, iniciarNovaEscala,
   policiaisEncontrados, policialDireto, setPolicialDireto, funcoesPorEscala, policialDoVinculo,
 }) {
   const [selecionadaId, setSelecionadaId] = useState("");
@@ -108,17 +107,18 @@ export default function EscalasWorkspaceDRSO({
         })}</ul>}</section>
         {pessoal && escala.status === "aberta" && <div>{equipe.some((item) => (item.policial_id === usuarioId || item.policial_externo_id === usuarioId) && item.status === "selecionado") ? <span role="status" className="inline-flex min-h-11 items-center rounded-lg bg-emerald-50 px-4 text-sm font-semibold text-emerald-800">Selecionado para esta escala</span> : vinculos.some((item) => item.escala_id === escala.id && (item.policial_id === usuarioId || item.policial_externo_id === usuarioId) && item.status === "voluntario") ? <button type="button" disabled={executando || voluntariedadeBloqueada(escala.data_servico)} onClick={() => executar({ acao: "retirar_voluntariado", escala_id: escala.id }, "Voluntariedade retirada.")} className="min-h-11 rounded-lg border border-slate-300 px-4 text-sm font-semibold disabled:opacity-50 drso-dark:border-slate-600 drso-dark:text-slate-100">Retirar voluntariedade</button> : <button type="button" disabled={executando || voluntariedadeBloqueada(escala.data_servico)} onClick={() => executar({ acao: "voluntariar", escala_id: escala.id }, "Voluntariedade registrada.")} className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white disabled:opacity-50"><UserPlus className="h-4 w-4" />Voluntariar-me</button>}</div>}
         {gerenciar && escala.status === "aberta" && <section className="space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-3 drso-dark:border-slate-700 drso-dark:bg-slate-800"><h3 className="font-bold text-slate-900 drso-dark:text-slate-100">Adicionar policial manualmente</h3><div className="grid gap-2 sm:grid-cols-[1fr_180px_auto]"><div className="relative"><input value={policialDireto[escala.id]?.busca || ""} onChange={(evento) => setPolicialDireto((anterior) => ({ ...anterior, [escala.id]: { ...(anterior[escala.id] || {}), busca: evento.target.value, policial_id: "" } }))} placeholder="Pesquisar nome, posto ou numeral" aria-label="Pesquisar policial para inclusão manual" className="min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-900 drso-dark:text-slate-100" />{(policialDireto[escala.id]?.busca || "").trim() && !policialDireto[escala.id]?.policial_id && <div className="absolute z-30 mt-1 max-h-56 w-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-xl drso-dark:border-slate-700 drso-dark:bg-slate-900">{policiaisEncontrados(policialDireto[escala.id]?.busca).map((policial) => <button key={policial.id} type="button" onClick={() => setPolicialDireto((anterior) => ({ ...anterior, [escala.id]: { ...(anterior[escala.id] || {}), policial_id: policial.id, busca: [policial.posto_graduacao, policial.numeral, policial.nome_guerra || policial.nome_completo].filter(Boolean).join(" ") } }))} className="block min-h-11 w-full border-b border-slate-100 px-3 py-2 text-left text-sm last:border-0 hover:bg-blue-50 drso-dark:border-slate-800 drso-dark:hover:bg-slate-800">{[policial.posto_graduacao, policial.numeral, policial.nome_guerra || policial.nome_completo].filter(Boolean).join(" ")}</button>)}{!policiaisEncontrados(policialDireto[escala.id]?.busca).length && <p className="p-3 text-sm text-slate-500">Nenhum policial encontrado.</p>}</div>}</div><select value={policialDireto[escala.id]?.funcao || ""} onChange={(evento) => setPolicialDireto((anterior) => ({ ...anterior, [escala.id]: { ...(anterior[escala.id] || {}), funcao: evento.target.value } }))} aria-label="Função na escala" className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-900 drso-dark:text-slate-100"><option value="">Escolher função</option><option>Comandante</option><option>Patrulheiro</option><option>Motorista</option></select><button type="button" disabled={executando || !policialDireto[escala.id]?.policial_id || !policialDireto[escala.id]?.funcao} onClick={() => { const escolhido = buscarPessoa(policialDireto[escala.id]?.policial_id); const determinacao = escolhido?.origem_efetivo === "externo" ? window.confirm(`Confirma que a inclusão direta de ${escolhido?.nome_exibicao || "policial externo"} foi determinada pelo oficial responsável?`) : false; if (escolhido?.origem_efetivo === "externo" && !determinacao) return; executar({ acao: "escalar_diretamente", escala_id: escala.id, policial_id: policialDireto[escala.id]?.policial_id, funcao: policialDireto[escala.id]?.funcao, determinacao_oficial: determinacao }, "Policial incluído diretamente na pré-escala."); }} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-slate-800 px-3 text-sm font-semibold text-white disabled:opacity-50"><Plus className="h-4 w-4" />Adicionar</button></div><p className="text-xs text-slate-500">A composição, as vagas e os conflitos continuam validados no servidor.</p></section>}
-        {gerenciar && escala.status === "aberta" && <VoluntariosDisponiveisDRSO escalas={escalas} disponibilidades={disponibilidades} policiais={policiais} vinculos={vinculos} atualizar={atualizarDados} escalaSelecionadaId={escala.id} mostrarSeletor={false} gerenciar={gerenciar} />}
       </div>
     </>}
   </section>;
 
   return <div className="space-y-3">
     {controles}
-    <div className="grid gap-3 lg:grid-cols-[35fr_65fr]">
-    <div className={mobileDetalhe ? "hidden lg:block" : "block"}>{lista}</div>
-    <div className={mobileDetalhe ? "block" : "hidden lg:block"}>{detalhe}</div>
+    <div className="grid min-w-0 gap-3 lg:grid-cols-[42fr_58fr]">
+    <div className={`min-w-0 space-y-3 ${mobileDetalhe ? "hidden lg:block" : "block"}`}>
+      {lista}
+      <VARDoDiaDRSO data={diaSelecionado} escalas={escalas} vinculos={varVinculos || vinculos} disponibilidades={varDisponibilidades || disponibilidades} policiais={varPoliciais || policiais} consultarVar={consultarVar} consultarPreVar={consultarPreVar} refreshToken={refreshToken} escalaSelecionadaId={escala?.id || ""} escalanteAutorizado={gerenciar} executando={executando} executar={executar} />
     </div>
-    <VARDoDiaDRSO data={diaSelecionado} escalas={escalas} vinculos={vinculos} disponibilidades={disponibilidades} policiais={policiais} consultarVar={consultarVar} consultarPreVar={consultarPreVar} refreshToken={refreshToken} />
+    <div className={`min-w-0 ${mobileDetalhe ? "block" : "hidden lg:block"}`}>{detalhe}</div>
+    </div>
   </div>;
 }

@@ -5,17 +5,20 @@ const formatar = (valor) => Number(valor || 0).toLocaleString("pt-BR", { maximum
 
 export default function VARGeralDRSO() {
   const agoraFortaleza = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Fortaleza", year: "numeric", month: "2-digit" }).format(new Date());
-  const [mes, setMes] = useState(agoraFortaleza);
+  const [ano, setAno] = useState(agoraFortaleza.slice(0, 4));
+  const [mes, setMes] = useState(agoraFortaleza.slice(5, 7));
   const [busca, setBusca] = useState("");
   const [linhas, setLinhas] = useState([]);
   const [carregando, setCarregando] = useState(false);
   const [erro, setErro] = useState("");
+  const periodo = `${ano}-${mes}`;
+  const anos = Array.from({ length: 11 }, (_, indice) => String(Number(agoraFortaleza.slice(0, 4)) - 5 + indice));
 
   useEffect(() => {
     let ativo = true;
     setCarregando(true);
     setErro("");
-    const params = new URLSearchParams({ acao: "var_geral", mes, busca });
+    const params = new URLSearchParams({ acao: "var_geral", mes: periodo, busca });
     fetch(`/api/drso?${params}`, { credentials: "include" })
       .then(async (response) => {
         const json = await response.json();
@@ -25,13 +28,14 @@ export default function VARGeralDRSO() {
       .catch((error) => { if (ativo) setErro(error.message); })
       .finally(() => { if (ativo) setCarregando(false); });
     return () => { ativo = false; };
-  }, [mes, busca]);
+  }, [periodo, busca]);
 
   return <section className="rounded-2xl border border-slate-200 bg-white p-4 drso-dark:border-slate-700 drso-dark:bg-slate-900 sm:p-5">
     <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
       <div><h2 className="font-bold text-slate-900 drso-dark:text-slate-100">VAR geral/oficial</h2><p className="text-xs text-slate-500">Serviços de escalas fechadas, separados por modalidade. A realização segue registrada em Serviços realizados.</p></div>
       <div className="flex flex-wrap gap-2">
-        <label className="text-xs text-slate-600">Mês<input aria-label="Mês do VAR" type="month" value={mes} onChange={e => setMes(e.target.value)} className="ml-2 min-h-11 rounded-lg border border-slate-300 bg-white p-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" /></label>
+        <label className="text-xs text-slate-600 drso-dark:text-slate-300">Mês<select aria-label="Mês do VAR" value={mes} onChange={e => setMes(e.target.value)} className="ml-2 min-h-11 rounded-lg border border-slate-300 bg-white p-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100">{Array.from({ length: 12 }, (_, indice) => String(indice + 1).padStart(2, "0")).map((valor) => <option key={valor} value={valor}>{valor}</option>)}</select></label>
+        <label className="text-xs text-slate-600 drso-dark:text-slate-300">Ano<select aria-label="Ano do VAR" value={ano} onChange={e => setAno(e.target.value)} className="ml-2 min-h-11 rounded-lg border border-slate-300 bg-white p-2 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100">{anos.map((valor) => <option key={valor}>{valor}</option>)}</select></label>
         <label className="relative"><span className="sr-only">Pesquisar policial</span><Search className="absolute left-2 top-2.5 h-4 w-4 text-slate-400"/><input value={busca} onChange={e=>setBusca(e.target.value)} placeholder="Pesquisar policial" className="min-h-11 rounded-lg border border-slate-300 bg-white py-2 pl-8 pr-3 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100"/></label>
       </div>
     </div>
