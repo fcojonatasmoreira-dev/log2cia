@@ -154,7 +154,11 @@ export default async function handler(req, res) {
       }
       if (["var_geral", "pre_var"].includes(txt(req.query?.acao))) {
         const acaoVar = txt(req.query?.acao);
-        if (externo || !ehPostoOficial(usuario.posto_graduacao) || (!gestor && usuario.modo_acesso !== "policial") || (acaoVar === "pre_var" && !gestor)) return respostaErro(res,403,"Esta consulta do VAR não está disponível para o perfil atual.");
+        const modoPolicialInterno = !externo && usuario.modo_acesso === "policial";
+        const podeConsultar = acaoVar === "pre_var"
+          ? gestor && ehPostoOficial(usuario.posto_graduacao)
+          : modoPolicialInterno || (gestor && ehPostoOficial(usuario.posto_graduacao));
+        if (externo || !podeConsultar) return respostaErro(res,403,"Esta consulta do VAR não está disponível para o perfil atual.");
         const mesVar = txt(req.query?.mes);
         if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mesVar)) return respostaErro(res,400,"Informe um mês válido para consultar o VAR.");
         const inicioVar = `${mesVar}-01`;
@@ -168,9 +172,10 @@ export default async function handler(req, res) {
         const vinculosVar = idsVar.length ? await listarPaginado(() => db.from("drso_voluntarios").select("id,policial_id,policial_externo_id,modalidade_servico,realizacao_status,status,escala_id").in("escala_id",idsVar).in("realizacao_status",["REALIZADO","PROGRAMADO","LEGADO_NAO_CONFIRMADO"])) : [];
         const policiaisVar = [...efetivoVar.map(p=>({...p,externo:false})), ...externoVar.map(p=>({...p,externo:true}))];
         const modo = acaoVar === "pre_var" ? "pre_var" : "oficial";
+        const podeVerTotaisOficiais = ehPostoOficial(usuario.posto_graduacao);
         const resultado = agregarHorasDrso({ policiais: policiaisVar, escalas: escalasVar, vinculos: vinculosVar, modo })
-          .filter(p => policialCorrespondeBusca(p, txt(req.query?.busca)));
-        return res.status(200).json({mes:mesVar,servicos_realizados:acaoVar === "var_geral",resultado});
+          .filter(p => (podeVerTotaisOficiais || !ehPostoOficial(p.posto_graduacao)) && policialCorrespondeBusca(p, txt(req.query?.busca)));
+        return res.status(200).json({mes:mesVar,servicos_realizados:acaoVar === "var_geral",pode_ver_totais_oficiais:podeVerTotaisOficiais,resultado});
       }
       const mes = txt(req.query?.mes) || new Date().toISOString().slice(0, 7);
       const inicio = `${mes}-01`; const fim = new Date(Number(mes.slice(0,4)), Number(mes.slice(5,7)), 1).toISOString().slice(0,10);
@@ -189,11 +194,13 @@ export default async function handler(req, res) {
       if (externosResult.error) throw externosResult.error;
       const modoPolicialInterno = !externo && usuario.modo_acesso === "policial";
       let disponibilidades = [];
+      let disponibilidadesParaVar = [];
       try {
         const { data, error } = await db.from("drso_disponibilidades")
           .select("id,policial_id,policial_externo_id,data_servico,tipo_horario,horario_inicio,horario_fim,situacao,escala_id,criado_em,atualizado_em")
           .gte("data_servico", inicio).lt("data_servico", fim).order("data_servico").order("horario_inicio").order("criado_em");
         if (error) throw error;
+        disponibilidadesParaVar = data || [];
         disponibilidades = gestor ? (data || []) : (data || []).filter((item) => externo
           ? item.policial_externo_id === usuario.id
           : item.policial_id === usuario.id);
@@ -244,6 +251,22 @@ export default async function handler(req, res) {
         : modoPolicialInterno
           ? [...new Map([...efetivo.filter((p) => p.id === usuario.id), ...policiaisDaComposicao].map((p) => [p.id, p])).values()]
           : todosPoliciais;
+      const escalasVisiveisPorId = new Map(escalasR.map((item) => [item.id, item]));
+      const varDisponibilidades = modoPolicialInterno
+        ? disponibilidadesParaVar.filter((item) => item.situacao === "DISPONIVEL" && escalasR.some((escala) => escala.status === "aberta" && escala.data_servico === item.data_servico))
+          .map(({ id, policial_id, policial_externo_id, data_servico, tipo_horario, horario_inicio, horario_fim, situacao, escala_id }) => ({ id, policial_id, policial_externo_id, data_servico, tipo_horario, horario_inicio, horario_fim, situacao, escala_id }))
+        : disponibilidades;
+      const varVinculos = modoPolicialInterno
+        ? vinculosCompletos.filter((item) => escalasVisiveisPorId.has(item.escala_id) && ["voluntario", "selecionado", "desistencia_solicitada"].includes(item.status))
+          .map(({ id, escala_id, policial_id, policial_externo_id, status, origem }) => ({ id, escala_id, policial_id, policial_externo_id, status, origem }))
+        : vinculos;
+      const idsPoliciaisVar = new Set([
+        ...varDisponibilidades.map((item) => item.policial_externo_id || item.policial_id),
+        ...varVinculos.map((item) => item.policial_externo_id || item.policial_id),
+      ].filter(Boolean));
+      const policiaisVarDia = modoPolicialInterno
+        ? todosPoliciais.filter((item) => idsPoliciaisVar.has(item.id)).map(({ id, nome_guerra, nome_completo, numeral, matricula, posto_graduacao, origem_efetivo }) => ({ id, nome_guerra, nome_completo, numeral, matricula, posto_graduacao, origem_efetivo }))
+        : policiaisVisiveis;
       const quantidadeVoluntariosPorEscala = new Map();
       for (const vinculo of vinculosCompletos) if (vinculo.status === "selecionado") quantidadeVoluntariosPorEscala.set(vinculo.escala_id, (quantidadeVoluntariosPorEscala.get(vinculo.escala_id) || 0) + 1);
       const areasPorEscala = new Map();
@@ -252,8 +275,8 @@ export default async function handler(req, res) {
         areasPorEscala.get(area.escala_id).push(area);
       }
       const escalasComAreas = escalasR.map(escala => ({ ...escala, quantidade_voluntarios: quantidadeVoluntariosPorEscala.get(escala.id) || 0, areas_selecionadas: areasPorEscala.get(escala.id) || [] }));
-      const podeConsultarVar = !externo && ehPostoOficial(usuario.posto_graduacao) && (gestor || modoPolicialInterno);
-      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, policiais: [...policiaisVisiveis].sort(compararAntiguidadePolicial), viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: podeConsultarVar, consultar_pre_var: gestor && ehPostoOficial(usuario.posto_graduacao), cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
+      const podeConsultarVar = !externo && (modoPolicialInterno || (gestor && ehPostoOficial(usuario.posto_graduacao)));
+      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, var_disponibilidades: varDisponibilidades, var_voluntarios: varVinculos, var_policiais: [...policiaisVarDia].sort(compararAntiguidadePolicial), policiais: [...policiaisVisiveis].sort(compararAntiguidadePolicial), viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: podeConsultarVar, consultar_pre_var: gestor && ehPostoOficial(usuario.posto_graduacao), cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
       if (gestor) {
         const { data: areasOperacao, error: erroAreas } = await db.from("macroareas_operacao")
           .select("id,nome,ativa,microareas_operacao(id,macroarea_id,nome,ativa)")

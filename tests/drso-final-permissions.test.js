@@ -21,6 +21,7 @@ async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataSe
     role,
     drso_escalante: role === "p1",
     posto_graduacao: posto,
+    modo_acesso: "administrativo",
     auth_version: 1,
     primeiro_acesso: false,
     credencial_provisionada: true,
@@ -60,12 +61,59 @@ async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataSe
   }
 }
 
-test("subtenente não consulta VAR geral ou pré-VAR por chamada direta à API", async () => {
-  for (const perfil of [{ role: "policial" }, { role: "p1" }]) {
-    for (const acao of ["var_geral", "pre_var"]) {
-      const { res, chamadas } = await chamarApi({ acao, ...perfil });
-      assert.equal(res.statusCode, 403);
-      assert.equal(chamadas.length, 1, "nenhuma consulta de totais pode ocorrer após a validação da hierarquia");
+test("P1 subtenente não consulta VAR geral ou Pré-VAR administrativo por chamada direta", async () => {
+  for (const acao of ["var_geral", "pre_var"]) {
+    const { res, chamadas } = await chamarApi({ acao, role: "p1" });
+    assert.equal(res.statusCode, 403);
+    assert.equal(chamadas.length, 1, "nenhuma consulta de totais pode ocorrer após a validação da hierarquia");
+  }
+});
+
+test("modo Policial recebe horas mensais das graduações permitidas sem totais de oficiais", async () => {
+  const anterior = { fetch: globalThis.fetch, sessionSecret: process.env.SESSION_SECRET, supabaseUrl: process.env.SUPABASE_URL, serviceRole: process.env.SUPABASE_SERVICE_ROLE_KEY };
+  const oficialId = "10000000-0000-4000-8000-000000000002";
+  const usuario = { id: ids.pessoa, role: "policial", posto_graduacao: "Subtenente", modo_acesso: "policial", auth_version: 1, primeiro_acesso: false, credencial_provisionada: true, conta_suspensa: false };
+  const policiais = [
+    { ...usuario, nome_guerra: "SUBTENENTE SINTÉTICO", numeral: "001", matricula: "900001" },
+    { id: oficialId, role: "policial", posto_graduacao: "Capitão", nome_guerra: "CAPITÃO SINTÉTICO", numeral: "002", matricula: "900002" },
+  ];
+  const escala = { id: ids.escala, data_servico: "2020-01-01", horario_inicio: "06:00", horario_fim: "12:00", status: "fechada" };
+  const vinculos = policiais.map((policial) => ({ id: `vinculo-${policial.id}`, escala_id: escala.id, policial_id: policial.id, status: "selecionado", modalidade_servico: "VOLUNTARIA", realizacao_status: "PROGRAMADO" }));
+  process.env.SESSION_SECRET = "teste-local-sem-segredo-de-producao-0001";
+  process.env.SUPABASE_URL = "http://supabase-fixture.local";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "fixture-service-role-key";
+  const token = criarSessao(usuario);
+  globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/rest/v1/policiais") return new Response(JSON.stringify(url.searchParams.has("id") ? usuario : policiais), { status: 200 });
+    if (url.pathname === "/rest/v1/drso_escalas") return new Response(JSON.stringify([escala]), { status: 200 });
+    if (url.pathname === "/rest/v1/drso_policiais_externos") return new Response("[]", { status: 200 });
+    if (url.pathname === "/rest/v1/drso_voluntarios") return new Response(JSON.stringify(vinculos), { status: 200 });
+    if (url.pathname === "/rest/v1/drso_disponibilidades" || url.pathname === "/rest/v1/drso_escalas_areas") return new Response("[]", { status: 200 });
+    throw new Error(`Chamada inesperada no fixture: ${url.pathname}`);
+  };
+  const req = { method: "GET", headers: { cookie: `log2cia_session=${token}` }, query: { acao: "var_geral", mes: "2020-01" } };
+  const res = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+  try {
+    await handler(req, res);
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.pode_ver_totais_oficiais, false);
+    assert.ok(res.body.resultado.some((linha) => linha.id === ids.pessoa));
+    assert.ok(!res.body.resultado.some((linha) => linha.id === oficialId));
+    const reqPainel = { ...req, query: { mes: "2020-01" } };
+    const resPainel = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+    await handler(reqPainel, resPainel);
+    assert.equal(resPainel.statusCode, 200);
+    assert.equal(resPainel.body.permissoes.consultar_var, true, "a aba VAR geral deve ficar disponível no modo Policial");
+    assert.equal(resPainel.body.permissoes.consultar_pre_var, false);
+    const reqPreVar = { ...req, query: { acao: "pre_var", mes: "2020-01" } };
+    const resPreVar = { status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; return this; } };
+    await handler(reqPreVar, resPreVar);
+    assert.equal(resPreVar.statusCode, 403, "modo Policial não deve liberar a Pré-VAR pela API");
+  } finally {
+    globalThis.fetch = anterior.fetch;
+    for (const [key, value] of [["SESSION_SECRET", anterior.sessionSecret], ["SUPABASE_URL", anterior.supabaseUrl], ["SUPABASE_SERVICE_ROLE_KEY", anterior.serviceRole]]) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
     }
   }
 });

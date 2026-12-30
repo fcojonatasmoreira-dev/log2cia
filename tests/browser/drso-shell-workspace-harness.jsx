@@ -7,12 +7,15 @@ import { agregarHorasDrso } from "../../src/utils/drsoVar.js";
 import "../../src/index.css";
 
 const data = "2099-12-01";
+globalThis.__drsoMode = new URLSearchParams(location.search).get("mode") === "policial" ? "policial" : "administrativo";
 const policiais = [
   { id: "local-a", nome_guerra: "SINTÉTICO UM", numeral: "0101", matricula: "900001", posto_graduacao: "Capitão", role: "policial", origem_efetivo: "local" },
   { id: "local-b", nome_guerra: "SINTÉTICO DOIS", numeral: "0102", matricula: "900002", posto_graduacao: "Soldado", role: "policial", origem_efetivo: "local" },
+  { id: "local-c", nome_guerra: "SINTÉTICO TRÊS", numeral: "0103", matricula: "900003", posto_graduacao: "Cabo", role: "policial", origem_efetivo: "local" },
 ];
 const escalas = [
-  { id: "scale-open", data_servico: data, horario_inicio: "06:00", horario_fim: "12:00", local: "Área sintética A", viatura: "VTR-SINT-01", vagas: 1, status: "aberta", observacoes: "Fixture sem dados reais." },
+  { id: "scale-open", data_servico: data, horario_inicio: "06:00", horario_fim: "12:00", local: "Área sintética A", viatura: "VTR-SINT-01", vagas: 2, status: "aberta", observacoes: "Fixture sem dados reais." },
+  { id: "scale-open-same-time", data_servico: data, horario_inicio: "06:00", horario_fim: "12:00", local: "Área sintética D", viatura: "VTR-SINT-04", vagas: 1, status: "aberta", observacoes: "Horário duplicado para testar a escala-alvo." },
   { id: "scale-closed", data_servico: data, horario_inicio: "12:00", horario_fim: "18:00", local: "Área sintética B", viatura: "VTR-SINT-02", vagas: 2, status: "fechada", observacoes: "Fixture sem dados reais." },
   { id: "scale-next", data_servico: "2099-12-02", horario_inicio: "18:00", horario_fim: "00:00", local: "Área sintética C", viatura: "VTR-SINT-03", vagas: 2, status: "aberta" },
 ];
@@ -22,28 +25,32 @@ const vinculos = [
 ];
 const disponibilidades = [
   { id: "avail-a", policial_id: "local-a", data_servico: data, tipo_horario: "06_12_FEIRA", horario_inicio: "06:00", horario_fim: "12:00", situacao: "SELECIONADA", escala_id: "scale-open" },
-  { id: "avail-b", policial_id: "local-b", data_servico: data, tipo_horario: "OUTRO", horario_inicio: "19:00", horario_fim: "23:00", situacao: "DISPONIVEL" },
-  { id: "avail-c", policial_id: "local-b", data_servico: data, tipo_horario: "10_16", horario_inicio: "10:00", horario_fim: "16:00", situacao: "CANCELADA" },
+  { id: "avail-b-first", policial_id: "local-b", data_servico: data, tipo_horario: "OUTRO", horario_inicio: "10:00", horario_fim: "16:00", situacao: "DISPONIVEL" },
+  { id: "avail-b", policial_id: "local-b", data_servico: data, tipo_horario: "OUTRO", horario_inicio: "06:00", horario_fim: "12:00", situacao: "DISPONIVEL" },
+  { id: "avail-c", policial_id: "local-c", data_servico: data, tipo_horario: "OUTRO", horario_inicio: "06:00", horario_fim: "12:00", situacao: "DISPONIVEL" },
+  { id: "avail-old", policial_id: "local-b", data_servico: data, tipo_horario: "10_16", horario_inicio: "10:00", horario_fim: "16:00", situacao: "CANCELADA" },
 ];
 
 globalThis.__drsoFixtureSnapshot = { escalas, vinculos };
 globalThis.fetch = async (input) => {
   const url = new URL(String(input), location.href);
-  if (url.pathname === "/api/drso" && url.searchParams.get("acao") === "pre_var") {
+  if (url.pathname === "/api/drso" && ["pre_var", "var_geral"].includes(url.searchParams.get("acao"))) {
     const snapshot = globalThis.__drsoFixtureSnapshot;
-    const resultado = agregarHorasDrso({ policiais, escalas: snapshot.escalas, vinculos: snapshot.vinculos, modo: "pre_var" })
+    const acao = url.searchParams.get("acao");
+    let resultado = agregarHorasDrso({ policiais, escalas: snapshot.escalas, vinculos: snapshot.vinculos, modo: acao === "pre_var" ? "pre_var" : "oficial" })
       .map(({ id, externo, horas_oficiais, horas_pre_selecionadas, total_previsto }) => ({ id, externo, horas_oficiais, horas_pre_selecionadas, total_previsto }));
-    return new Response(JSON.stringify({ resultado }), { status: 200, headers: { "content-type": "application/json" } });
+    if (globalThis.__drsoMode === "policial") resultado = resultado.filter((linha) => !policiais.some((policial) => policial.id === linha.id && policial.posto_graduacao === "Capitão"));
+    return new Response(JSON.stringify({ resultado, pode_ver_totais_oficiais: globalThis.__drsoMode !== "policial" }), { status: 200, headers: { "content-type": "application/json" } });
   }
   return new Response(JSON.stringify({ error: "Fixture sintético: chamada externa bloqueada." }), { status: 400, headers: { "content-type": "application/json" } });
 };
 
 export function Demo() {
-  const [modo, setModo] = useState(() => new URLSearchParams(location.search).get("mode") === "policial" ? "policial" : "administrativo");
+  const [modo, setModo] = useState(globalThis.__drsoMode);
   const [dia, setDia] = useState(data);
-  const [mes, setMes] = useState("2099-12");
   const [escalasDemo, setEscalasDemo] = useState(escalas);
   const [vinculosDemo, setVinculosDemo] = useState(vinculos);
+  const [disponibilidadesDemo, setDisponibilidadesDemo] = useState(disponibilidades);
   const [escalaEditando, setEscalaEditando] = useState(null);
   const sincronizarFixture = (novasEscalas, novosVinculos) => {
     globalThis.__drsoFixtureSnapshot = { escalas: novasEscalas, vinculos: novosVinculos };
@@ -62,13 +69,56 @@ export function Demo() {
     } else if (body.acao === "atualizar_escala") {
       escalaAtualizada = { ...escalaAtual, horario_inicio: body.horario_inicio, horario_fim: body.horario_fim };
       setEscalaEditando(null);
+    } else if (body.acao === "selecionar_disponibilidade") {
+      const disponibilidade = disponibilidadesDemo.find((item) => item.id === body.disponibilidade_id);
+      if (disponibilidade) {
+        setDisponibilidadesDemo((atuais) => atuais.map((item) => item.id === disponibilidade.id ? { ...item, situacao: "SELECIONADA", escala_id: body.escala_id } : item));
+        vinculosAtualizados = [...vinculosDemo, { id: `link-${body.policial_id || disponibilidade.policial_id}-${body.escala_id}`, escala_id: body.escala_id, policial_id: disponibilidade.policial_id, status: "selecionado", modalidade_servico: "VOLUNTARIA", realizacao_status: "LEGADO_NAO_CONFIRMADO" }];
+      }
+    } else if (body.acao === "selecionar_voluntario") {
+      vinculosAtualizados = vinculosDemo.map((item) => item.escala_id === body.escala_id && item.policial_id === body.policial_id ? { ...item, status: body.selecionar ? "selecionado" : "voluntario" } : item);
     }
     const novasEscalas = escalasDemo.map((item) => item.id === body.escala_id ? escalaAtualizada : item);
     sincronizarFixture(novasEscalas, vinculosAtualizados);
-    document.querySelector("#fixture").textContent = `Simulado: ${body.acao} · ${novasEscalas.find((item) => item.id === body.escala_id)?.status} · ${vinculosAtualizados.filter((item) => item.escala_id === body.escala_id && item.status === "selecionado").length}/${escalaAtualizada.vagas} vagas.`;
+    document.querySelector("#fixture").textContent = `Simulado: ${body.acao} · escala ${body.escala_id} · disponibilidade ${body.disponibilidade_id || "—"} · ${novasEscalas.find((item) => item.id === body.escala_id)?.status} · ${vinculosAtualizados.filter((item) => item.escala_id === body.escala_id && item.status === "selecionado").length}/${escalaAtualizada.vagas} vagas.`;
     return { escala: escalaAtualizada, ...(body.acao === "fechar_escala" ? { voluntarios: vinculosAtualizados.filter((item) => item.escala_id === body.escala_id) } : {}) };
   };
-  return <MemoryRouter initialEntries={["/drso"]}><div className="space-y-4"><div className="flex flex-wrap justify-end gap-2"><button type="button" aria-pressed={modo === "policial"} onClick={() => setModo("policial")} className="min-h-10 rounded-lg border bg-white px-3 text-sm">Modo Policial</button><button type="button" aria-pressed={modo === "administrativo"} onClick={() => setModo("administrativo")} className="min-h-10 rounded-lg border bg-white px-3 text-sm">Modo Administrativo</button><button type="button" onClick={() => { document.documentElement.dataset.theme = "claro"; }} className="rounded-lg border bg-white px-3 py-2 text-sm">Tema claro</button><button type="button" onClick={() => { document.documentElement.dataset.theme = "escuro"; }} className="rounded-lg border bg-white px-3 py-2 text-sm">Tema escuro</button></div><ModuleNavigation usuario={{ role: "master", is_master: true }} /><EscalasWorkspaceDRSO escalas={escalasDemo} vinculos={vinculosDemo} disponibilidades={disponibilidades} policiais={policiais} usuarioId="local-a" gerenciar={modo === "administrativo"} pessoal={modo === "policial"} consultarVar={modo === "administrativo"} consultarPreVar={modo === "administrativo"} refreshToken={0} carregando={false} mes={mes} setMes={setMes} diaSelecionado={dia} setDiaSelecionado={setDia} executar={executarFixture} atualizarDados={async () => true} editarEscala={(escala) => setEscalaEditando(escala)} iniciarNovaEscala={() => { document.querySelector("#fixture").textContent = `Nova escala pré-preenchida para ${dia}`; }} policiaisEncontrados={() => []} policialDireto={{}} setPolicialDireto={() => {}} funcoesPorEscala={() => new Map()} policialDoVinculo={(vinculo) => policiais.find((policial) => policial.id === vinculo.policial_id)} />{escalaEditando && <section aria-label="Edição sintética" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm"><span>Simulação de edição da escala {escalaEditando.local}</span><button type="button" className="ml-3 min-h-9 rounded-lg bg-amber-700 px-3 font-semibold text-white" onClick={() => executarFixture({ acao: "atualizar_escala", escala_id: escalaEditando.id, horario_inicio: "07:00", horario_fim: "14:00" })}>Salvar edição sintética (07:00–14:00)</button></section>}</div></MemoryRouter>;
+  return <MemoryRouter initialEntries={["/drso"]}>
+    <div className="min-w-0 space-y-4">
+      <div className="flex flex-wrap justify-end gap-2">
+        <button type="button" aria-pressed={modo === "policial"} onClick={() => { globalThis.__drsoMode = "policial"; setModo("policial"); }} className="min-h-10 rounded-lg border bg-white px-3 text-sm">Modo Policial</button>
+        <button type="button" aria-pressed={modo === "administrativo"} onClick={() => { globalThis.__drsoMode = "administrativo"; setModo("administrativo"); }} className="min-h-10 rounded-lg border bg-white px-3 text-sm">Modo Administrativo</button>
+        <button type="button" onClick={() => { document.documentElement.dataset.theme = "claro"; }} className="rounded-lg border bg-white px-3 py-2 text-sm">Tema claro</button>
+        <button type="button" onClick={() => { document.documentElement.dataset.theme = "escuro"; }} className="rounded-lg border bg-white px-3 py-2 text-sm">Tema escuro</button>
+      </div>
+      <ModuleNavigation usuario={{ role: "master", is_master: true }} />
+      <EscalasWorkspaceDRSO
+        escalas={escalasDemo}
+        vinculos={vinculosDemo}
+        disponibilidades={disponibilidadesDemo}
+        policiais={policiais}
+        usuarioId="local-a"
+        gerenciar={modo === "administrativo"}
+        pessoal={modo === "policial"}
+        consultarVar
+        consultarPreVar={modo === "administrativo"}
+        refreshToken={vinculosDemo.length + escalasDemo.filter((item) => item.status === "fechada").length}
+        carregando={false}
+        diaSelecionado={dia}
+        setDiaSelecionado={setDia}
+        executando={false}
+        executar={executarFixture}
+        editarEscala={(escala) => setEscalaEditando(escala)}
+        iniciarNovaEscala={() => { document.querySelector("#fixture").textContent = `Nova escala pré-preenchida para ${dia}`; }}
+        policiaisEncontrados={() => []}
+        policialDireto={{}}
+        setPolicialDireto={() => {}}
+        funcoesPorEscala={() => new Map()}
+        policialDoVinculo={(vinculo) => policiais.find((policial) => policial.id === vinculo.policial_id)}
+      />
+      {escalaEditando && <section aria-label="Edição sintética" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm"><span>Simulação de edição da escala {escalaEditando.local}</span><button type="button" className="ml-3 min-h-9 rounded-lg bg-amber-700 px-3 font-semibold text-white" onClick={() => executarFixture({ acao: "atualizar_escala", escala_id: escalaEditando.id, horario_inicio: "07:00", horario_fim: "14:00" })}>Salvar edição sintética (07:00–14:00)</button></section>}
+    </div>
+  </MemoryRouter>;
 }
 
 createRoot(document.querySelector("#app")).render(React.createElement(Demo));

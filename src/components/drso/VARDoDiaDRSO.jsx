@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useState } from "react";
-import { RefreshCw, Search } from "lucide-react";
-import { filtrarDisponibilidadesCompativeis } from "../../utils/drsoAvailability.js";
-import { ordenarRegistrosPorAntiguidade, policialCorrespondeBusca } from "../../utils/hierarquiaPolicial.js";
+import { ArrowUp, Circle, Plus, RefreshCw, Search } from "lucide-react";
+import { disponibilidadeCobreServico } from "../../utils/drsoAvailability.js";
+import { ehPostoOficial, ordenarRegistrosPorAntiguidade, policialCorrespondeBusca } from "../../utils/hierarquiaPolicial.js";
 
 const chavePessoa = (id, externo = false) => `${externo ? "e" : "i"}:${id}`;
-const faixa = (item) => item.tipo_horario === "QUALQUER" ? "Qualquer horário" : `${String(item.horario_inicio || "").slice(0, 5)}–${String(item.horario_fim || "").slice(0, 5)}`;
+const faixa = (item) => `${String(item.horario_inicio || "").slice(0, 5)}–${String(item.horario_fim || "").slice(0, 5)}`;
 const formatarHoras = (valor) => `${Number(valor || 0).toLocaleString("pt-BR", { maximumFractionDigits: 2 })} h`;
 
-export default function VARDoDiaDRSO({ data, escalas = [], vinculos = [], disponibilidades = [], policiais = [], consultarVar = false, consultarPreVar = false, refreshToken = 0 }) {
+export default function VARDoDiaDRSO({
+  data, escalas = [], vinculos = [], disponibilidades = [], policiais = [], consultarVar = false,
+  consultarPreVar = false, refreshToken = 0, escalaSelecionadaId = "", escalanteAutorizado = false,
+  executando = false, executar,
+}) {
   const periodo = data?.slice(0, 7) || "";
   const [busca, setBusca] = useState("");
   const [abaHorario, setAbaHorario] = useState("todos");
-  const [consulta, setConsulta] = useState({ chave: "", linhas: [], erro: "" });
+  const [consulta, setConsulta] = useState({ chave: "", linhas: [], erro: "", podeVerTotaisOficiais: false });
   const acaoVar = consultarPreVar ? "pre_var" : "var_geral";
   const carregarTotais = consultarVar || consultarPreVar;
   const chaveConsulta = `${periodo}:${acaoVar}:${refreshToken}`;
@@ -25,9 +29,9 @@ export default function VARDoDiaDRSO({ data, escalas = [], vinculos = [], dispon
       .then(async (response) => {
         const json = await response.json();
         if (!response.ok) throw new Error(json.error || "Não foi possível consultar o VAR do mês.");
-        if (ativa) setConsulta({ chave: chaveConsulta, linhas: json.resultado || [], erro: "" });
+        if (ativa) setConsulta({ chave: chaveConsulta, linhas: json.resultado || [], erro: "", podeVerTotaisOficiais: json.pode_ver_totais_oficiais === true });
       })
-      .catch((errorConsulta) => { if (ativa) setConsulta({ chave: chaveConsulta, linhas: [], erro: errorConsulta.message }); });
+      .catch((errorConsulta) => { if (ativa) setConsulta({ chave: chaveConsulta, linhas: [], erro: errorConsulta.message, podeVerTotaisOficiais: false }); });
     return () => { ativa = false; };
   }, [periodo, carregarTotais, acaoVar, chaveConsulta]);
 
@@ -37,7 +41,7 @@ export default function VARDoDiaDRSO({ data, escalas = [], vinculos = [], dispon
     .sort((a, b) => `${a.horario_inicio}|${a.horario_fim}|${a.id}`.localeCompare(`${b.horario_inicio}|${b.horario_fim}|${b.id}`)), [data, escalas]);
   const abas = useMemo(() => [...new Map(escalasDoDia.map((item) => [faixa(item), faixa(item)])).values()], [escalasDoDia]);
   const abaHorarioAtual = abaHorario === "todos" || abas.includes(abaHorario) ? abaHorario : "todos";
-  const escalaSelecionada = abaHorarioAtual === "todos" ? null : escalasDoDia.find((item) => faixa(item) === abaHorarioAtual);
+  const escalaSelecionada = escalasDoDia.find((item) => item.id === escalaSelecionadaId) || null;
 
   const linhas = useMemo(() => {
     const porPessoa = new Map();
@@ -46,62 +50,80 @@ export default function VARDoDiaDRSO({ data, escalas = [], vinculos = [], dispon
       const chave = chavePessoa(id, externo);
       if (porPessoa.has(chave)) return porPessoa.get(chave);
       const policial = policiais.find((item) => item.id === id && Boolean(item.origem_efetivo === "externo") === externo) || {};
-      const linha = { chave, policial, horarios: new Set(), situacoes: new Set(), voluntariedades: new Set() };
+      const linha = { chave, policial, horarios: new Set(), situacoes: new Set(), disponibilidades: [], vinculos: [] };
       porPessoa.set(chave, linha);
       return linha;
     };
-    const disponibilidadesDoDia = disponibilidades.filter((item) => item.data_servico === data);
-    for (const disponibilidade of disponibilidadesDoDia) {
+
+    for (const disponibilidade of disponibilidades) {
+      if (disponibilidade.data_servico !== data || !["DISPONIVEL", "SELECIONADA"].includes(disponibilidade.situacao)) continue;
+      const escalasCompativeis = escalasDoDia.filter((item) => disponibilidadeCobreServico(disponibilidade, item));
+      if (!escalasCompativeis.length) continue;
       const externo = Boolean(disponibilidade.policial_externo_id);
       const linha = garantir(disponibilidade.policial_externo_id || disponibilidade.policial_id, externo);
       if (!linha) continue;
-      linha.horarios.add(faixa(disponibilidade));
-      linha.voluntariedades.add(disponibilidade.id || `${faixa(disponibilidade)}:${disponibilidade.situacao}`);
-      if (disponibilidade.situacao === "CANCELADA") linha.situacoes.add("Voluntariedade cancelada");
-      else if (disponibilidade.situacao === "DISPONIVEL") linha.situacoes.add("Disponível");
-      else if (!disponibilidade.escala_id) linha.situacoes.add("Pré-selecionado");
+      if (disponibilidade.situacao === "DISPONIVEL") linha.disponibilidades.push(disponibilidade);
+      for (const escala of escalasCompativeis) linha.horarios.add(faixa(escala));
+      linha.situacoes.add(disponibilidade.situacao === "SELECIONADA" ? "Vinculado" : "Disponível");
     }
-    for (const vinculo of vinculos.filter((item) => ["voluntario", "selecionado", "desistencia_solicitada"].includes(item.status))) {
+
+    for (const vinculo of vinculos) {
+      if (!["voluntario", "selecionado", "desistencia_solicitada"].includes(vinculo.status)) continue;
       const escala = escalasDoDia.find((item) => item.id === vinculo.escala_id);
       if (!escala) continue;
       const externo = Boolean(vinculo.policial_externo_id);
       const linha = garantir(vinculo.policial_externo_id || vinculo.policial_id, externo);
       if (!linha) continue;
-      const estado = vinculo.status === "selecionado" ? "Pré-selecionado" : vinculo.status === "desistencia_solicitada" ? "Desistência pendente" : "Voluntário da escala";
-      linha.situacoes.add(`${estado} · escala ${escala.status === "fechada" ? "fechada" : "aberta"}`);
+      linha.vinculos.push(vinculo);
       linha.horarios.add(faixa(escala));
-      if (vinculo.status !== "selecionado") linha.voluntariedades.add(vinculo.id || `${escala.id}:${vinculo.status}`);
+      linha.situacoes.add(vinculo.status === "selecionado" ? "Pré-selecionado" : vinculo.status === "desistencia_solicitada" ? "Desistência pendente" : "Voluntário da escala");
     }
 
     const linhasMetricas = consulta.chave === chaveConsulta ? consulta.linhas : [];
     const metricas = new Map(linhasMetricas.map((item) => [chavePessoa(item.id, item.externo), item]));
     return ordenarRegistrosPorAntiguidade([...porPessoa.values()].map((linha) => {
       const horas = metricas.get(linha.chave) || {};
-      return { ...linha, horarios: [...linha.horarios], situacoes: [...linha.situacoes], voluntariedades: linha.voluntariedades.size, horasOficiais: Number(horas.horas_oficiais || 0), horasPreSelecionadas: Number(horas.horas_pre_selecionadas || 0), totalPrevisto: Number(horas.total_previsto || 0) };
+      return { ...linha, horarios: [...linha.horarios], situacoes: [...linha.situacoes], horasOficiais: Number(horas.horas_oficiais || 0), horasPreSelecionadas: Number(horas.horas_pre_selecionadas || 0), totalPrevisto: Number(horas.total_previsto || 0) };
     }), (item) => item.policial);
-  }, [data, periodo, acaoVar, chaveConsulta, escalasDoDia, vinculos, disponibilidades, policiais, consulta.chave, consulta.linhas]);
+  }, [data, chaveConsulta, escalasDoDia, vinculos, disponibilidades, policiais, consulta.chave, consulta.linhas]);
 
-  const candidatosHorario = useMemo(() => {
-    if (!escalaSelecionada) return null;
-    const compativeis = new Set(filtrarDisponibilidadesCompativeis(disponibilidades.filter((item) => item.data_servico === data && item.situacao !== "CANCELADA"), escalaSelecionada)
-      .map((item) => chavePessoa(item.policial_externo_id || item.policial_id, Boolean(item.policial_externo_id))));
-    for (const vinculo of vinculos) if (vinculo.escala_id === escalaSelecionada.id && ["voluntario", "selecionado", "desistencia_solicitada"].includes(vinculo.status)) {
-      compativeis.add(chavePessoa(vinculo.policial_externo_id || vinculo.policial_id, Boolean(vinculo.policial_externo_id)));
-    }
-    return compativeis;
-  }, [data, escalaSelecionada, disponibilidades, vinculos]);
-  const filtradas = linhas.filter((item) => (!candidatosHorario || candidatosHorario.has(item.chave)) && (!busca.trim() || policialCorrespondeBusca(item.policial, busca)));
+  const filtradas = linhas.filter((item) => (abaHorarioAtual === "todos" || item.horarios.includes(abaHorarioAtual)) && policialCorrespondeBusca(item.policial, busca));
   const erro = carregarTotais && consulta.chave === chaveConsulta ? consulta.erro : "";
   const metricasDisponiveis = carregarTotais && consulta.chave === chaveConsulta && !consulta.erro;
+  const podeVerTotaisOficiais = metricasDisponiveis && consulta.podeVerTotaisOficiais;
+  const selecionar = (linha) => {
+    if (!escalaSelecionada || !escalanteAutorizado || escalaSelecionada.status !== "aberta" || executando) return;
+    const vinculo = linha.vinculos.find((item) => item.escala_id === escalaSelecionada.id);
+    if (vinculo?.status === "selecionado" && vinculo.origem !== "direto") {
+      executar?.({ acao: "selecionar_voluntario", escala_id: escalaSelecionada.id, policial_id: linha.policial.id, selecionar: false }, "Policial retirado da pré-escala.");
+    } else if (vinculo?.status === "voluntario") {
+      executar?.({ acao: "selecionar_voluntario", escala_id: escalaSelecionada.id, policial_id: linha.policial.id, selecionar: true }, "Policial selecionado para a pré-escala.");
+    } else if (!vinculo) {
+      const disponibilidade = linha.disponibilidades.find((item) => disponibilidadeCobreServico(item, escalaSelecionada));
+      if (disponibilidade) executar?.({ acao: "selecionar_disponibilidade", disponibilidade_id: disponibilidade.id, escala_id: escalaSelecionada.id }, "Voluntário selecionado para a pré-escala.");
+    }
+  };
 
-  return <section aria-label={`VAR do dia ${data}`} className="rounded-2xl border border-blue-200 bg-white p-4 shadow-sm drso-dark:border-blue-900 drso-dark:bg-slate-900 sm:p-5">
-    <header className="mb-4"><h2 className="text-lg font-bold text-slate-900 drso-dark:text-slate-100">VAR do dia · {String(data || "").split("-").reverse().join("/")}</h2><p className="text-xs text-slate-500">Disponibilidades não somam horas. As abas mostram voluntários compatíveis com cada horário cadastrado.</p></header>
-    <div role="tablist" aria-label="Horários das escalas do dia" className="mb-3 flex flex-wrap gap-2">
-      <button type="button" role="tab" aria-selected={abaHorarioAtual === "todos"} onClick={() => setAbaHorario("todos")} className={`min-h-10 rounded-lg border px-3 text-sm font-semibold ${abaHorarioAtual === "todos" ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-700 drso-dark:border-slate-600 drso-dark:text-slate-100"}`}>Todos</button>
-      {abas.map((horario) => <button key={horario} type="button" role="tab" aria-selected={abaHorarioAtual === horario} onClick={() => setAbaHorario(horario)} className={`min-h-10 rounded-lg border px-3 text-sm font-semibold ${abaHorarioAtual === horario ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-700 drso-dark:border-slate-600 drso-dark:text-slate-100"}`}>{horario}</button>)}
+  return <section aria-label={`VAR do dia ${data}`} className="min-w-0 overflow-hidden rounded-2xl border border-blue-200 bg-white p-3 shadow-sm drso-dark:border-blue-900 drso-dark:bg-slate-900 sm:p-4">
+    <header className="mb-3"><h2 className="text-lg font-bold text-slate-900 drso-dark:text-slate-100">VAR do dia · {String(data || "").split("-").reverse().join("/")}</h2><p className="text-xs text-slate-500">Voluntários compatíveis, ordenados por hierarquia e antiguidade. Horas oficiais acumuladas no mês.</p></header>
+    <div role="tablist" aria-label="Horários das escalas do dia" className="mb-3 flex max-w-full gap-2 overflow-x-auto pb-1">
+      <button type="button" role="tab" aria-selected={abaHorarioAtual === "todos"} onClick={() => setAbaHorario("todos")} className={`min-h-10 shrink-0 rounded-lg border px-3 text-sm font-semibold ${abaHorarioAtual === "todos" ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-700 drso-dark:border-slate-600 drso-dark:text-slate-100"}`}>Todos</button>
+      {abas.map((horario) => <button key={horario} type="button" role="tab" aria-selected={abaHorarioAtual === horario} onClick={() => setAbaHorario(horario)} className={`min-h-10 shrink-0 rounded-lg border px-3 text-sm font-semibold ${abaHorarioAtual === horario ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-700 drso-dark:border-slate-600 drso-dark:text-slate-100"}`}>{horario}</button>)}
     </div>
-    <label className="relative mb-3 block"><span className="sr-only">Pesquisar matrícula, numeral ou nome de guerra</span><Search aria-hidden="true" className="absolute left-3 top-3 h-4 w-4 text-slate-400"/><input value={busca} onChange={(evento) => setBusca(evento.target.value)} placeholder="Matrícula, numeral ou nome de guerra" className="min-h-11 w-full rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" /></label>
+    <label className="relative mb-3 block"><span className="sr-only">Pesquisar matrícula, numeral ou nome de guerra</span><Search aria-hidden="true" className="absolute left-3 top-3 h-4 w-4 text-slate-400"/><input type="search" value={busca} onChange={(evento) => setBusca(evento.target.value)} placeholder="Matrícula, numeral ou nome de guerra" className="min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" /></label>
+    {escalaSelecionada && <p className="mb-3 truncate text-xs text-slate-500">Seleção na escala: <span className="font-semibold text-slate-700 drso-dark:text-slate-200">{escalaSelecionada.local || "DRSO"} · {faixa(escalaSelecionada)}</span></p>}
     {erro ? <p role="alert" className="mb-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{erro}</p> : carregando ? <p role="status" className="mb-3 flex items-center gap-2 text-sm text-slate-500"><RefreshCw className="h-4 w-4 animate-spin"/>Carregando totais do VAR…</p> : null}
-    {!filtradas.length ? <p className="py-6 text-center text-sm text-slate-500">Nenhum voluntário compatível com a data, horário e busca.</p> : <div className="overflow-x-auto"><table className="w-full min-w-[560px] text-sm"><thead className="bg-slate-50 text-xs uppercase text-slate-500 drso-dark:bg-slate-800 drso-dark:text-slate-300"><tr><th className="p-3 text-left">Policial</th><th className="p-3 text-left">Horários</th><th className="p-3 text-left">Situação</th>{consultarVar && <th className="p-3 text-right">VAR oficial do mês</th>}{consultarPreVar && <><th className="p-3 text-right">Pré-selecionado</th><th className="p-3 text-right">Total previsto</th></>}</tr></thead><tbody className="divide-y divide-slate-100 drso-dark:divide-slate-800">{filtradas.map((item) => <tr key={item.chave}><td className="p-3 font-semibold">{[item.policial.posto_graduacao, item.policial.numeral, item.policial.nome_guerra || item.policial.nome_completo].filter(Boolean).join(" ") || "Policial"}{item.policial.origem_efetivo === "externo" && <span className="ml-2 rounded bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700">Externo</span>}</td><td className="p-3">{item.horarios.join(" · ") || "—"}<span className="mt-1 block text-xs text-slate-500">{item.voluntariedades} registro(s)</span></td><td className="p-3 text-xs">{item.situacoes.join(" · ") || "Sem vínculo em escala"}</td>{consultarVar && <td className="p-3 text-right tabular-nums">{metricasDisponiveis ? formatarHoras(item.horasOficiais) : "—"}</td>}{consultarPreVar && <><td className="p-3 text-right tabular-nums">{metricasDisponiveis ? formatarHoras(item.horasPreSelecionadas) : "—"}</td><td className="p-3 text-right font-bold tabular-nums">{metricasDisponiveis ? formatarHoras(item.totalPrevisto) : "—"}</td></>}</tr>)}</tbody></table></div>}
+    {!filtradas.length ? <p className="py-6 text-center text-sm text-slate-500">Nenhum voluntário compatível com a data, horário e busca.</p> : <div className="max-w-full overflow-x-auto rounded-lg border border-slate-200 drso-dark:border-slate-700"><table className="w-full min-w-[430px] text-sm"><thead className="bg-slate-50 text-xs uppercase text-slate-500 drso-dark:bg-slate-800 drso-dark:text-slate-300"><tr><th className="p-2 text-left">Policial</th><th className="p-2 text-left">Horários</th>{carregarTotais && <th className="p-2 text-right">VAR oficial</th>}<th className="p-2 text-center">Seleção</th></tr></thead><tbody className="divide-y divide-slate-100 drso-dark:divide-slate-800">{filtradas.map((item) => {
+      const vinculo = item.vinculos.find((registro) => registro.escala_id === escalaSelecionada?.id);
+      const selecionado = vinculo?.status === "selecionado";
+      const fechado = selecionado && escalaSelecionada?.status === "fechada";
+      const voluntario = vinculo?.status === "voluntario";
+      const disponibilidade = item.disponibilidades.find((registro) => disponibilidadeCobreServico(registro, escalaSelecionada));
+      const podeAcionar = Boolean(escalanteAutorizado && escalaSelecionada?.status === "aberta" && (selecionado && vinculo?.origem !== "direto" || voluntario || !vinculo && disponibilidade));
+      const nomeVisivel = [item.policial.posto_graduacao, item.policial.numeral, item.policial.nome_guerra || item.policial.nome_completo].filter(Boolean).join(" ") || "Policial";
+      const podeMostrarHora = podeVerTotaisOficiais || !ehPostoOficial(item.policial.posto_graduacao);
+      return <tr key={item.chave}><td className="max-w-[210px] p-2 font-semibold"><span className="block truncate">{nomeVisivel}</span>{item.policial.origem_efetivo === "externo" && <span className="text-[10px] font-bold text-violet-700">Externo</span>}</td><td className="p-2 text-xs">{item.horarios.join(" · ") || "—"}</td>{carregarTotais && <td className="whitespace-nowrap p-2 text-right font-medium tabular-nums">{metricasDisponiveis && podeMostrarHora ? formatarHoras(item.horasOficiais) : "—"}</td>}<td className="p-2 text-center">{fechado ? <span title="Confirmado em escala fechada" aria-label="Confirmado em escala fechada" className="inline-flex text-emerald-700"><ArrowUp aria-hidden="true" className="h-5 w-5"/></span> : selecionado ? (podeAcionar ? <button type="button" title={`Retirar ${nomeVisivel} da pré-seleção`} aria-label={`Retirar ${nomeVisivel} da pré-seleção`} disabled={executando} onClick={() => selecionar(item)} className="inline-grid min-h-9 min-w-9 place-items-center rounded-full text-blue-700 disabled:opacity-50"><Circle aria-hidden="true" className="h-4 w-4 fill-current"/></button> : <span title="Pré-selecionado" aria-label="Pré-selecionado" className="inline-flex text-blue-700"><Circle aria-hidden="true" className="h-4 w-4 fill-current"/></span>) : podeAcionar ? <button type="button" title={`Selecionar ${nomeVisivel} para ${escalaSelecionada.local || "esta escala"}`} aria-label={`Selecionar ${nomeVisivel} para ${escalaSelecionada.local || "esta escala"}`} disabled={executando} onClick={() => selecionar(item)} className="inline-grid min-h-9 min-w-9 place-items-center rounded-full text-slate-600 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50 drso-dark:text-slate-300 drso-dark:hover:bg-blue-950"><Plus aria-hidden="true" className="h-5 w-5"/></button> : <span className="text-slate-400">—</span>}</td></tr>;
+    })}</tbody></table></div>}
+    <div aria-label="Legenda da seleção" className="mt-3 flex flex-wrap gap-x-4 gap-y-2 text-xs text-slate-600 drso-dark:text-slate-300"><span className="inline-flex items-center gap-1"><Plus className="h-4 w-4"/>Disponível</span><span className="inline-flex items-center gap-1 text-blue-700"><Circle className="h-3.5 w-3.5 fill-current"/>Pré-selecionado</span><span className="inline-flex items-center gap-1 text-emerald-700"><ArrowUp className="h-4 w-4"/>Escala fechada</span></div>
   </section>;
 }

@@ -432,8 +432,10 @@ test("DRSO no modo Policial limita escalas fechadas e mostra a composição pré
     }
     if (url.pathname === "/rest/v1/drso_escalas") return Response.json(escalas);
     if (url.pathname === "/rest/v1/viaturas" || url.pathname === "/rest/v1/drso_policiais_externos"
-      || url.pathname === "/rest/v1/drso_disponibilidades"
       || url.pathname === "/rest/v1/drso_escalas_areas") return Response.json([]);
+    if (url.pathname === "/rest/v1/drso_disponibilidades") return Response.json([
+      { id: "disponibilidade-var", policial_id: outraPessoa, data_servico: "2026-12-01", situacao: "DISPONIVEL", horario_inicio: "06:00", horario_fim: "12:00", tipo_horario: "OUTRO" },
+    ]);
     if (url.pathname === "/rest/v1/drso_voluntarios") {
       if (url.searchParams.get("select") === "escala_id") return Response.json([{ escala_id: "escala-fechada-propria" }]);
       return Response.json([
@@ -452,6 +454,11 @@ test("DRSO no modo Policial limita escalas fechadas e mostra a composição pré
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.body.escalas.map((item) => item.id), ["escala-aberta", "escala-fechada-propria"]);
   assert.deepEqual(res.body.voluntarios.map((item) => item.policial_id), [outraPessoa, usuarioId]);
+  assert.equal(res.body.disponibilidades.length, 0, "a área pessoal não deve receber voluntariedades de terceiros");
+  assert.equal(res.body.var_disponibilidades.length, 1, "o VAR diário policial deve receber as disponibilidades para escalas abertas visíveis");
+  assert.equal(res.body.var_voluntarios.length, 4, "o VAR deve receber os vínculos completos somente nas escalas visíveis");
+  assert.ok(res.body.var_voluntarios.every((item) => !Object.hasOwn(item, "realizacao_status")), "o payload do VAR não deve incluir histórico de realização desnecessário");
+  assert.ok(res.body.var_policiais.every((item) => !Object.hasOwn(item, "role") && !Object.hasOwn(item, "unidade")), "o payload do VAR deve limitar os dados pessoais ao necessário para hierarquia e busca");
   assert.deepEqual(res.body.policiais.map((item) => item.id), [usuarioId, outraPessoa]);
   assert.deepEqual(res.body.viaturas, []);
   assert.equal(res.body.permissoes.consultar_var, true);
