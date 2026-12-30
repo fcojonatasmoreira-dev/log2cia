@@ -407,7 +407,7 @@ test("seleção de substituto de Permutas não fica disponível no modo Administ
   assert.deepEqual(chamadas, ["/rest/v1/policiais"]);
 });
 
-test("DRSO no modo Policial limita escalas fechadas e dados de participantes ao próprio usuário", async () => {
+test("DRSO no modo Policial limita escalas fechadas e mostra a composição pré-selecionada das escalas visíveis", async () => {
   process.env.SESSION_SECRET = SESSION_SECRET;
   process.env.SUPABASE_URL = "https://supabase.mock.invalid";
   process.env.SUPABASE_SERVICE_ROLE_KEY = "service-role-test-only";
@@ -423,7 +423,7 @@ test("DRSO no modo Policial limita escalas fechadas e dados de participantes ao 
     const url = new URL(typeof input === "string" ? input : input.url);
     chamadas.push(url.pathname);
     if (url.pathname === "/rest/v1/policiais") {
-      if (url.searchParams.has("id")) return Response.json({ id: usuarioId, role: "master", auth_version: 3,
+      if (url.searchParams.has("id")) return Response.json({ id: usuarioId, role: "master", posto_graduacao: "Capitão", auth_version: 3,
         credencial_provisionada: true, primeiro_acesso: false });
       return Response.json([
         { id: usuarioId, nome_guerra: "MASTER", posto_graduacao: "Capitão" },
@@ -439,6 +439,7 @@ test("DRSO no modo Policial limita escalas fechadas e dados de participantes ao 
       return Response.json([
         { id: "vinculo-proprio", escala_id: "escala-aberta", policial_id: usuarioId, status: "voluntario" },
         { id: "vinculo-alheio", escala_id: "escala-aberta", policial_id: outraPessoa, status: "voluntario" },
+        { id: "vinculo-selecionado", escala_id: "escala-aberta", policial_id: outraPessoa, status: "selecionado" },
         { id: "vinculo-fechado", escala_id: "escala-fechada-propria", policial_id: usuarioId, status: "selecionado" },
       ]);
     }
@@ -450,8 +451,8 @@ test("DRSO no modo Policial limita escalas fechadas e dados de participantes ao 
   await drsoHandler({ method: "GET", headers: { cookie: cookie(token) }, query: { mes: "2026-12" } }, res);
   assert.equal(res.statusCode, 200);
   assert.deepEqual(res.body.escalas.map((item) => item.id), ["escala-aberta", "escala-fechada-propria"]);
-  assert.deepEqual(res.body.voluntarios.map((item) => item.policial_id), [usuarioId, usuarioId]);
-  assert.deepEqual(res.body.policiais.map((item) => item.id), [usuarioId]);
+  assert.deepEqual(res.body.voluntarios.map((item) => item.policial_id), [outraPessoa, usuarioId]);
+  assert.deepEqual(res.body.policiais.map((item) => item.id), [usuarioId, outraPessoa]);
   assert.deepEqual(res.body.viaturas, []);
   assert.equal(res.body.permissoes.consultar_var, true);
   assert.equal(chamadas.includes("/rest/v1/viaturas"), false);

@@ -3,7 +3,7 @@ import { usuarioDaSessao } from "../auth/_accessMode.js";
 import { lerSessao } from "../auth/_session.js";
 import { chaveHorarioDisponibilidade, dataIsoDrsoValida, disponibilidadesAtivasDuplicadas, prazoVoluntariedade, rotuloHorarioDisponibilidade, ultimosDrsosRealizados, voluntariedadeBloqueada } from "../../../src/utils/drsoAvailability.js";
 import { agregarHorasDrso } from "../../../src/utils/drsoVar.js";
-import { compararAntiguidadePolicial, policialCorrespondeBusca } from "../../../src/utils/hierarquiaPolicial.js";
+import { compararAntiguidadePolicial, ehPostoOficial, policialCorrespondeBusca } from "../../../src/utils/hierarquiaPolicial.js";
 const ehEscalante = (usuario) => usuario?.drso_escalante === true && normalizarRole(usuario) === "p1";
 const podeGerenciar = (usuario) => normalizarRole(usuario) === "master" || usuario?.is_master === true || ehEscalante(usuario);
 const txt = (v) => typeof v === "string" ? v.trim() : "";
@@ -154,7 +154,7 @@ export default async function handler(req, res) {
       }
       if (["var_geral", "pre_var"].includes(txt(req.query?.acao))) {
         const acaoVar = txt(req.query?.acao);
-        if (externo || (!gestor && usuario.modo_acesso !== "policial") || (acaoVar === "pre_var" && !gestor)) return respostaErro(res,403,"Esta consulta do VAR não está disponível para o perfil atual.");
+        if (externo || !ehPostoOficial(usuario.posto_graduacao) || (!gestor && usuario.modo_acesso !== "policial") || (acaoVar === "pre_var" && !gestor)) return respostaErro(res,403,"Esta consulta do VAR não está disponível para o perfil atual.");
         const mesVar = txt(req.query?.mes);
         if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mesVar)) return respostaErro(res,400,"Informe um mês válido para consultar o VAR.");
         const inicioVar = `${mesVar}-01`;
@@ -230,15 +230,19 @@ export default async function handler(req, res) {
         return {...v,chave_policial:chavePolicial(idPessoa,isExterno),is_externo:isExterno,nome_exibicao:nomesPorId.get(chavePolicial(idPessoa,isExterno))||"Policial"};
       });
       const vinculos = modoPolicialInterno
-        ? vinculosCompletos.filter((v) => v.policial_id === usuario.id)
+        ? vinculosCompletos.filter((v) => ["selecionado", "desistencia_solicitada"].includes(v.status))
         : externo
           ? vinculosCompletos.filter((v) => v.policial_externo_id === usuario.id)
           : vinculosCompletos;
       const chaveUsuario = chavePolicial(usuario.id, externo);
+      const idsPoliciaisDaComposicao = modoPolicialInterno
+        ? new Set(vinculosCompletos.filter((v) => v.policial_id && (v.status === "selecionado" || v.status === "desistencia_solicitada")).map((v) => v.policial_id))
+        : new Set();
+      const policiaisDaComposicao = modoPolicialInterno ? efetivo.filter((p) => idsPoliciaisDaComposicao.has(p.id)) : [];
       const policiaisVisiveis = externo
         ? todosPoliciais.filter(p => chavePolicial(p.id,p.origem_efetivo==="externo") === chaveUsuario)
         : modoPolicialInterno
-          ? efetivo.filter((p) => p.id === usuario.id)
+          ? [...new Map([...efetivo.filter((p) => p.id === usuario.id), ...policiaisDaComposicao].map((p) => [p.id, p])).values()]
           : todosPoliciais;
       const quantidadeVoluntariosPorEscala = new Map();
       for (const vinculo of vinculosCompletos) if (vinculo.status === "selecionado") quantidadeVoluntariosPorEscala.set(vinculo.escala_id, (quantidadeVoluntariosPorEscala.get(vinculo.escala_id) || 0) + 1);
@@ -248,7 +252,8 @@ export default async function handler(req, res) {
         areasPorEscala.get(area.escala_id).push(area);
       }
       const escalasComAreas = escalasR.map(escala => ({ ...escala, quantidade_voluntarios: quantidadeVoluntariosPorEscala.get(escala.id) || 0, areas_selecionadas: areasPorEscala.get(escala.id) || [] }));
-      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, policiais: [...policiaisVisiveis].sort(compararAntiguidadePolicial), viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: !externo && (gestor || modoPolicialInterno), cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
+      const podeConsultarVar = !externo && ehPostoOficial(usuario.posto_graduacao) && (gestor || modoPolicialInterno);
+      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, policiais: [...policiaisVisiveis].sort(compararAntiguidadePolicial), viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: podeConsultarVar, consultar_pre_var: gestor && ehPostoOficial(usuario.posto_graduacao), cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
       if (gestor) {
         const { data: areasOperacao, error: erroAreas } = await db.from("macroareas_operacao")
           .select("id,nome,ativa,microareas_operacao(id,macroarea_id,nome,ativa)")
@@ -361,6 +366,15 @@ export default async function handler(req, res) {
       if (!externo && usuario.modo_acesso !== "policial") return respostaErro(res, 403, "A disponibilidade pessoal só pode ser cancelada no modo Policial.");
       const cancelarTodos = body.cancelar_todos === true;
       if (cancelarTodos ? !dataIsoDrsoValida(txt(body.data_servico)) : !uuidValido(body.disponibilidade_id)) return respostaErro(res, 400, cancelarTodos ? "Data inválida para cancelar as disponibilidades." : "Identificador de disponibilidade inválido.");
+      if (cancelarTodos && voluntariedadeBloqueada(body.data_servico)) return respostaErro(res, 409, "O prazo encerrou às 10h (America/Fortaleza); os horários não podem mais ser cancelados.");
+      if (!cancelarTodos) {
+        const { data: disponibilidade, error: erroDisponibilidade } = await db.from("drso_disponibilidades")
+          .select("data_servico").eq("id", body.disponibilidade_id)
+          .eq(externo ? "policial_externo_id" : "policial_id", usuario.id).maybeSingle();
+        if (erroDisponibilidade) throw erroDisponibilidade;
+        if (!disponibilidade) return respostaErro(res, 409, "A disponibilidade não existe, não pertence à sua conta ou não pode ser cancelada.");
+        if (voluntariedadeBloqueada(disponibilidade.data_servico)) return respostaErro(res, 409, "O prazo encerrou às 10h (America/Fortaleza); os horários não podem mais ser cancelados.");
+      }
       const { data, error } = await db.rpc("cancelar_drso_disponibilidades_v1", {
         p_policial_id: externo ? null : usuario.id,
         p_policial_externo_id: externo ? usuario.id : null,
@@ -404,6 +418,10 @@ export default async function handler(req, res) {
     if (acao === "retirar_voluntariado") {
       if (!externo && usuario.modo_acesso !== "policial") return respostaErro(res, 403, "A retirada do voluntariado pessoal está disponível somente no modo Policial.");
       const escalaId=txt(body.escala_id); if(!uuidValido(escalaId))return respostaErro(res,400,"Selecione uma escala válida.");
+      const { data: escalaPrazo, error: erroEscalaPrazo } = await db.from("drso_escalas").select("data_servico").eq("id", escalaId).maybeSingle();
+      if (erroEscalaPrazo) throw erroEscalaPrazo;
+      if (!escalaPrazo) return respostaErro(res, 404, "Escala não localizada.");
+      if (voluntariedadeBloqueada(escalaPrazo.data_servico)) return respostaErro(res, 409, "O prazo de cancelamento encerrou às 10h (America/Fortaleza).");
       const {error}=await db.rpc("retirar_drso_vinculo_voluntario_v1",{p_escala_id:escalaId,p_policial_id:externo?null:usuario.id,p_policial_externo_id:externo?usuario.id:null});
       if(prazoRpcEncerrado(error))return respostaErro(res,409,"O prazo de cancelamento encerrou às 10h (America/Fortaleza).");
       if(error?.message==="ESCALA_NAO_ABERTA")return respostaErro(res,409,"Após o fechamento, solicite desistência ao escalante.");
