@@ -113,7 +113,7 @@ export default function EscalasWorkspaceDRSO({
     <div className={`grid min-w-0 gap-3 ${mostrarEscalas ? "lg:grid-cols-[42fr_58fr]" : "grid-cols-1"}`}>
     {(mostrarEscalas || mostrarVar) && <div className={`min-w-0 space-y-3 ${mostrarEscalas && mobileDetalhe && !mostrarVar ? "hidden lg:block" : "block"}`}>
       {mostrarEscalas && lista}
-      {mostrarVar && <VARDoDiaDRSO data={diaSelecionado} escalas={escalas} vinculos={varVinculos || vinculos} disponibilidades={varDisponibilidades || disponibilidades} policiais={varPoliciais || policiais} consultarVar={consultarVar} consultarPreVar={consultarPreVar} refreshToken={refreshToken} escalaSelecionadaId={escala?.id || ""} escalanteAutorizado={gerenciar} executando={executando} executar={executar} />}
+      {mostrarVar && <VARDoDiaDRSO data={diaSelecionado} escalas={escalas} vinculos={varVinculos || vinculos} disponibilidades={varDisponibilidades || disponibilidades} policiais={varPoliciais || policiais} consultarVar={consultarVar} consultarPreVar={consultarPreVar} refreshToken={refreshToken} escalanteAutorizado={gerenciar} executando={executando} executar={executar} />}
     </div>}
     {mostrarEscalas && <div className={`min-w-0 ${mobileDetalhe ? "block" : "hidden lg:block"}`}>{detalhe}</div>}
     </div>

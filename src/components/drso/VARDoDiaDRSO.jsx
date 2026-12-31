@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowUp, Circle, Plus, RefreshCw, Search } from "lucide-react";
 import { disponibilidadeCobreServico } from "../../utils/drsoAvailability.js";
+import { resolverEscalaDestinoVar } from "../../utils/drsoVar.js";
 import { ehPostoOficial, ordenarRegistrosPorAntiguidade, policialCorrespondeBusca } from "../../utils/hierarquiaPolicial.js";
 
 const chavePessoa = (id, externo = false) => `${externo ? "e" : "i"}:${id}`;
@@ -9,12 +10,13 @@ const formatarHoras = (valor) => `${Number(valor || 0).toLocaleString("pt-BR", {
 
 export default function VARDoDiaDRSO({
   data, escalas = [], vinculos = [], disponibilidades = [], policiais = [], consultarVar = false,
-  consultarPreVar = false, refreshToken = 0, escalaSelecionadaId = "", escalanteAutorizado = false,
+  consultarPreVar = false, refreshToken = 0, escalanteAutorizado = false,
   executando = false, executar,
 }) {
   const periodo = data?.slice(0, 7) || "";
   const [busca, setBusca] = useState("");
   const [abaHorario, setAbaHorario] = useState("todos");
+  const [escalaDestinoId, setEscalaDestinoId] = useState("");
   const [consulta, setConsulta] = useState({ chave: "", linhas: [], erro: "", podeVerTotaisOficiais: false });
   // O VAR diário precisa das parcelas oficial e pré-selecionada na mesma resposta.
   // A API aplica o filtro hierárquico também às sessões em modo Policial.
@@ -43,7 +45,10 @@ export default function VARDoDiaDRSO({
     .sort((a, b) => `${a.horario_inicio}|${a.horario_fim}|${a.id}`.localeCompare(`${b.horario_inicio}|${b.horario_fim}|${b.id}`)), [data, escalas]);
   const abas = useMemo(() => [...new Map(escalasDoDia.map((item) => [faixa(item), faixa(item)])).values()], [escalasDoDia]);
   const abaHorarioAtual = abaHorario === "todos" || abas.includes(abaHorario) ? abaHorario : "todos";
-  const escalaSelecionada = escalasDoDia.find((item) => item.id === escalaSelecionadaId) || null;
+  const escalasDestino = abaHorarioAtual === "todos"
+    ? escalasDoDia
+    : escalasDoDia.filter((item) => faixa(item) === abaHorarioAtual);
+  const escalaSelecionada = resolverEscalaDestinoVar(escalasDoDia, abaHorarioAtual, escalaDestinoId);
 
   const linhas = useMemo(() => {
     const porPessoa = new Map();
@@ -120,9 +125,10 @@ export default function VARDoDiaDRSO({
   return <section aria-label={`VAR do dia ${data}`} className="min-w-0 overflow-hidden rounded-2xl border border-blue-200 bg-white p-3 shadow-sm drso-dark:border-blue-900 drso-dark:bg-slate-900 sm:p-4">
     <header className="mb-3"><h2 className="text-lg font-bold text-slate-900 drso-dark:text-slate-100">VAR do dia · {String(data || "").split("-").reverse().join("/")}</h2><p className="text-xs text-slate-500">Voluntários compatíveis, ordenados por hierarquia e antiguidade. Totais acumulados no mês.</p></header>
     <div role="tablist" aria-label="Horários das escalas do dia" className="mb-3 flex max-w-full gap-2 overflow-x-auto pb-1">
-      <button type="button" role="tab" aria-selected={abaHorarioAtual === "todos"} onClick={() => setAbaHorario("todos")} className={`min-h-10 shrink-0 rounded-lg border px-3 text-sm font-semibold ${abaHorarioAtual === "todos" ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-700 drso-dark:border-slate-600 drso-dark:text-slate-100"}`}>Todos</button>
+      <button type="button" role="tab" aria-selected={abaHorarioAtual === "todos"} onClick={() => { setAbaHorario("todos"); setEscalaDestinoId(""); }} className={`min-h-10 shrink-0 rounded-lg border px-3 text-sm font-semibold ${abaHorarioAtual === "todos" ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-700 drso-dark:border-slate-600 drso-dark:text-slate-100"}`}>Todos</button>
       {abas.map((horario) => <button key={horario} type="button" role="tab" aria-selected={abaHorarioAtual === horario} onClick={() => setAbaHorario(horario)} className={`min-h-10 shrink-0 rounded-lg border px-3 text-sm font-semibold ${abaHorarioAtual === horario ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-700 drso-dark:border-slate-600 drso-dark:text-slate-100"}`}>{horario}</button>)}
     </div>
+    {(abaHorarioAtual === "todos" || escalasDestino.length > 1) && <label className="mb-3 block text-xs font-semibold text-slate-600 drso-dark:text-slate-300">Escala de destino<select aria-label="Escala de destino do VAR" value={escalaSelecionada?.id || ""} onChange={(evento) => setEscalaDestinoId(evento.target.value)} className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-800 drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100"><option value="">Selecione uma escala</option>{escalasDestino.map((escala) => <option key={escala.id} value={escala.id}>{escala.local || "DRSO"} · {faixa(escala)} · {escala.status === "fechada" ? "Fechada" : "Aberta"}</option>)}</select></label>}
     <label className="relative mb-3 block"><span className="sr-only">Pesquisar matrícula, numeral ou nome de guerra</span><Search aria-hidden="true" className="absolute left-3 top-3 h-4 w-4 text-slate-400"/><input type="search" value={busca} onChange={(evento) => setBusca(evento.target.value)} placeholder="Matrícula, numeral ou nome de guerra" className="min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" /></label>
     {escalaSelecionada && <p className="mb-3 truncate text-xs text-slate-500">Seleção na escala: <span className="font-semibold text-slate-700 drso-dark:text-slate-200">{escalaSelecionada.local || "DRSO"} · {faixa(escalaSelecionada)}</span></p>}
     {erro ? <p role="alert" className="mb-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{erro}</p> : carregando ? <p role="status" className="mb-3 flex items-center gap-2 text-sm text-slate-500"><RefreshCw className="h-4 w-4 animate-spin"/>Carregando totais do VAR…</p> : null}
@@ -132,7 +138,7 @@ export default function VARDoDiaDRSO({
       const vinculoAlvo = item.vinculos.find((registro) => registro.escala_id === escalaSelecionada?.id);
       const disponibilidade = item.disponibilidades.find((registro) => disponibilidadeCobreServico(registro, escalaSelecionada));
       const preSelecaoRetiravel = vinculoAtivo?.status === "selecionado" && vinculoAtivo.origem !== "direto" && escalaAtiva?.status === "aberta";
-      const podeAcionar = Boolean(escalanteAutorizado && !executando && (preSelecaoRetiravel || !vinculoAtivo && escalaSelecionada?.status === "aberta" && (vinculoAlvo?.status === "voluntario" || !vinculoAlvo && disponibilidade)));
+      const podeAcionar = Boolean(escalanteAutorizado && !executando && (preSelecaoRetiravel && escalaSelecionada?.id === escalaAtiva?.id || !vinculoAtivo && escalaSelecionada?.status === "aberta" && (vinculoAlvo?.status === "voluntario" || !vinculoAlvo && disponibilidade)));
       const nomeVisivel = [item.policial.posto_graduacao, item.policial.numeral, item.policial.nome_guerra || item.policial.nome_completo].filter(Boolean).join(" ") || "Policial";
       const podeMostrarHora = podeVerTotaisOficiais || !ehPostoOficial(item.policial.posto_graduacao);
       const horarioAtivo = faixa(escalaAtiva || {});
