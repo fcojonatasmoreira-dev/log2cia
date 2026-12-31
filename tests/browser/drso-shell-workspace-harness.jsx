@@ -28,6 +28,7 @@ const escalas = [
 const vinculos = [
   { id: "link-a", escala_id: "scale-open", policial_id: "local-a", disponibilidade_id: "avail-a", status: "selecionado", modalidade_servico: "VOLUNTARIA", realizacao_status: "LEGADO_NAO_CONFIRMADO", funcao: "Comandante" },
   { id: "link-b", escala_id: "scale-closed", policial_id: "local-b", status: "selecionado", modalidade_servico: "COMPULSORIA", realizacao_status: "PROGRAMADO", funcao: "Motorista" },
+  { id: "link-closed-volunteer", escala_id: "scale-closed", policial_id: "local-c", status: "voluntario", modalidade_servico: "VOLUNTARIA", realizacao_status: "LEGADO_NAO_CONFIRMADO" },
 ];
 const disponibilidades = [
   { id: "avail-a", policial_id: "local-a", data_servico: data, tipo_horario: "06_12_FEIRA", horario_inicio: "06:00", horario_fim: "12:00", situacao: "SELECIONADA", escala_id: "scale-open" },
@@ -134,7 +135,7 @@ export function Demo() {
         vinculos={vinculosDemo}
         disponibilidades={disponibilidadesDemo}
         policiais={policiais}
-        usuarioId="local-a"
+        usuarioId={harnessParams.get("self") === "1" ? "local-b" : "local-a"}
         gerenciar={modo === "administrativo"}
         pessoal={modo === "policial"}
         consultarVar
