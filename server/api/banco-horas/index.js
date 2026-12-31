@@ -886,30 +886,31 @@ export default async function handler(req, res) {
         }));
       }
 
-      const movimentacoesAtivas = movimentacoesComFolga;
-      const idsConcessoesFolga = movimentacoesComFolga.filter(item=>item.tipo==="concessao_folga").map(item=>item.id);
+      const idsConcessoesFolgaOriginals = movimentacoesComFolga
+        .filter((item) => item.tipo === "concessao_folga")
+        .map((item) => item.id);
+      const { data: estornosConcessao, error: erroEstornosConcessao } = idsConcessoesFolgaOriginals.length
+        ? await db.from("banco_horas_folgas_concessao_estornos")
+          .select("movimentacao_id")
+          .in("movimentacao_id", idsConcessoesFolgaOriginals)
+        : { data: [], error: null };
+      if (erroEstornosConcessao) throw erroEstornosConcessao;
+      const idsMovimentacoesEstornadas = new Set((estornosConcessao || []).map((item) => item.movimentacao_id));
+      const movimentacoesOperacionais = movimentacoesComFolga.filter((item) => !idsMovimentacoesEstornadas.has(item.id));
+      const movimentacoesAtivas = movimentacoesOperacionais;
+      const idsConcessoesFolga = movimentacoesOperacionais
+        .filter((item) => item.tipo === "concessao_folga")
+        .map((item) => item.id);
       const anexosMovimentacaoPorId = new Map();
       for(let inicio=0;inicio<idsConcessoesFolga.length;inicio+=200){
         const {data,error}=await db.from("banco_horas_movimentacao_anexos").select("id,movimentacao_id,nome_arquivo,mime_type,tamanho_bytes,estado,criado_em").in("movimentacao_id",idsConcessoesFolga.slice(inicio,inicio+200)).eq("estado","DISPONIVEL");
         if(error){if(!tabelaAnexoAusente(error))throw error;break;}
         for(const anexo of data||[]){const lista=anexosMovimentacaoPorId.get(anexo.movimentacao_id)||[];lista.push(anexoMovimentacaoPublico(anexo));anexosMovimentacaoPorId.set(anexo.movimentacao_id,lista);}
       }
-      const { data: estornosConcessao, error: erroEstornosConcessao } = idsConcessoesFolga.length
-        ? await db.from("banco_horas_folgas_concessao_estornos").select("movimentacao_id,quantidade_folgas,estornado_por,ocorrido_em,justificativa").in("movimentacao_id", idsConcessoesFolga)
-        : { data: [], error: null };
-      if (erroEstornosConcessao) throw erroEstornosConcessao;
-      const idsEstornadores = [...new Set((estornosConcessao || []).map((item) => item.estornado_por).filter(Boolean))];
-      const { data: estornadores, error: erroEstornadores } = idsEstornadores.length
-        ? await db.from("policiais").select("id,nome_guerra,posto_graduacao").in("id", idsEstornadores)
-        : { data: [], error: null };
-      if (erroEstornadores) throw erroEstornadores;
-      const estornoConcessaoPorId = new Map((estornosConcessao || []).map((item) => [item.movimentacao_id, {
-        quantidade_folgas: item.quantidade_folgas,
-        ocorrido_em: item.ocorrido_em,
-        justificativa: item.justificativa,
-        responsavel: (estornadores || []).find((ator) => ator.id === item.estornado_por) || null,
-      }]));
-      const movimentacoesComAnexos=movimentacoesComFolga.map(item=>({...item,anexos_comprobatorios:anexosMovimentacaoPorId.get(item.id)||[],estorno_concessao:estornoConcessaoPorId.get(item.id)||null}));
+      const movimentacoesComAnexos = movimentacoesOperacionais.map((item) => ({
+        ...item,
+        anexos_comprobatorios: anexosMovimentacaoPorId.get(item.id) || [],
+      }));
 
       const saldo = movimentacoesAtivas.reduce((total, item) => {
         const horas = Number(item.horas || 0);

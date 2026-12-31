@@ -38,7 +38,7 @@ function resposta() {
   };
 }
 
-async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1", movimentacoesTeste = [], auditoriaTeste = [], solicitacoesTeste = [], unidadesTeste = [], reservasTeste = [], estornosTeste = [], rpcErro = null, policialUnidadeEscopo = true }) {
+async function executar({ role, modo = null, method, body = {}, query = {}, actorId = "ator-1", movimentacoesTeste = [], auditoriaTeste = [], solicitacoesTeste = [], unidadesTeste = [], reservasTeste = [], estornosTeste = [], estornosConcessaoTeste = [], rpcErro = null, policialUnidadeEscopo = true }) {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -91,11 +91,18 @@ async function executar({ role, modo = null, method, body = {}, query = {}, acto
       return Response.json(estornosTeste);
     }
 
+    if (url.pathname === "/rest/v1/banco_horas_folgas_concessao_estornos") {
+      return Response.json(estornosConcessaoTeste);
+    }
+
     if (url.pathname === "/rest/v1/banco_horas_movimentacoes_auditoria") {
       return Response.json(auditoriaTeste);
     }
 
     if (url.pathname === "/rest/v1/banco_horas_movimentacoes") {
+      if (metodo === "GET" && url.searchParams.get("select") === "id,tipo") {
+        return Response.json({ id: "movimentacao-1", tipo: "credito" });
+      }
       if (metodo === "GET") return Response.json(movimentacoesTeste);
       return Response.json({ id: "movimentacao-1" });
     }
@@ -641,6 +648,29 @@ test("RPCs de escrita recebem ator da sessão e leitura geral preserva saldo", a
   ] });
   assert.equal(leitura.body.saldo, 6);
   assert.equal(leitura.body.folgas_disponiveis, 1);
+});
+
+test("concessões estornadas saem do extrato operacional e dos totais de folga", async () => {
+  const leitura = await executar({
+    role: "master",
+    modo: "administrativo",
+    method: "GET",
+    movimentacoesTeste: [
+      { id: "credito-1", tipo: "credito", horas: 8 },
+      { id: "concessao-ativa", tipo: "concessao_folga", quantidade_folgas: 2 },
+      { id: "concessao-estornada", tipo: "concessao_folga", quantidade_folgas: 3 },
+      { id: "utilizacao-1", tipo: "utilizacao_folga", quantidade_folgas: 1 },
+    ],
+    estornosConcessaoTeste: [{ movimentacao_id: "concessao-estornada" }],
+  });
+
+  assert.equal(leitura.status, 200);
+  assert.equal(leitura.body.saldo, 8);
+  assert.equal(leitura.body.folgas_disponiveis, 1);
+  assert.deepEqual(leitura.body.movimentacoes.map((item) => item.id), [
+    "credito-1", "concessao-ativa", "utilizacao-1",
+  ]);
+  assert.equal(leitura.body.movimentacoes.some((item) => Object.hasOwn(item, "estorno_concessao")), false);
 });
 
 test("validação inválida continua distinta de autorização negada", async () => {
