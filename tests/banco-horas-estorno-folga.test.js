@@ -87,3 +87,13 @@ test("API e interface reservam o estorno a Master/Oficial e não expõem excluir
   assert.match(ui, /"Estornar"/);
   assert.match(ui, /!item\.solicitacao_id && item\.folga_unidade_id && \(item\.estorno/);
 });
+
+test("concessão estornada sai da operação e sua rastreabilidade continua só na auditoria interna", async () => {
+  const [api, ui] = await Promise.all([readFile(apiUrl, "utf8"), readFile(uiUrl, "utf8")]);
+  assert.match(api, /\.select\("movimentacao_id"\)[\s\S]*?idsMovimentacoesEstornadas/);
+  assert.match(api, /movimentacoesComFolga\.filter\(\(item\) => !idsMovimentacoesEstornadas\.has\(item\.id\)\)/);
+  assert.match(api, /db\.from\("banco_horas_movimentacoes_auditoria"\)/);
+  assert.doesNotMatch(api, /estorno_concessao:/);
+  assert.doesNotMatch(ui, /estorno_concessao|Concessão estornada|>Estornada</);
+  assert.match(ui, /Movimentação removida do extrato com sucesso/);
+});

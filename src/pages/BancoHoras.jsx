@@ -222,9 +222,7 @@ export default function BancoHoras() {
           json.error || "Não foi possível excluir a movimentação.",
         );
       }
-      setSucesso(json.estornada
-        ? "Concessão estornada. As unidades disponíveis foram revogadas e o lançamento histórico foi preservado."
-        : "Movimentação excluída com sucesso.");
+      setSucesso("Movimentação removida do extrato com sucesso.");
       await carregar();
     } catch (e) {
       setErro(e.message || "Não foi possível excluir a movimentação.");
@@ -891,7 +889,7 @@ export default function BancoHoras() {
                               return (
                                 <tr key={item.id} className="align-top text-slate-800 hover:bg-blue-50/40">
                                   <td className="whitespace-nowrap px-3 py-3">{item.created_at ? dataHoraBR(item.created_at) : dataBR(item.data_referencia || item.data_beneficio)}</td>
-                                  <td className="px-3 py-3 font-semibold">{rotuloMovimentacao(item.tipo)}{item.estorno_concessao && <span className="ml-2 inline-flex rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">Estornada</span>}</td>
+                                  <td className="px-3 py-3 font-semibold">{rotuloMovimentacao(item.tipo)}</td>
                                   <td className="max-w-xs px-3 py-3">{item.descricao || "Sem descrição registrada"}</td>
                                   <td className={'whitespace-nowrap px-3 py-3 text-right font-bold ' + (eMovimentoFolga ? 'text-slate-400' : 'text-emerald-800')}>{eMovimentoFolga ? "—" : horasExibidas}</td>
                                   <td className={'whitespace-nowrap px-3 py-3 text-right font-bold ' + (!eMovimentoFolga ? 'text-slate-400' : item.tipo === 'utilizacao_folga' ? 'text-rose-700' : 'text-emerald-800')}>{folgasExibidas}</td>
@@ -907,14 +905,13 @@ export default function BancoHoras() {
                                         {item.tipo === "utilizacao_folga" && item.folga_unidade && <div className="border-t border-slate-100 pt-2"><dt className="font-semibold text-slate-600">Folga individual consumida</dt><dd className="mt-1 text-slate-800">{item.folga_unidade.origem_descricao}<br />Concessão: {dataBR(item.folga_unidade.data_concessao)} · {item.folga_unidade.responsavel?.nome_guerra || "Responsável não registrado"}<br />Situação: {item.folga_unidade.situacao || "Não registrada"}</dd></div>}
                                         {item.tipo === "utilizacao_folga" && !item.folga_unidade && <div className="border-t border-slate-100 pt-2 text-slate-600">Origem individual não registrada neste movimento histórico.</div>}
                                         {item.tipo === "utilizacao_folga" && item.estorno && <div className="border-t border-slate-100 pt-2"><dt className="font-semibold text-emerald-700">Estorno autorizado</dt><dd className="mt-1 text-slate-800">{dataHoraBR(item.estorno.ocorrido_em)} · {item.estorno.responsavel?.nome_guerra || "Responsável não registrado"}<br />Justificativa: {item.estorno.justificativa}</dd></div>}
-                                        {item.tipo === "concessao_folga" && item.estorno_concessao && <div className="border-t border-slate-100 pt-2"><dt className="font-semibold text-amber-800">Concessão estornada</dt><dd className="mt-1 text-slate-800">{dataHoraBR(item.estorno_concessao.ocorrido_em)} · {item.estorno_concessao.responsavel?.nome_guerra || "Responsável não registrado"}<br />Unidades revogadas: {item.estorno_concessao.quantidade_folgas}<br />Justificativa: {item.estorno_concessao.justificativa || "Sem justificativa informada"}</dd></div>}
                                       </dl>
                                     </details>
                                   </td>
                                   {(podeEditarMovimentacao || podeExcluirMovimentacao || podeEstornarMovimentacao) && (
                                     <td className="px-3 py-3 text-right">
                                       <div className="inline-flex items-center gap-2">
-                                        {podeEditarMovimentacao && !item.estorno_concessao && ["credito", "debito", "concessao_folga"].includes(item.tipo) && (
+                                        {podeEditarMovimentacao && ["credito", "debito", "concessao_folga"].includes(item.tipo) && (
                                           <button type="button" onClick={() => editarMovimentacao(item)} className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-blue-50" title="Editar movimentação">
                                             <Pencil aria-hidden="true" className="h-3.5 w-3.5" />Editar
                                           </button>
@@ -927,7 +924,7 @@ export default function BancoHoras() {
                                               <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />{estornandoMovimentacao === item.id ? "Estornando..." : "Estornar"}
                                             </button>
                                           ) : null)
-                                        ) : podeExcluirMovimentacao && !item.estorno_concessao && (
+                                        ) : podeExcluirMovimentacao && (
                                           <button type="button" onClick={() => excluirMovimentacao(item)} disabled={excluindoMovimentacao === item.id} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50" title="Excluir movimentação">
                                             <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />{excluindoMovimentacao === item.id ? "Excluindo..." : "Excluir"}
                                           </button>
