@@ -83,7 +83,14 @@ export default async function handler(req, res) {
 
     return res.setHeader("Allow", "PATCH, PUT, DELETE").status(405).json({ error: "Método não permitido." });
   } catch (error) {
-    console.error("Erro na API de policiais:", error.message);
+    if (req.method === "DELETE" && error?.code === "23503") {
+      return respostaErro(
+        res,
+        409,
+        "Este policial possui vínculos históricos em outros módulos e não pode ser excluído definitivamente. Para inativá-lo sem apagar o histórico, altere o status para AGREGADO; suspenda também a conta pelo Painel Master se precisar bloquear o acesso.",
+      );
+    }
+    console.error("Erro na API de policiais:", error?.code || "erro_sem_codigo");
     return res.status(500).json({ error: "Não foi possível concluir a operação." });
   }
 }
