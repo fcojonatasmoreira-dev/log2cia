@@ -2,6 +2,7 @@ import { supabaseAdmin, usuarioAutenticado, normalizarRole, respostaErro, semSen
 import { gerarSenhaTemporaria, hashSenha } from "../auth/_password.js";
 import { definirCredencialMaster } from "../_credentialAudit.js";
 import { ehPostoOficial, ordenarPoliciaisHierarquicamente } from "../../../src/utils/hierarquiaPolicial.js";
+import { aplicarFiltroPoliciaisAtivos, policialStatusAtivo } from "../../../src/utils/efetivoAtual.js";
 
 const CAMPOS = [
   "nome_completo", "nome_guerra", "matricula", "posto_graduacao",
@@ -73,9 +74,9 @@ export default async function handler(req, res) {
         }
         const termo = typeof req.query?.q === "string" ? req.query.q.trim() : "";
         if (termo.length < 2 || termo.length > 80) return res.status(200).json({ policiais: [] });
-        const { data, error } = await db.from("policiais")
+        const { data, error } = aplicarFiltroPoliciaisAtivos(db.from("policiais")
           .select("id,nome_guerra,matricula,numeral,posto_graduacao,status")
-          .eq("status", "EM ATIVIDADE");
+        );
         if (error) throw error;
         const normalizar = (valor) => String(valor || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("pt-BR");
         const busca = normalizar(termo);
@@ -105,18 +106,17 @@ export default async function handler(req, res) {
         }] });
       }
       if (uso === "ativos") {
-        const { count, error } = await db.from("policiais").select("id", { count: "exact", head: true }).eq("status", "EM ATIVIDADE");
+        const { count, error } = aplicarFiltroPoliciaisAtivos(db.from("policiais").select("id", { count: "exact", head: true }));
         if (error) throw error;
         return res.status(200).json({ count: count || 0 });
       }
       if (uso === "permutas") {
-        const { data, error } = await db.from("policiais")
+        const { data, error } = aplicarFiltroPoliciaisAtivos(db.from("policiais")
           .select("id,nome_guerra,posto_graduacao,numeral,status")
-          .eq("status", "EM ATIVIDADE")
-          .neq("id", usuario.id);
+        ).neq("id", usuario.id);
         if (error) throw error;
         const elegiveis = (data || [])
-          .filter((policial) => policial.id !== usuario.id && policial.status === "EM ATIVIDADE" && !ehPostoOficial(policial.posto_graduacao))
+          .filter((policial) => policial.id !== usuario.id && policialStatusAtivo(policial) && !ehPostoOficial(policial.posto_graduacao))
           .map(({ id, nome_guerra, posto_graduacao, numeral }) => ({ id, nome_guerra, posto_graduacao, numeral }));
         return res.status(200).json({ policiais: ordenarPoliciaisHierarquicamente(elegiveis) });
       }

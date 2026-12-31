@@ -21,7 +21,7 @@ function resposta() {
   };
 }
 
-async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInfo = {}, destinatarioInfo, policiaisPorIdTeste = [], sessaoValida = true, contaSuspensa = false, erroRpc, capturarLogs = false, dispensaAplicacao, aplicacaoFolga = null, reservaFolga = null, unidadeFolga = null, movimentacoesFolgaTeste = [], aplicacaoJaConfirmada = false, policialSolicitacaoNaUnidade = true }) {
+async function executar({ role, modo = null, body, actorId = ATOR_ID, statusAtor = "EM ATIVIDADE", permutaInfo = {}, destinatarioInfo, policiaisPorIdTeste = [], sessaoValida = true, contaSuspensa = false, erroRpc, capturarLogs = false, dispensaAplicacao, aplicacaoFolga = null, reservaFolga = null, unidadeFolga = null, movimentacoesFolgaTeste = [], aplicacaoJaConfirmada = false, policialSolicitacaoNaUnidade = true }) {
   const anterior = {
     fetch: globalThis.fetch,
     consoleWarn: console.warn,
@@ -48,7 +48,7 @@ async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInf
       if (url.searchParams.get("select") === "id" && url.searchParams.has("unidade")) {
         return Response.json(policialSolicitacaoNaUnidade ? { id: dispensaAplicacao?.policial_id || ATOR_ID } : null);
       }
-      return Response.json({ id: actorId, auth_version: 0, role, unidade: "15ª CIPM", conta_suspensa: contaSuspensa, credencial_provisionada: true, primeiro_acesso: false });
+      return Response.json({ id: actorId, auth_version: 0, role, status: statusAtor, unidade: "15ª CIPM", conta_suspensa: contaSuspensa, credencial_provisionada: true, primeiro_acesso: false });
     }
     if (url.pathname === "/rest/v1/banco_horas_solicitacoes") {
       if (metodo === "PATCH") return aplicacaoJaConfirmada ? Response.json(null) : Response.json({
@@ -198,6 +198,18 @@ test("somente Master no modo Administrativo pode alterar Fluxo de Permutas", asy
   const invalido = await executar({ role: "master", body: { acao: "configurar_fluxo", fluxo: 3 } });
   assert.equal(invalido.status, 400);
   assert.equal(invalido.chamadas.some((item) => item.path.endsWith("permutas_fluxo_configurar_v1")), false);
+});
+
+test("policial transferido não pode criar nem editar novas solicitações de permuta", async () => {
+  for (const body of [
+    { acao: "criar" },
+    { acao: "editar" },
+  ]) {
+    const resultado = await executar({ role: "policial", modo: "policial", statusAtor: "TRANSFERIDO", body });
+    assert.equal(resultado.status, 409);
+    assert.match(resultado.body.error, /em atividade/i);
+    assert.equal(resultado.chamadas.some((item) => item.path.endsWith("permutas_servico_criar_v1") || item.path.endsWith("permutas_servico_editar_v1")), false);
+  }
 });
 
 test("Fluxo 2 permite encaminhar ou aplicar somente aos P1, P1 escalante e Master administrativos", async () => {

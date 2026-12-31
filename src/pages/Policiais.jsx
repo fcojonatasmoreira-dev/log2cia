@@ -28,6 +28,7 @@ import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { SkeletonPage, SkeletonTable, SkeletonText } from "../components/ui/Skeleton";
 import { ordenarPoliciaisHierarquicamente, policialCorrespondeBusca } from "../utils/hierarquiaPolicial.js";
+import { filtrarEfetivoAtual, normalizarSituacaoPolicial, policialTransferido } from "../utils/efetivoAtual.js";
 
 const postosOficiais = [
   "ASPIRANTE",
@@ -60,7 +61,7 @@ export default function Policiais() {
   const [filtroCategoria, setFiltroCategoria] = useState("todas");
   const [filtroPosto, setFiltroPosto] = useState("todos");
   const [filtroRole, setFiltroRole] = useState("todos");
-  const [filtroStatus, setFiltroStatus] = useState("todos");
+  const [filtroStatus, setFiltroStatus] = useState("todos_nao_transferidos");
 
   // Estados de Download / Relatório
   const [baixandoExcel, setBaixandoExcel] = useState(false);
@@ -282,10 +283,13 @@ export default function Policiais() {
   const isP4OrMaster = userRole === "master" || userRole === "p4";
 
   // Lógica de Filtragem Avançada
-  const filteredPoliciais = ordenarPoliciaisHierarquicamente(policiais.filter((p) => {
+  const policiaisParaFiltrar = filtroStatus === "todos_nao_transferidos"
+    ? filtrarEfetivoAtual(policiais)
+    : policiais;
+  const filteredPoliciais = ordenarPoliciaisHierarquicamente(policiaisParaFiltrar.filter((p) => {
     const posto = String(p.posto_graduacao || "").trim();
     const roleItem = String(p.role || "policial").toLowerCase();
-    const statusItem = String(p.status || "").toLowerCase();
+    const statusItem = normalizarSituacaoPolicial(p.status);
 
     if (!policialCorrespondeBusca(p, filtroBusca)) return false;
 
@@ -310,7 +314,9 @@ export default function Policiais() {
       return false;
     }
 
-    if (filtroStatus !== "todos" && statusItem !== filtroStatus.toLowerCase()) {
+    if (filtroStatus === "transferidos" && !policialTransferido(p)) return false;
+    if (!["todos", "todos_nao_transferidos", "transferidos"].includes(filtroStatus)
+      && statusItem !== normalizarSituacaoPolicial(filtroStatus)) {
       return false;
     }
 
@@ -563,11 +569,13 @@ export default function Policiais() {
                 onChange={(e) => setFiltroStatus(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 font-medium"
               >
+                <option value="todos_nao_transferidos">Todas, exceto transferidos</option>
                 <option value="todos">Todas as Situações</option>
                 <option value="em atividade">Em Atividade</option>
                 <option value="férias">Férias</option>
                 <option value="licença">Licença</option>
                 <option value="agregado">Agregado</option>
+                <option value="transferidos">Transferidos</option>
               </select>
             </div>
           )}
@@ -582,11 +590,13 @@ export default function Policiais() {
                 onChange={(e) => setFiltroStatus(e.target.value)}
                 className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-blue-500 text-slate-800 font-medium"
               >
+                <option value="todos_nao_transferidos">Todas, exceto transferidos</option>
                 <option value="todos">Todas as Situações</option>
                 <option value="em atividade">Em Atividade</option>
                 <option value="férias">Férias</option>
                 <option value="licença">Licença</option>
                 <option value="agregado">Agregado</option>
+                <option value="transferidos">Transferidos</option>
               </select>
             </div>
           ) : (
@@ -1022,6 +1032,7 @@ export default function Policiais() {
                     <option value="FÉRIAS">FÉRIAS</option>
                     <option value="LICENÇA">LICENÇA</option>
                     <option value="AGREGADO">AGREGADO</option>
+                    <option value="TRANSFERIDO">TRANSFERIDO</option>
                   </select>
                 </div>
               </div>

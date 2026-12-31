@@ -4,6 +4,7 @@ import { lerSessao } from "../auth/_session.js";
 import { chaveHorarioDisponibilidade, dataIsoDrsoValida, disponibilidadesAtivasDuplicadas, prazoVoluntariedade, rotuloHorarioDisponibilidade, ultimosDrsosRealizados, voluntariedadeBloqueada } from "../../../src/utils/drsoAvailability.js";
 import { agregarHorasDrso } from "../../../src/utils/drsoVar.js";
 import { compararAntiguidadePolicial, ehPostoOficial, policialCorrespondeBusca } from "../../../src/utils/hierarquiaPolicial.js";
+import { filtrarDisponibilidadesParaNovaOperacao, filtrarPoliciaisElegiveisParaNovaOperacao, policialElegivelParaNovaOperacao, policialTransferido } from "../../../src/utils/efetivoAtual.js";
 const ehEscalante = (usuario) => usuario?.drso_escalante === true && normalizarRole(usuario) === "p1";
 const podeGerenciar = (usuario) => normalizarRole(usuario) === "master" || usuario?.is_master === true || ehEscalante(usuario);
 const txt = (v) => typeof v === "string" ? v.trim() : "";
@@ -225,12 +226,12 @@ export default async function handler(req, res) {
         idsEscalas.length ? listarPaginado(() => db.from("drso_voluntarios").select("*").in("escala_id", idsEscalas).order("escala_id").order("id")) : Promise.resolve([]),
         idsEscalas.length ? listarPaginado(() => db.from("drso_escalas_areas").select("escala_id,macroarea_id,microarea_id,macroarea:macroareas_operacao(id,nome,ativa),microarea:microareas_operacao(id,nome,ativa)").in("escala_id", idsEscalas).order("escala_id").order("id")).catch(error => { if (["42P01", "PGRST205"].includes(error.code)) return []; throw error; }) : Promise.resolve([]),
       ]);
-      const efetivo = policiaisR.filter(p => !p.status || ["ativo", "operando", "em atividade", "em_atividade"].includes(String(p.status).toLowerCase().trim())).map(p => ({...p, origem_efetivo:"local", nome_exibicao:[p.posto_graduacao,p.numeral,p.nome_guerra||p.nome_completo].filter(Boolean).join(" ")}));
+      const efetivo = filtrarPoliciaisElegiveisParaNovaOperacao(policiaisR).map(p => ({...p, origem_efetivo:"local", nome_exibicao:[p.posto_graduacao,p.numeral,p.nome_guerra||p.nome_completo].filter(Boolean).join(" ")}));
       const externosAtivos = externosR.filter(p=>p.ativo).map(p=>({...p, unidade:p.unidade_origem, role:"drso_externo", origem_efetivo:"externo", is_oficial_externo:p.tipo==="oficial", nome_exibicao:[p.posto_graduacao,p.numeral,p.nome_guerra||p.nome_completo].filter(Boolean).join(" ")}));
       const todosPoliciais = [...efetivo,...externosAtivos];
       const chavePolicial = (id, externoPessoa) => `${externoPessoa ? "externo" : "local"}:${id}`;
       const nomesPorId = new Map([
-        ...efetivo.map(p=>[chavePolicial(p.id,false),p.nome_exibicao]),
+        ...policiaisR.map(p=>[chavePolicial(p.id,false),[p.posto_graduacao,p.numeral,p.nome_guerra||p.nome_completo].filter(Boolean).join(" ")]),
         ...externosR.map(p=>[chavePolicial(p.id,true),[p.posto_graduacao,p.numeral,p.nome_guerra||p.nome_completo].filter(Boolean).join(" ")]),
       ]);
       const vinculosCompletos = voluntariosR.map(v=>{
@@ -254,21 +255,25 @@ export default async function handler(req, res) {
           ? [...new Map([...efetivo.filter((p) => p.id === usuario.id), ...policiaisDaComposicao].map((p) => [p.id, p])).values()]
           : todosPoliciais;
       const escalasVisiveisPorId = new Map(escalasR.map((item) => [item.id, item]));
-      const varDisponibilidades = modoPolicialInterno
-        ? disponibilidadesParaVar.filter((item) => item.situacao === "DISPONIVEL" && escalasR.some((escala) => escala.status === "aberta" && escala.data_servico === item.data_servico))
-          .map(({ id, policial_id, policial_externo_id, data_servico, tipo_horario, horario_inicio, horario_fim, situacao, escala_id }) => ({ id, policial_id, policial_externo_id, data_servico, tipo_horario, horario_inicio, horario_fim, situacao, escala_id }))
-        : disponibilidades;
       const varVinculos = modoPolicialInterno
         ? vinculosCompletos.filter((item) => escalasVisiveisPorId.has(item.escala_id) && ["voluntario", "selecionado", "desistencia_solicitada"].includes(item.status))
           .map(({ id, escala_id, policial_id, policial_externo_id, status, origem }) => ({ id, escala_id, policial_id, policial_externo_id, status, origem }))
         : vinculos;
+      const disponibilidadesVarElegiveis = filtrarDisponibilidadesParaNovaOperacao(disponibilidades, efetivo);
+      const disponibilidadesVoluntariasDoDia = filtrarDisponibilidadesParaNovaOperacao(disponibilidadesParaVar, efetivo);
       const idsPoliciaisVar = new Set([
-        ...varDisponibilidades.map((item) => item.policial_externo_id || item.policial_id),
+        ...disponibilidadesVarElegiveis.map((item) => item.policial_externo_id || item.policial_id),
         ...varVinculos.map((item) => item.policial_externo_id || item.policial_id),
       ].filter(Boolean));
       const policiaisVarDia = modoPolicialInterno
-        ? todosPoliciais.filter((item) => idsPoliciaisVar.has(item.id)).map(({ id, nome_guerra, nome_completo, numeral, matricula, posto_graduacao, origem_efetivo }) => ({ id, nome_guerra, nome_completo, numeral, matricula, posto_graduacao, origem_efetivo }))
+        ? [...policiaisR.map((item) => ({ ...item, origem_efetivo: "local" })), ...externosR.map((item) => ({ ...item, origem_efetivo: "externo" }))]
+          .filter((item) => idsPoliciaisVar.has(item.id))
+          .map(({ id, nome_guerra, nome_completo, numeral, matricula, posto_graduacao, origem_efetivo }) => ({ id, nome_guerra, nome_completo, numeral, matricula, posto_graduacao, origem_efetivo }))
         : policiaisVisiveis;
+      const varDisponibilidadesFiltradas = modoPolicialInterno
+        ? disponibilidadesVoluntariasDoDia.filter((item) => item.situacao === "DISPONIVEL" && escalasR.some((escala) => escala.status === "aberta" && escala.data_servico === item.data_servico))
+          .map(({ id, policial_id, policial_externo_id, data_servico, tipo_horario, horario_inicio, horario_fim, situacao, escala_id }) => ({ id, policial_id, policial_externo_id, data_servico, tipo_horario, horario_inicio, horario_fim, situacao, escala_id }))
+        : disponibilidadesVarElegiveis;
       const quantidadeVoluntariosPorEscala = new Map();
       for (const vinculo of vinculosCompletos) if (vinculo.status === "selecionado") quantidadeVoluntariosPorEscala.set(vinculo.escala_id, (quantidadeVoluntariosPorEscala.get(vinculo.escala_id) || 0) + 1);
       const areasPorEscala = new Map();
@@ -279,7 +284,7 @@ export default async function handler(req, res) {
       const escalasComAreas = escalasR.map(escala => ({ ...escala, quantidade_voluntarios: quantidadeVoluntariosPorEscala.get(escala.id) || 0, areas_selecionadas: areasPorEscala.get(escala.id) || [] }));
       const podeConsultarVar = !externo && (modoPolicialInterno || gestor || ehPostoOficial(usuario.posto_graduacao) || normalizarRole(usuario) === "p1");
       const podeConsultarPreVar = !externo && !modoPolicialInterno && podeConsultarVar;
-      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, var_disponibilidades: varDisponibilidades, var_voluntarios: varVinculos, var_policiais: [...policiaisVarDia].sort(compararAntiguidadePolicial), policiais: [...policiaisVisiveis].sort(compararAntiguidadePolicial), viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: podeConsultarVar, consultar_pre_var: podeConsultarPreVar, cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
+      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, var_disponibilidades: varDisponibilidadesFiltradas, var_voluntarios: varVinculos, var_policiais: [...policiaisVarDia].sort(compararAntiguidadePolicial), policiais: [...policiaisVisiveis].sort(compararAntiguidadePolicial), viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: podeConsultarVar, consultar_pre_var: podeConsultarPreVar, cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
       if (gestor) {
         const { data: areasOperacao, error: erroAreas } = await db.from("macroareas_operacao")
           .select("id,nome,ativa,microareas_operacao(id,macroarea_id,nome,ativa)")
@@ -292,6 +297,10 @@ export default async function handler(req, res) {
     }
     if (req.method !== "POST") { res.setHeader("Allow", "GET, POST"); return respostaErro(res,405,"Método não permitido."); }
     const body = req.body || {}; const acao = txt(body.acao);
+    if (!externo && policialTransferido(usuario)
+      && ["voluntariar", "disponibilidade_criar", "disponibilidades_registrar"].includes(acao)) {
+      return respostaErro(res, 409, "Policiais transferidos não podem iniciar novas participações em escalas DRSO.");
+    }
     if (acao === "selecionar_disponibilidade") {
       if (!gestor) return respostaErro(res, 403, "Somente um escalante autorizado pode selecionar voluntários.");
       if (!uuidValido(body.disponibilidade_id) || !uuidValido(body.escala_id)) return respostaErro(res, 400, "Disponibilidade ou escala inválida.");
@@ -301,6 +310,14 @@ export default async function handler(req, res) {
       ]);
       if (erroDisponibilidade) throw erroDisponibilidade;
       if (erroEscala) throw erroEscala;
+      if (disponibilidade?.policial_id) {
+        const { data: policial, error: erroPolicial } = await db.from("policiais")
+          .select("id,status").eq("id", disponibilidade.policial_id).maybeSingle();
+        if (erroPolicial) throw erroPolicial;
+        if (!policialElegivelParaNovaOperacao(policial)) {
+          return respostaErro(res, 409, "Policiais transferidos ou fora de atividade não podem ser selecionados para novas escalas DRSO.");
+        }
+      }
       if (disponibilidade && escala) {
         const policialId = disponibilidade.policial_externo_id || disponibilidade.policial_id;
         const conflito = await verificarConflitoNoDia(db, escala.data_servico, policialId, body.escala_id, Boolean(disponibilidade.policial_externo_id));
@@ -635,8 +652,9 @@ export default async function handler(req, res) {
       if (e2) throw e2;
       if (e3) throw e3;
       if (!escala || escala.status !== "aberta") return respostaErro(res, 409, "Só é possível incluir diretamente em uma escala aberta.");
-      const conflito = await verificarConflitoNoDia(db, escala.data_servico, policialId, escalaId, Boolean(externo)); if (conflito) return respostaErro(res, 409, conflito);
       if (!local && (!externo || externo.ativo === false)) return respostaErro(res,404,"Policial não encontrado ou inativo.");
+      if (!externo && !policialElegivelParaNovaOperacao(local)) return respostaErro(res,409,"Policiais transferidos ou fora de atividade não podem ser selecionados para novas escalas DRSO.");
+      const conflito = await verificarConflitoNoDia(db, escala.data_servico, policialId, escalaId, Boolean(externo)); if (conflito) return respostaErro(res, 409, conflito);
       if (externo && body.determinacao_oficial !== true) return respostaErro(res,400,"A inclusão direta de policial externo exige confirmação de determinação do oficial responsável.");
       const { data: vinculoId, error } = await db.rpc("incluir_drso_diretamente_v1", {
         p_escala_id: escalaId, p_pessoa_id: policialId, p_externo: Boolean(externo),
