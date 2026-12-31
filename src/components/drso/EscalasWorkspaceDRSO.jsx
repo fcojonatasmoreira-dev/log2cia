@@ -22,7 +22,7 @@ export default function EscalasWorkspaceDRSO({
   const [mobileDetalhe, setMobileDetalhe] = useState(false);
   const escalasOrdenadas = useMemo(() => escalas.slice().sort((a, b) => `${a.data_servico}|${a.horario_inicio}|${a.id}`.localeCompare(`${b.data_servico}|${b.horario_inicio}|${b.id}`)), [escalas]);
   const escalasFiltradas = useMemo(() => escalasOrdenadas.filter((item) => item.data_servico === diaSelecionado), [escalasOrdenadas, diaSelecionado]);
-  const selecionadaIdAtual = escalasFiltradas.some((item) => item.id === selecionadaId) ? selecionadaId : escalasFiltradas[0]?.id || "";
+  const selecionadaIdAtual = escalasFiltradas.some((item) => item.id === selecionadaId) ? selecionadaId : "";
   const escala = escalasFiltradas.find((item) => item.id === selecionadaIdAtual);
   const grupos = useMemo(() => {
     const porData = new Map();
@@ -47,17 +47,21 @@ export default function EscalasWorkspaceDRSO({
   const buscarPessoa = (id) => policiaisPorId.get(id);
 
   const escalasDoDia = escalas.filter((item) => item.data_servico === diaSelecionado);
+  const alterarDia = (data) => {
+    setSelecionadaId("");
+    setDiaSelecionado(data);
+  };
   const moverDia = (delta) => {
     const data = new Date(`${diaSelecionado}T12:00:00Z`);
     data.setUTCDate(data.getUTCDate() + delta);
-    setDiaSelecionado(data.toISOString().slice(0, 10));
+    alterarDia(data.toISOString().slice(0, 10));
   };
   const controles = <section aria-label="Navegação DRSO por data" className="space-y-3 rounded-2xl border border-slate-200 bg-white p-3 drso-dark:border-slate-700 drso-dark:bg-slate-900 sm:p-4">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 drso-dark:text-slate-300"><CalendarDays aria-hidden="true" className="h-4 w-4"/>Data</span>
         <button type="button" aria-label="Dia anterior" onClick={() => moverDia(-1)} className="grid min-h-10 min-w-10 place-items-center rounded-lg border border-slate-300 drso-dark:border-slate-600 drso-dark:text-slate-100"><ChevronLeft className="h-4 w-4"/></button>
-        <input aria-label="Dia, mês e ano das escalas" type="date" value={diaSelecionado} onChange={(evento) => { if (evento.target.value) setDiaSelecionado(evento.target.value); }} className="min-h-10 min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-semibold drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" />
+        <input aria-label="Dia, mês e ano das escalas" type="date" value={diaSelecionado} onChange={(evento) => { if (evento.target.value) alterarDia(evento.target.value); }} className="min-h-10 min-w-0 rounded-lg border border-slate-300 bg-white px-2 text-sm font-semibold drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" />
         <button type="button" aria-label="Próximo dia" onClick={() => moverDia(1)} className="grid min-h-10 min-w-10 place-items-center rounded-lg border border-slate-300 drso-dark:border-slate-600 drso-dark:text-slate-100"><ChevronRight className="h-4 w-4"/></button>
         <span className="rounded-full bg-blue-50 px-3 py-2 text-xs font-bold text-blue-800 drso-dark:bg-blue-950/50 drso-dark:text-blue-200">{escalasDoDia.length} escala(s) no dia</span>
       </div>
@@ -73,9 +77,9 @@ export default function EscalasWorkspaceDRSO({
     {carregando ? <p role="status" className="p-4 text-sm text-slate-500">Carregando escalas…</p> : grupos.length ? <div className="max-h-[72vh] overflow-y-auto">{grupos.map(([data, itens]) => <section key={data} aria-label={`Escalas de ${dataBR(data)}`} className="border-b border-slate-100 last:border-0 drso-dark:border-slate-800"><h3 className="sticky top-0 z-10 flex justify-between bg-slate-50 px-3 py-2 text-xs font-bold uppercase tracking-wide text-slate-500 drso-dark:bg-slate-800"><span>{dataBR(data)}</span><span>{itens.length} escala(s)</span></h3>{itens.map((item) => {
       const preenchidas = vinculos.filter((vinculo) => vinculo.escala_id === item.id && vinculo.status === "selecionado").length;
       const ativo = item.id === selecionadaIdAtual;
-      return <details key={item.id} className={`group border-b border-slate-100 last:border-0 drso-dark:border-slate-800 ${ativo ? "border-l-4 border-l-blue-700" : ""}`}>
-        <summary onClick={() => setSelecionadaId(item.id)} className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-3 py-3 text-left hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 drso-dark:hover:bg-slate-800">
-          <span className="min-w-0"><span className="block truncate text-sm font-bold text-slate-900 drso-dark:text-slate-100">{faixaHora(item)} · {item.local || "Local não informado"}</span><span className="mt-1 block truncate text-xs text-slate-500">{item.viatura || "Sem viatura"} · Vagas {preenchidas}/{item.vagas}</span></span><span className="flex shrink-0 items-center gap-2"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${item.status === "fechada" ? "bg-slate-200 text-slate-700" : "bg-emerald-100 text-emerald-800"}`}>{statusBR(item.status)}</span><ChevronRight aria-hidden="true" className="h-4 w-4 text-slate-500 transition-transform group-open:rotate-90"/></span>
+      return <details key={item.id} open={ativo} className={`group border-b border-slate-100 last:border-0 drso-dark:border-slate-800 ${ativo ? "border-l-4 border-l-blue-700" : ""}`}>
+        <summary aria-expanded={ativo} onClick={(evento) => { evento.preventDefault(); setSelecionadaId(ativo ? "" : item.id); setMobileDetalhe(!ativo); }} className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-3 py-3 text-left hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600 drso-dark:hover:bg-slate-800">
+          <span className="min-w-0"><span className="block truncate text-sm font-bold text-slate-900 drso-dark:text-slate-100">{faixaHora(item)} · {item.local || "Local não informado"}</span><span className="mt-1 block truncate text-xs text-slate-500">{item.viatura || "Sem viatura"} · Vagas {preenchidas}/{item.vagas}</span></span><span className="flex shrink-0 items-center gap-2"><span className={`rounded-full px-2 py-1 text-[10px] font-bold ${item.status === "fechada" ? "bg-slate-200 text-slate-700" : "bg-emerald-100 text-emerald-800"}`}>{statusBR(item.status)}</span><ChevronRight aria-hidden="true" className={`h-4 w-4 text-blue-700 transition-transform ${ativo ? "rotate-90" : ""}`}/></span>
         </summary>
         <div className="space-y-2 bg-slate-50 px-3 pb-3 pt-1 text-sm drso-dark:bg-slate-800/60"><p className="text-xs text-slate-600 drso-dark:text-slate-300">{dataBR(item.data_servico)} · {faixaHora(item)} · {item.local || "Local não informado"} · {preenchidas}/{item.vagas} vagas{item.observacoes ? ` · ${item.observacoes}` : ""}</p><div className="flex flex-wrap gap-2"><button type="button" onClick={() => { setSelecionadaId(item.id); setMobileDetalhe(true); }} className="min-h-9 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100">Ver efetivo e detalhes</button>{gerenciar && item.status === "aberta" && <><button type="button" disabled={executando} onClick={() => editarEscala(item)} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100"><Pencil className="h-3.5 w-3.5"/>Editar</button><button type="button" disabled={executando} onClick={() => executar({ acao: "fechar_escala", escala_id: item.id }, "Escala fechada.")} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100"><CheckCircle2 className="h-3.5 w-3.5"/>Fechar escala</button></>}{gerenciar && item.status === "fechada" && <button type="button" disabled={executando} onClick={() => executar({ acao: "reabrir_escala", escala_id: item.id }, "Escala reaberta.")} className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-300 px-3 text-xs font-semibold drso-dark:border-slate-600 drso-dark:text-slate-100"><RotateCcw className="h-3.5 w-3.5"/>Reabrir</button>}</div></div>
       </details>;
