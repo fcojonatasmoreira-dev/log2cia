@@ -83,7 +83,8 @@ test("exclusão de policial vinculada retorna conflito e orienta suspensão pres
   const resultado = await executarExclusao({ perfil: "master" });
   assert.equal(resultado.status, 409);
   assert.match(resultado.body.error, /vínculos históricos/);
-  assert.match(resultado.body.error, /AGREGADO/);
+  assert.match(resultado.body.error, /TRANSFERIDO/);
+  assert.doesNotMatch(resultado.body.error, /AGREGADO/);
   assert.match(resultado.body.error, /Painel Master/);
   assert.equal(resultado.chamadas.some((call) => call.method === "DELETE"), true);
 });
@@ -92,6 +93,16 @@ test("P1 continua sem autorização para exclusão de policial", async () => {
   const resultado = await executarExclusao({ perfil: "p1" });
   assert.equal(resultado.status, 403);
   assert.equal(resultado.chamadas.some((call) => call.method === "DELETE"), false);
+});
+
+test("perfil autorizado pode transferir e reintegrar sem alterar o perfil de acesso", async () => {
+  const transferir = await executar({ perfil: "p4", body: { status: "TRANSFERIDO" } });
+  assert.equal(transferir.status, 200);
+  assert.equal(transferir.chamadas.find((call) => call.method === "PATCH").payload.status, "TRANSFERIDO");
+
+  const reintegrar = await executar({ perfil: "p4", body: { status: "EM ATIVIDADE" } });
+  assert.equal(reintegrar.status, 200);
+  assert.equal(reintegrar.chamadas.find((call) => call.method === "PATCH").payload.status, "EM ATIVIDADE");
 });
 
 test("promoção de 1º Sargento para Subtenente aceita null e preserva identidade e perfil", async () => {

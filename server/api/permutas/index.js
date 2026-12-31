@@ -2,6 +2,7 @@ import { respostaErro, supabaseAdmin, usuarioAutenticado } from "../_server.js";
 import { enriquecerUnidadesFolgaComConcessoes } from "../_bancoHorasFolgas.js";
 import { permissoesPermuta, validarServicoInformado } from "./rules.js";
 import { ehPostoOficial } from "../../../src/utils/hierarquiaPolicial.js";
+import { policialStatusAtivo } from "../../../src/utils/efetivoAtual.js";
 import { dataHojeFortaleza, dispensaSobrepoePeriodo, periodoDispensasEscala, somarDiasIso } from "../../../src/utils/bancoHorasDispensasEscala.js";
 
 const UUID_VALIDO = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -740,6 +741,7 @@ async function executarAcao(db, usuario, body, res) {
   }
   if (acao === "criar") {
     if (!permissoes.criar) return respostaErro(res, 403, "A criação e as confirmações pessoais de permutas estão disponíveis somente no modo Policial.");
+    if (!policialStatusAtivo(usuario)) return respostaErro(res, 409, "Somente policiais em atividade podem iniciar uma nova permuta.");
     const destinatarioId = texto(body.destinatario_id);
     const tipo = texto(body.tipo);
     const servico = body.servico;
@@ -752,7 +754,7 @@ async function executarAcao(db, usuario, body, res) {
     const { data: destinatario, error: erroDestinatario } = await db.from("policiais")
       .select("id,status,posto_graduacao").eq("id", destinatarioId).maybeSingle();
     if (erroDestinatario) throw erroDestinatario;
-    if (!destinatario || destinatario.status !== "EM ATIVIDADE" || ehPostoOficial(destinatario.posto_graduacao)) {
+    if (!policialStatusAtivo(destinatario) || ehPostoOficial(destinatario.posto_graduacao)) {
       return respostaErro(res, 400, "O substituto precisa ser outro policial em atividade e não pode ocupar posto de oficial.");
     }
     const { data, error } = await db.rpc("permutas_servico_criar_v1", {
@@ -772,6 +774,7 @@ async function executarAcao(db, usuario, body, res) {
 
   if (acao === "editar") {
     if (!permissoes.criar) return respostaErro(res, 403, "A edição de solicitações pessoais está disponível somente no modo Policial.");
+    if (!policialStatusAtivo(usuario)) return respostaErro(res, 409, "Somente policiais em atividade podem editar uma solicitação de permuta.");
     const permutaId = texto(body?.permuta_id);
     const destinatarioId = texto(body?.destinatario_id);
     const versaoEsperada = texto(body?.atualizada_em);
@@ -786,7 +789,7 @@ async function executarAcao(db, usuario, body, res) {
     const { data: destinatario, error: erroDestinatario } = await db.from("policiais")
       .select("id,status,posto_graduacao").eq("id", destinatarioId).maybeSingle();
     if (erroDestinatario) throw erroDestinatario;
-    if (!destinatario || destinatario.status !== "EM ATIVIDADE" || ehPostoOficial(destinatario.posto_graduacao)) {
+    if (!policialStatusAtivo(destinatario) || ehPostoOficial(destinatario.posto_graduacao)) {
       return respostaErro(res, 400, "O substituto precisa ser outro policial em atividade e não pode ocupar posto de oficial.");
     }
     const { data, error } = await db.rpc("permutas_servico_editar_v1", {

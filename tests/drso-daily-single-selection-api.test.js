@@ -11,7 +11,7 @@ const ids = {
   disponibilidade: "30000000-0000-4000-8000-000000000001",
 };
 
-async function chamarSelecao(acao) {
+async function chamarSelecao(acao, statusAlvo = "EM ATIVIDADE") {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -31,7 +31,10 @@ async function chamarSelecao(acao) {
   globalThis.fetch = async (input) => {
     const url = new URL(String(input));
     const params = url.searchParams;
-    if (url.pathname === "/rest/v1/policiais") return Response.json(usuario);
+    if (url.pathname === "/rest/v1/policiais") {
+      if (params.get("id") === `eq.${ids.policial}`) return Response.json({ id: ids.policial, status: statusAlvo });
+      return Response.json(usuario);
+    }
     if (url.pathname === "/rest/v1/drso_policiais_externos") return Response.json(null);
     if (url.pathname === "/rest/v1/drso_escalas") {
       if (params.has("data_servico")) return Response.json([{ id: ids.conflito, local: "Outra DRSO", horario_inicio: "18:00", horario_fim: "22:00" }]);
@@ -74,6 +77,15 @@ test("API bloqueia segunda escala DRSO do dia por voluntário, disponibilidade e
     const { res, chamadasRpc } = await chamarSelecao(acao);
     assert.equal(res.statusCode, 409, acao);
     assert.match(res.body.error, /já está escalado em outra DRSO nesta data/i, acao);
+    assert.deepEqual(chamadasRpc, [], `${acao} deve bloquear antes da RPC`);
+  }
+});
+
+test("API bloqueia policial transferido na seleção por disponibilidade e inclusão direta", async () => {
+  for (const acao of ["selecionar_disponibilidade", "escalar_diretamente"]) {
+    const { res, chamadasRpc } = await chamarSelecao(acao, "TRANSFERIDO");
+    assert.equal(res.statusCode, 409, acao);
+    assert.match(res.body.error, /transferidos|fora de atividade/i, acao);
     assert.deepEqual(chamadasRpc, [], `${acao} deve bloquear antes da RPC`);
   }
 });

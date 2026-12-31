@@ -2,6 +2,7 @@ import { calcularDashboardMetrics } from "../../src/utils/dashboardMetrics.js";
 import { normalizarRole, respostaErro, supabaseAdmin, usuarioAutenticado } from "./_server.js";
 import { permissaoLicenca } from "../../src/utils/licencasAtestados.js";
 import { calcularIndicadoresLicencas } from "../../src/utils/licencasIndicadores.js";
+import { aplicarFiltroPoliciaisAtivos } from "../../src/utils/efetivoAtual.js";
 
 const ROLES_DASHBOARD = ["master", "p4", "armeiro", "oficial", "p1", "p1_escalante_servico_ordinario", "policial", "permanente", "permanente da guarda", "user"];
 const PERFIS_GESTAO_BANCO_HORAS = ["master", "p1", "oficial"];
@@ -126,7 +127,7 @@ export default async function handler(req, res) {
     if (consultarLicencas) metrics.licencas = await indicadoresLicencas(db, usuario, false);
 
     const tarefas = {};
-    if (consultarEfetivo) tarefas.efetivo = contador(db, "policiais", (query) => query.eq("status", "EM ATIVIDADE"));
+    if (consultarEfetivo) tarefas.efetivo = aplicarFiltroPoliciaisAtivos(contador(db, "policiais"));
     if (consultarBancoHoras) tarefas.banco = contador(db, "banco_horas_solicitacoes", (query) => query.eq("status", "pendente").eq("anexo_submissao_pendente", false));
     if (consultarAnalisePermutas) tarefas.analise = contador(db, "permutas_servico", (query) => query.eq("status", "AGUARDANDO_ANALISE"));
     if (consultarEscala) {

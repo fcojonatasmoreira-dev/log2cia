@@ -1,3 +1,5 @@
+import { policialAtivoOuSemSituacao } from "./efetivoAtual.js";
+
 export function normalizarTextoPolicial(valor) {
   return String(valor ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase("pt-BR").trim();
 }
@@ -98,5 +100,5 @@ export function filtrarPoliciaisSubstitutos(policiais, { usuarioId, busca = "" }
   return filtrarPoliciaisPorBusca(policiais, { busca }).filter((policial) =>
     policial.id !== usuarioId
     && !ehPostoOficial(policial.posto_graduacao)
-    && (!policial.status || policial.status === "EM ATIVIDADE"));
+    && policialAtivoOuSemSituacao(policial));
 }

@@ -87,7 +87,7 @@ export default async function handler(req, res) {
       return respostaErro(
         res,
         409,
-        "Este policial possui vínculos históricos em outros módulos e não pode ser excluído definitivamente. Para inativá-lo sem apagar o histórico, altere o status para AGREGADO; suspenda também a conta pelo Painel Master se precisar bloquear o acesso.",
+        "Este policial possui vínculos históricos em outros módulos e não pode ser excluído definitivamente. Se não pertence mais à unidade, altere a situação para TRANSFERIDO; suspenda também a conta pelo Painel Master se precisar bloquear o acesso.",
       );
     }
     console.error("Erro na API de policiais:", error?.code || "erro_sem_codigo");
