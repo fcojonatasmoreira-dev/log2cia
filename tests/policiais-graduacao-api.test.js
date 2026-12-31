@@ -48,6 +48,52 @@ async function executar({ postoAtual = "1º SARGENTO", body, perfil = "master" }
   }
 }
 
+async function executarExclusao({ perfil = "master", codigoErro = "23503" } = {}) {
+  process.env.SESSION_SECRET = "synthetic-delete-api-test-secret-32-bytes";
+  process.env.SUPABASE_URL = "https://synthetic.invalid";
+  process.env.SUPABASE_SERVICE_ROLE_KEY = "synthetic-only-key";
+  const chamadas = [];
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === "string" ? input : input.url);
+    const method = (init.method || "GET").toUpperCase();
+    chamadas.push({ path: url.pathname, method });
+    if (url.pathname === "/rest/v1/policiais" && method === "GET" && url.searchParams.get("select") === "*") {
+      return Response.json({ id: ATOR_ID, role: perfil, is_master: perfil === "master", auth_version: 0, credencial_provisionada: true, primeiro_acesso: false });
+    }
+    if (url.pathname === "/rest/v1/policiais" && method === "DELETE") {
+      return Response.json({ code: codigoErro, message: "synthetic foreign key restriction" }, { status: 409 });
+    }
+    return Response.json({ message: "synthetic unexpected request" }, { status: 404 });
+  };
+  const token = criarSessao({ id: ATOR_ID, auth_version: 0, role: perfil });
+  const req = { method: "DELETE", headers: { cookie: `log2cia_session=${token}` }, query: { id: ALVO_ID } };
+  const res = resposta();
+  try {
+    await handler(req, res);
+    return { status: res.statusCode, body: res.body, chamadas };
+  } finally {
+    globalThis.fetch = oldFetch;
+    for (const [key, value] of Object.entries(oldEnv)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+}
+
+test("exclusão de policial vinculada retorna conflito e orienta suspensão preservando histórico", async () => {
+  const resultado = await executarExclusao({ perfil: "master" });
+  assert.equal(resultado.status, 409);
+  assert.match(resultado.body.error, /vínculos históricos/);
+  assert.match(resultado.body.error, /AGREGADO/);
+  assert.match(resultado.body.error, /Painel Master/);
+  assert.equal(resultado.chamadas.some((call) => call.method === "DELETE"), true);
+});
+
+test("P1 continua sem autorização para exclusão de policial", async () => {
+  const resultado = await executarExclusao({ perfil: "p1" });
+  assert.equal(resultado.status, 403);
+  assert.equal(resultado.chamadas.some((call) => call.method === "DELETE"), false);
+});
+
 test("promoção de 1º Sargento para Subtenente aceita null e preserva identidade e perfil", async () => {
   const resultado = await executar({ body: {
     posto_graduacao: "SUBTENENTE", numeral: null, matricula: MATRICULA,

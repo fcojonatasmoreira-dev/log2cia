@@ -894,7 +894,22 @@ export default async function handler(req, res) {
         if(error){if(!tabelaAnexoAusente(error))throw error;break;}
         for(const anexo of data||[]){const lista=anexosMovimentacaoPorId.get(anexo.movimentacao_id)||[];lista.push(anexoMovimentacaoPublico(anexo));anexosMovimentacaoPorId.set(anexo.movimentacao_id,lista);}
       }
-      const movimentacoesComAnexos=movimentacoesComFolga.map(item=>({...item,anexos_comprobatorios:anexosMovimentacaoPorId.get(item.id)||[]}));
+      const { data: estornosConcessao, error: erroEstornosConcessao } = idsConcessoesFolga.length
+        ? await db.from("banco_horas_folgas_concessao_estornos").select("movimentacao_id,quantidade_folgas,estornado_por,ocorrido_em,justificativa").in("movimentacao_id", idsConcessoesFolga)
+        : { data: [], error: null };
+      if (erroEstornosConcessao) throw erroEstornosConcessao;
+      const idsEstornadores = [...new Set((estornosConcessao || []).map((item) => item.estornado_por).filter(Boolean))];
+      const { data: estornadores, error: erroEstornadores } = idsEstornadores.length
+        ? await db.from("policiais").select("id,nome_guerra,posto_graduacao").in("id", idsEstornadores)
+        : { data: [], error: null };
+      if (erroEstornadores) throw erroEstornadores;
+      const estornoConcessaoPorId = new Map((estornosConcessao || []).map((item) => [item.movimentacao_id, {
+        quantidade_folgas: item.quantidade_folgas,
+        ocorrido_em: item.ocorrido_em,
+        justificativa: item.justificativa,
+        responsavel: (estornadores || []).find((ator) => ator.id === item.estornado_por) || null,
+      }]));
+      const movimentacoesComAnexos=movimentacoesComFolga.map(item=>({...item,anexos_comprobatorios:anexosMovimentacaoPorId.get(item.id)||[],estorno_concessao:estornoConcessaoPorId.get(item.id)||null}));
 
       const saldo = movimentacoesAtivas.reduce((total, item) => {
         const horas = Number(item.horas || 0);
@@ -961,6 +976,40 @@ export default async function handler(req, res) {
 
       const justificativa = texto(body?.justificativa);
       if (justificativa.length > 2000) return respostaErro(res, 400, "A justificativa deve ter até 2.000 caracteres.");
+      const { data: alvoMovimentacao, error: erroAlvoMovimentacao } = await db
+        .from("banco_horas_movimentacoes")
+        .select("id,tipo")
+        .eq("id", movimentacaoId)
+        .maybeSingle();
+      if (erroAlvoMovimentacao) throw erroAlvoMovimentacao;
+      if (!alvoMovimentacao) return respostaErro(res, 404, "Movimentação não encontrada.");
+
+      if (alvoMovimentacao.tipo === "concessao_folga") {
+        const { data, error } = await db.rpc("estornar_concessao_folga_banco_horas_v1", {
+          p_actor_id: usuario.id,
+          p_actor_role: normalizarRole(usuario),
+          p_movimentacao_id: movimentacaoId,
+          p_justificativa: justificativa || null,
+        });
+        if (error) {
+          if (error.message?.includes("FOLGA_COM_RESERVA_OU_UTILIZACAO")) {
+            return respostaErro(res, 409, "A concessão contém folga reservada, consumida ou sem conciliação histórica. Nenhuma unidade foi alterada.");
+          }
+          if (error.message?.includes("CONCESSAO_FOLGA_JA_ESTORNADA")) {
+            return respostaErro(res, 409, "Esta concessão já foi estornada.");
+          }
+          if (error.message?.includes("CONCESSAO_FOLGA_SEM_UNIDADES_DISPONIVEIS")) {
+            return respostaErro(res, 409, "Esta concessão não possui unidades disponíveis para estorno.");
+          }
+          if (error.message?.includes("MOVIMENTACAO_NAO_E_CONCESSAO_FOLGA")) {
+            return respostaErro(res, 409, "A movimentação mudou de tipo. Atualize a tela e tente novamente.");
+          }
+          throw error;
+        }
+        if (!data) return respostaErro(res, 404, "Movimentação não encontrada.");
+        return res.status(200).json({ ok: true, estornada: true, movimentacao_id: data });
+      }
+
       const { data, error } = await db.rpc("excluir_movimentacao_banco_horas_audit_v1", {
         p_actor_id: usuario.id,
         p_actor_role: normalizarRole(usuario),
@@ -969,6 +1018,9 @@ export default async function handler(req, res) {
       });
 
       if (error) {
+        if (error.message?.includes("CONCESSAO_FOLGA_DEVE_SER_ESTORNADA")) {
+          return respostaErro(res, 409, "Concessões de folga devem ser estornadas para preservar o lançamento e a auditoria.");
+        }
         if (error.message?.includes("FOLGA_COM_RESERVA_OU_UTILIZACAO")) {
           return respostaErro(res, 409, "A concessão possui folga reservada, utilizada ou sem conciliação histórica; a movimentação foi preservada.");
         }
@@ -1487,6 +1539,9 @@ export default async function handler(req, res) {
         });
 
         if (error) {
+          if (error.message?.includes("CONCESSAO_FOLGA_ESTORNADA_IMUTAVEL")) {
+            return respostaErro(res, 409, "Uma concessão estornada é imutável; o lançamento e o saldo histórico foram preservados.");
+          }
           if (error.message?.includes("FOLGA_COM_RESERVA_OU_UTILIZACAO")) {
             return respostaErro(res, 409, "A concessão possui folga reservada, utilizada ou sem conciliação histórica; a movimentação foi preservada.");
           }

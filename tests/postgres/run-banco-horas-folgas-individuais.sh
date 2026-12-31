@@ -110,6 +110,51 @@ podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$
 podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261221_banco_horas_folgas_preflight.sql" >/dev/null
 podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261221_banco_horas_folgas_poscheck.sql" >/dev/null
 podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/tests/postgres/assert-banco-horas-folgas-individuais.sql"
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261231_banco_horas_estorno_concessao_folga_preflight.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261231_banco_horas_estorno_concessao_folga.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/supabase/manual/20261231_banco_horas_estorno_concessao_folga_poscheck.sql" >/dev/null
+podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$root/tests/postgres/assert-banco-horas-estorno-concessao-folga.sql" >/dev/null
+
+podman exec "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c \
+  "INSERT INTO public.banco_horas_movimentacoes(id,policial_id,tipo,horas,quantidade_folgas,descricao,registrado_por) VALUES ('71000000-0000-4000-8000-000000000010','10000000-0000-4000-8000-000000000003','concessao_folga',0,1,'Concessão sintética concorrente','10000000-0000-4000-8000-000000000002')" >/dev/null
+race_estorno="SELECT public.estornar_concessao_folga_banco_horas_v1('10000000-0000-4000-8000-000000000002','p1','71000000-0000-4000-8000-000000000010','corrida sintética')"
+gate_sql="BEGIN; SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('10000000-0000-4000-8000-000000000003')); SELECT pg_catalog.pg_sleep(3); COMMIT"
+podman exec --env PGAPPNAME=bh_estorno_gate "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "$gate_sql" >/dev/null & estorno_gate_pid=$!
+gate_ready=0
+for _ in $(seq 1 30); do
+  gate_state="$(podman exec "$container" psql -U postgres -d postgres -Atqc \
+    "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE application_name='bh_estorno_gate' AND state='active' AND wait_event='PgSleep'")"
+  if [[ "$gate_state" == 1 ]]; then gate_ready=1; break; fi
+  sleep 0.1
+done
+[[ "$gate_ready" == 1 ]] || { echo 'BH_FOLGAS_TEST_FAILED|condition=reversal_race_gate_not_ready'; exit 1; }
+set +e
+podman exec --env PGAPPNAME=bh_estorno_race_a "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "$race_estorno" >/dev/null 2>"$race_a_err" & estorno_a_pid=$!
+podman exec --env PGAPPNAME=bh_estorno_race_b "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "$race_estorno" >/dev/null 2>"$race_b_err" & estorno_b_pid=$!
+both_waiting=0
+for _ in $(seq 1 30); do
+  waiters="$(podman exec "$container" psql -U postgres -d postgres -Atqc \
+    "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE application_name IN ('bh_estorno_race_a','bh_estorno_race_b') AND wait_event_type='Lock' AND wait_event='advisory'")"
+  if [[ "$waiters" == 2 ]]; then both_waiting=1; break; fi
+  sleep 0.1
+done
+if [[ "$both_waiting" != 1 ]]; then
+  kill "$estorno_a_pid" "$estorno_b_pid" 2>/dev/null || true
+  wait "$estorno_a_pid" 2>/dev/null || true
+  wait "$estorno_b_pid" 2>/dev/null || true
+  kill "$estorno_gate_pid" 2>/dev/null || true
+  wait "$estorno_gate_pid" 2>/dev/null || true
+  echo 'BH_FOLGAS_TEST_FAILED|condition=concurrent_reversal_calls_not_overlapped'; exit 1
+fi
+wait "$estorno_a_pid"; estorno_a_status=$?
+wait "$estorno_b_pid"; estorno_b_status=$?
+wait "$estorno_gate_pid"; estorno_gate_status=$?
+set -e
+if [[ "$estorno_gate_status" != 0 ]] \
+  || ! { [[ "$estorno_a_status" == 0 && "$estorno_b_status" != 0 ]] || [[ "$estorno_b_status" == 0 && "$estorno_a_status" != 0 ]]; } \
+  || ! { rg -q 'CONCESSAO_FOLGA_JA_ESTORNADA' "$race_a_err" || rg -q 'CONCESSAO_FOLGA_JA_ESTORNADA' "$race_b_err"; }; then
+  echo 'BH_FOLGAS_TEST_FAILED|condition=concurrent_concession_reversal'; exit 1
+fi
 
 # The guard must reject the legacy path after M2 as well. A SECURITY DEFINER
 # wrapper simulates the service_role API route's privileged insert path.
@@ -204,4 +249,4 @@ podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
 podman exec -i "$container" psql -U postgres -d postgres -v ON_ERROR_STOP=1 \
   < "$root/supabase/manual/20261223_banco_horas_dispensa_carga_turnos_poscheck.sql" >/dev/null
 
-echo 'BH_FOLGAS_POSTGRES17|status=PASS|sequence=dispensa_aplicacao+folgas_individuais+exact_dispensa_hours|turno_A_B_AB=ok|custom_10_6=ok|exact_single_debit=ok|folga_unit_accounting=preserved|network=none|pgdata=tmpfs'
+echo 'BH_FOLGAS_POSTGRES17|status=PASS|sequence=dispensa_aplicacao+folgas_individuais+exact_dispensa_hours+available_grant_reversal|turno_A_B_AB=ok|custom_10_6=ok|exact_single_debit=ok|folga_unit_accounting=preserved|concurrent_reversal=serialized|network=none|pgdata=tmpfs'
