@@ -1,13 +1,15 @@
 export const ESTADOS_PERMUTA = Object.freeze({
   AGUARDANDO_CONFIRMACAO: "AGUARDANDO_CONFIRMACAO",
   AGUARDANDO_ANALISE: "AGUARDANDO_ANALISE",
+  AGUARDANDO_ESCALANTE: "AGUARDANDO_ESCALANTE",
   DEFERIDA: "DEFERIDA",
   INDEFERIDA: "INDEFERIDA",
   CANCELADA: "CANCELADA",
 });
 
 const TRANSICOES_PERMITIDAS = new Map([
-  [ESTADOS_PERMUTA.AGUARDANDO_CONFIRMACAO, new Set([ESTADOS_PERMUTA.AGUARDANDO_ANALISE])],
+  [ESTADOS_PERMUTA.AGUARDANDO_CONFIRMACAO, new Set([ESTADOS_PERMUTA.AGUARDANDO_ANALISE, ESTADOS_PERMUTA.AGUARDANDO_ESCALANTE])],
+  [ESTADOS_PERMUTA.AGUARDANDO_ESCALANTE, new Set([ESTADOS_PERMUTA.AGUARDANDO_ANALISE, ESTADOS_PERMUTA.DEFERIDA, ESTADOS_PERMUTA.CANCELADA])],
   [ESTADOS_PERMUTA.AGUARDANDO_ANALISE, new Set([ESTADOS_PERMUTA.DEFERIDA, ESTADOS_PERMUTA.INDEFERIDA])],
   [ESTADOS_PERMUTA.DEFERIDA, new Set([ESTADOS_PERMUTA.CANCELADA])],
   [ESTADOS_PERMUTA.INDEFERIDA, new Set()],
@@ -40,6 +42,8 @@ export function permissoesPermuta(usuario) {
     consultar_proprias: policial || consultaGeral,
     consultar_geral: consultaGeral,
     decidir: modoAdministrativo && (master || PAPEL_DECISOR.has(role)),
+    operar_fluxo: modoAdministrativo && (master || role === "p1" || role === "p1_escalante_servico_ordinario"),
+    configurar_fluxo: modoAdministrativo && master,
     cancelar_deferida: modoAdministrativo && (master || PAPEL_DECISOR.has(role)),
   };
 }

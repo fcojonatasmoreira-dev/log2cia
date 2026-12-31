@@ -18,18 +18,21 @@ const servicoB = { data: "2026-12-03", turno: "B", horario_inicio: "18:00", hora
 test("policial, P1, Oficial e Master recebem permissões próprias do módulo", () => {
   assert.deepEqual(permissoesPermuta({ role: "policial" }), {
     criar: true, confirmar: true, consultar_proprias: true,
-    consultar_geral: false, decidir: false, cancelar_deferida: false,
+    consultar_geral: false, decidir: false, operar_fluxo: false, configurar_fluxo: false, cancelar_deferida: false,
   });
   assert.deepEqual(permissoesPermuta({ role: "p1" }), {
     criar: false, confirmar: false, consultar_proprias: true,
-    consultar_geral: true, decidir: false, cancelar_deferida: false,
+    consultar_geral: true, decidir: false, operar_fluxo: true, configurar_fluxo: false, cancelar_deferida: false,
   });
   assert.equal(permissoesPermuta({ role: "p1_escalante_servico_ordinario" }).decidir, false);
   assert.equal(permissoesPermuta({ role: "p1_escalante_servico_ordinario" }).consultar_geral, true);
   assert.equal(permissoesPermuta({ role: "oficial" }).consultar_geral, true);
   assert.equal(permissoesPermuta({ role: "oficial" }).decidir, true);
+  assert.equal(permissoesPermuta({ role: "oficial" }).operar_fluxo, false);
+  assert.equal(permissoesPermuta({ role: "p1_escalante_servico_ordinario" }).operar_fluxo, true);
   assert.equal(permissoesPermuta({ role: "master" }).consultar_geral, true);
   assert.equal(permissoesPermuta({ role: "master" }).cancelar_deferida, true);
+  assert.equal(permissoesPermuta({ role: "master" }).configurar_fluxo, true);
   assert.equal(permissoesPermuta({ role: "master" }).criar, false, "Master no modo administrativo não usa ações pessoais");
   assert.equal(permissoesPermuta({ role: "master", is_master: true }).decidir, true);
   assert.equal(permissoesPermuta({ role: "armeiro" }).criar, false);
@@ -37,6 +40,7 @@ test("policial, P1, Oficial e Master recebem permissões próprias do módulo", 
   assert.equal(masterPolicial.criar, true);
   assert.equal(masterPolicial.decidir, false);
   assert.equal(masterPolicial.consultar_geral, false);
+  assert.equal(masterPolicial.configurar_fluxo, false);
 });
 
 test("valida campos básicos do serviço informado sem presumir escala de origem", () => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AlertCircle, ArrowRightLeft, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Clock3, History, MessageSquareText, Plus, RefreshCw, Search, Send, UserRound, X, XCircle } from "lucide-react";
-import { atualizarServicoEscala, cancelarPermuta, confirmarPermuta, criarPermuta, decidirPermuta, editarPermuta, listarCalendariosMini, listarControleEscala, listarPermutas, marcarDispensaAplicadaNaEscala, retificarServicoEscala } from "../services/permutasService";
+import { atualizarServicoEscala, aplicarPermutaDiretoNaEscala, cancelarPermuta, confirmarPermuta, criarPermuta, decidirPermuta, editarPermuta, encaminharPermutaAoOficial, listarCalendariosMini, listarControleEscala, listarPermutas, marcarDispensaAplicadaNaEscala, retificarServicoEscala } from "../services/permutasService";
 import { listarDispensasDeferidasCalendario } from "../services/bancoHorasService";
 import { getPoliciaisPermutas, getPoliciaisPermutasCalendario } from "../services/policiaisService";
 import { calcularIndicadoresCalendario, criarEventosCalendarioCompleto, dataLocalHoje, deslocarData, deslocarReferenciaCalendario, filtrarPermutasDeferidas, obterDiasCalendario } from "../utils/permutasCalendar";
@@ -9,7 +9,7 @@ import { agruparServicosControleEscala, obterPeriodoControleEscala, separarServi
 import { dataHojeFortaleza, dispensaConflitaServico, filtrarDispensasEscala, normalizarBuscaDispensa } from "../utils/bancoHorasDispensasEscala.js";
 import { textoTurnoDispensa } from "../utils/bancoHorasDispensa.js";
 import { filtrarPoliciaisPorBusca, filtrarPoliciaisSubstitutos, formatarIdentificacaoPolicial } from "../utils/hierarquiaPolicial";
-import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala as podeOperarControleEscala, podeRetificarServicoEscala as podeRetificarEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../utils/permutasUi";
+import { agruparFilaEscalante, alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala as podeOperarControleEscala, podeRetificarServicoEscala as podeRetificarEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta, podeOperarFluxoPermuta, situacaoAtualPermuta } from "../utils/permutasUi";
 import DispensasAutorizadasEscala from "../components/DispensasAutorizadasEscala";
 import ControleEscalaSection from "../components/ControleEscalaSection";
 import FilterPanel from "../components/ui/FilterPanel";
@@ -19,6 +19,7 @@ const SERVICO_VAZIO = { data: "", turno: "", horario_inicio: "", horario_fim: ""
 const STATUS = {
   AGUARDANDO_CONFIRMACAO: { label: "Aguardando confirmação", style: "border-amber-200 bg-amber-50 text-amber-800" },
   AGUARDANDO_ANALISE: { label: "Aguardando análise", style: "border-blue-200 bg-blue-50 text-blue-800" },
+  AGUARDANDO_ESCALANTE: { label: "Aguardando Escalante", style: "border-violet-200 bg-violet-50 text-violet-800" },
   DEFERIDA: { label: "Deferida", style: "border-emerald-200 bg-emerald-50 text-emerald-800" },
   INDEFERIDA: { label: "Indeferida", style: "border-rose-200 bg-rose-50 text-rose-800" },
   CANCELADA: { label: "Cancelada", style: "border-slate-200 bg-slate-100 text-slate-700" },
@@ -27,6 +28,8 @@ const EVENTO_HISTORICO = {
   CRIADA: "Solicitação criada",
   MANIFESTACAO: "Serviço informado",
   CONFIRMADA: "Confirmação de participação",
+  ENCAMINHADA_AO_OFICIAL: "Encaminhada para análise do Oficial",
+  APLICADA_DIRETO: "Aplicada diretamente pelo Escalante",
   EDITADA: "Solicitação editada pelo solicitante",
   DEFERIDA: "Deferimento",
   INDEFERIDA: "Indeferimento",
@@ -297,7 +300,7 @@ export default function Permutas({ user }) {
   const podeConsultarGeral = podeConsultarCalendario(user);
   const podeConsultarProprioCalendario = podeConsultarCalendarioProprio(user);
   const controleEscalaSolicitado = new URLSearchParams(location.search).get("visao") === "controle_escala" && podeConsultarGeral;
-  const listagemOperacionalP1 = user?.modo_acesso === "administrativo" && (role === "p1" || role === "p1_escalante_servico_ordinario");
+  const listagemOperacionalP1 = user?.modo_acesso === "administrativo" && (role === "p1" || role === "p1_escalante_servico_ordinario" || isMaster);
   const podeAdministrar = user?.modo_acesso === "administrativo" && (isMaster || role === "oficial");
   const podeAtualizarControleEscala = podeOperarControleEscala(user);
   const podeRetificarServicoEscala = podeRetificarEscala(user);
@@ -376,6 +379,7 @@ export default function Permutas({ user }) {
   const [salvandoRetificacao, setSalvandoRetificacao] = useState(false);
 
   const permutas = contextoPermutasCarregadas === contextoPermutas ? permutasArmazenadas : LISTA_VAZIA;
+  const filaEscalante = useMemo(() => agruparFilaEscalante(permutas), [permutas]);
   const servicosEscala = contextoEscalaCarregado === contextoPermutas ? servicosEscalaArmazenados : LISTA_VAZIA;
   const escalaDoContexto = contextoEscalaCarregado === contextoPermutas;
   const indicadoresEscala = contextoEscalaCarregado === contextoPermutas
@@ -964,10 +968,29 @@ export default function Permutas({ user }) {
     }
   }
 
+  async function executarAcaoFluxo(permuta, acao) {
+    if (!podeOperarFluxoPermuta(user, permuta, acao)) return;
+    limparMensagens();
+    setEnviando(true);
+    try {
+      const resultado = acao === "aplicar"
+        ? await aplicarPermutaDiretoNaEscala(permuta.id)
+        : await encaminharPermutaAoOficial(permuta.id);
+      setPermutas((atuais) => atualizarStatusPermuta(atuais, permuta.id, resultado.status));
+      setSucesso(acao === "aplicar" ? "Permuta aplicada diretamente na escala." : "Permuta encaminhada para análise do Oficial.");
+      setAtualizacaoMiniCalendarios((atual) => atual + 1);
+      await carregar();
+    } catch (error) {
+      setErro(error.message || "Não foi possível atualizar o Fluxo de Permutas.");
+    } finally {
+      setEnviando(false);
+    }
+  }
+
   function renderCartaoPermuta({ item, direcao }) {
     const solicitante = nomePolicial(item.solicitante);
     const destinatario = nomePolicial(item.destinatario);
-    const estado = STATUS[item.status] || { label: item.status || "Situação desconhecida", style: "border-slate-200 bg-slate-100 text-slate-700" };
+    const estado = { ...(STATUS[item.status] || { style: "border-slate-200 bg-slate-100 text-slate-700" }), label: situacaoAtualPermuta(item) };
     const participantes = [
       { id: item.solicitante_id, nome: solicitante, policial: item.solicitante, papel: "Solicitante" },
       { id: item.destinatario_id, nome: destinatario, policial: item.destinatario, papel: "Substituto indicado" },
@@ -1034,6 +1057,7 @@ export default function Permutas({ user }) {
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="font-bold text-slate-900">{item.tipo === "TROCA_RECIPROCA" ? "Troca recíproca" : "Substituição simples"}</h3>
               <span className={`inline-flex rounded-full border px-2.5 py-1 text-[11px] font-bold ${estado.style}`}>{estado.label}</span>
+              <span className="inline-flex rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-600">Fluxo {item.fluxo || 1}</span>
               {aguardaMinhaConfirmacao && <span className="inline-flex rounded-full bg-amber-100 px-2.5 py-1 text-[11px] font-bold text-amber-900">Aguardando sua confirmação</span>}
             </div>
             <p className="mt-1 text-xs text-slate-500">Solicitada em {dataHoraBrasileira(item.criada_em)}</p>
@@ -1162,6 +1186,12 @@ export default function Permutas({ user }) {
             <button type="button" onClick={() => abrirDecisao(item, true)} className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-emerald-700"><Check className="h-4 w-4" /> Deferir</button>
           </div>
         )}
+        {podeOperarFluxoPermuta(user, item, "encaminhar") && (
+          <div className="flex flex-col gap-2 border-t border-slate-100 pt-3 sm:flex-row sm:justify-end">
+            <button type="button" disabled={enviando} onClick={() => executarAcaoFluxo(item, "encaminhar")} className="inline-flex items-center justify-center gap-2 rounded-lg border border-blue-200 px-3.5 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50 disabled:opacity-50"><Send className="h-4 w-4" /> Encaminhar para análise do Oficial</button>
+            <button type="button" disabled={enviando} onClick={() => executarAcaoFluxo(item, "aplicar")} className="inline-flex items-center justify-center gap-2 rounded-lg bg-emerald-600 px-3.5 py-2 text-sm font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"><Check className="h-4 w-4" /> Aplicar na escala</button>
+          </div>
+        )}
         {podeCancelarPermuta(user, item) && item.status === "DEFERIDA" && (
           <div className="flex justify-end border-t border-slate-100 pt-3">
             <button type="button" onClick={() => abrirCancelamento(item)} className="inline-flex items-center justify-center gap-2 rounded-lg border border-rose-300 px-3.5 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-50"><X className="h-4 w-4" /> Cancelar permuta deferida</button>
@@ -1183,6 +1213,14 @@ export default function Permutas({ user }) {
           : <div className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-sm text-slate-500">Nenhuma permuta {direcao === "enviada" ? "enviada" : "recebida"}.</div>}
       </section>
     );
+  }
+
+  function renderSecaoEscalante(titulo, itens) {
+    return <section key={titulo} className="space-y-3">
+      <div className="flex items-center justify-between gap-3"><h3 className="text-sm font-bold uppercase tracking-wide text-slate-700">{titulo}</h3><span className="rounded-full bg-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600">{itens.length}</span></div>
+      {itens.length ? <div className="space-y-3">{itens.map((item) => renderCartaoPermuta({ item, direcao: "administrativa" }))}</div>
+        : <p className="rounded-xl border border-dashed border-slate-300 bg-white p-3 text-sm text-slate-500">Nenhuma permuta nesta situação.</p>}
+    </section>;
   }
 
   async function executarOperacaoEscala(servicoEscala, operacao) {
@@ -1779,9 +1817,15 @@ export default function Permutas({ user }) {
             <h2 className="text-lg font-bold text-slate-900">{listagemOperacionalP1 ? "Acompanhamento de Permutas" : "Solicitações encontradas"}</h2>
             <span className="rounded-full bg-slate-200 px-2.5 py-1 text-xs font-semibold text-slate-600">{permutas.length}</span>
           </div>
-          {permutas.length ? <div className="space-y-3">{permutas.map((item) => renderCartaoPermuta({ item, direcao: "administrativa" }))}</div>
+          {listagemOperacionalP1 ? <div className="space-y-5">
+            {renderSecaoEscalante("Aguardando Escalante", filaEscalante.aguardando_escalante)}
+            {renderSecaoEscalante("Em análise pelo Oficial", filaEscalante.em_analise_oficial)}
+            {renderSecaoEscalante("Deferidas aguardando aplicação", filaEscalante.deferidas_aplicacao)}
+            {renderSecaoEscalante("Indeferidas", filaEscalante.indeferidas)}
+            {renderSecaoEscalante("Aplicadas na escala", filaEscalante.aplicadas)}
+          </div> : permutas.length ? <div className="space-y-3">{permutas.map((item) => renderCartaoPermuta({ item, direcao: "administrativa" }))}</div>
             : erro ? null : <div className="rounded-xl border border-dashed border-slate-300 bg-white p-5 text-sm text-slate-500">Nenhuma permuta encontrada para os filtros selecionados.</div>}
-          {listagemOperacionalP1 && <p className="text-xs text-slate-500">Consulta operacional somente para acompanhamento. Decisões administrativas ficam disponíveis para Oficial e Master.</p>}
+          {listagemOperacionalP1 && <p className="text-xs text-slate-500">P1, P1 escalante e Master podem encaminhar ou aplicar solicitações do Fluxo 2. O Oficial e Master podem registrar deferimento ou indeferimento.</p>}
         </section>
       ) : (
         <div className="space-y-6">

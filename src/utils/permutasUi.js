@@ -23,7 +23,9 @@ export function montarLinhaTempoPermuta(permuta) {
       ocorrido_em: evento.ocorrido_em || null,
       situacao: evento.tipo_evento === "INDEFERIDA" ? "indeferida" : "concluida",
     }));
-  if (!eventosDecisao.length && ["DEFERIDA", "INDEFERIDA"].includes(status)) {
+  const aplicacaoDireta = historico.find((evento) => evento.tipo_evento === "APLICADA_DIRETO");
+  const encaminhamentoOficial = historico.find((evento) => evento.tipo_evento === "ENCAMINHADA_AO_OFICIAL");
+  if (!eventosDecisao.length && ["DEFERIDA", "INDEFERIDA"].includes(status) && !aplicacaoDireta) {
     eventosDecisao.push({
       id: `decisao-${status}`,
       tipo: status,
@@ -77,7 +79,21 @@ export function montarLinhaTempoPermuta(permuta) {
     });
   }
 
+  const fluxoSimplificado = Number(permuta.fluxo) === 2;
+  if (fluxoSimplificado) {
+    const eventoEscalante = aplicacaoDireta || encaminhamentoOficial;
+    etapas.push({
+      id: "analise-escalante",
+      tipo: "ANALISE_ESCALANTE",
+      titulo: "Análise do Escalante",
+      responsavel: nomeAtor(eventoEscalante),
+      ocorrido_em: eventoEscalante?.ocorrido_em || null,
+      situacao: eventoEscalante ? "concluida" : status === "AGUARDANDO_ESCALANTE" ? "atual" : "futura",
+    });
+  }
   const decisao = [...eventosDecisao].sort((a, b) => String(a.ocorrido_em || "").localeCompare(String(b.ocorrido_em || ""))).at(-1);
+  const etapaOficialNecessaria = !fluxoSimplificado || Boolean(encaminhamentoOficial || decisao);
+  if (!etapaOficialNecessaria) return etapas;
   if (decisao) {
     etapas.push({
       id: "analise",
@@ -122,6 +138,14 @@ export function podeAtualizarControleEscala(usuario) {
   return usuario?.modo_acesso !== "policial" && (usuario?.is_master === true || ["p1", "p1_escalante_servico_ordinario", "master"].includes(role));
 }
 
+export function podeOperarFluxoPermuta(usuario, permuta, acao) {
+  const role = String(usuario?.role || "").trim().toLowerCase();
+  const autorizado = usuario?.is_master === true || ["master", "p1", "p1_escalante_servico_ordinario"].includes(role);
+  return usuario?.modo_acesso !== "policial" && autorizado
+    && Number(permuta?.fluxo) === 2 && permuta?.status === "AGUARDANDO_ESCALANTE"
+    && ["encaminhar", "aplicar"].includes(acao);
+}
+
 export function podeRetificarServicoEscala(usuario) {
   const role = String(usuario?.role || "").trim().toLowerCase();
   return usuario?.modo_acesso === "administrativo"
@@ -159,4 +183,30 @@ export function podeCancelarPermuta(usuario, permuta) {
 
 export function atualizarStatusPermuta(permutas, permutaId, status) {
   return permutas.map((permuta) => permuta.id === permutaId ? { ...permuta, status } : permuta);
+}
+
+export function situacaoAtualPermuta(permuta) {
+  if (permuta?.status === "AGUARDANDO_ESCALANTE") return "Aguardando Escalante";
+  if (permuta?.status === "AGUARDANDO_ANALISE") return permuta.fluxo === 2 ? "Em análise pelo Oficial" : "Aguardando análise";
+  if (permuta?.status === "DEFERIDA") {
+    const escalas = permuta.controle_escala || [];
+    return escalas.length > 0 && escalas.every((item) => item.situacao === "APLICADA_NA_ESCALA")
+      ? "Aplicada na escala"
+      : "Deferida aguardando aplicação";
+  }
+  if (permuta?.status === "INDEFERIDA") return "Indeferida";
+  if (permuta?.status === "AGUARDANDO_CONFIRMACAO") return "Aguardando confirmação";
+  if (permuta?.status === "CANCELADA") return "Cancelada";
+  return permuta?.status || "Situação desconhecida";
+}
+
+export function agruparFilaEscalante(permutas = []) {
+  const deferidas = permutas.filter((item) => item.status === "DEFERIDA");
+  return {
+    aguardando_escalante: permutas.filter((item) => item.status === "AGUARDANDO_ESCALANTE"),
+    em_analise_oficial: permutas.filter((item) => item.status === "AGUARDANDO_ANALISE"),
+    deferidas_aplicacao: deferidas.filter((item) => !(item.controle_escala || []).length || (item.controle_escala || []).some((escala) => escala.situacao !== "APLICADA_NA_ESCALA")),
+    indeferidas: permutas.filter((item) => item.status === "INDEFERIDA"),
+    aplicadas: deferidas.filter((item) => (item.controle_escala || []).length > 0 && (item.controle_escala || []).every((escala) => escala.situacao === "APLICADA_NA_ESCALA")),
+  };
 }

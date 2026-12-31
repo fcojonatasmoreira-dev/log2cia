@@ -27,6 +27,14 @@ export function listarPermutas({ policial_id, status, tipo, participacao, data_i
   return request({}, parametros ? `${API}?${parametros}` : API);
 }
 
+export function listarConfiguracaoFluxoPermutas() {
+  return request({}, `${API}?configuracao_fluxo=1`);
+}
+
+export function configurarFluxoPermutas(fluxo) {
+  return request({ method: "POST", body: JSON.stringify({ acao: "configurar_fluxo", fluxo }) });
+}
+
 export async function listarCalendariosMini(policialIds, data_inicio, data_fim) {
   const ids = [...new Set((policialIds || []).filter(Boolean))];
   const lotes = [];
@@ -89,6 +97,14 @@ export function decidirPermuta(permuta_id, deferir, servicos_conferidos, mensage
       mensagem_policial_2: mensagens.mensagem_policial_2 || "",
     }),
   });
+}
+
+export function encaminharPermutaAoOficial(permuta_id) {
+  return request({ method: "POST", body: JSON.stringify({ acao: "encaminhar_ao_oficial", permuta_id }) });
+}
+
+export function aplicarPermutaDiretoNaEscala(permuta_id) {
+  return request({ method: "POST", body: JSON.stringify({ acao: "aplicar_fluxo_direto", permuta_id }) });
 }
 
 export function cancelarPermuta(permuta_id, justificativa = "") {

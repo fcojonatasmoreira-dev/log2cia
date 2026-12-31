@@ -13,6 +13,7 @@ import {
   ShieldOff,
 } from "lucide-react";
 import { administrarConta, listarGestaoCredenciais, resetarCredencial } from "../services/credenciaisService";
+import { configurarFluxoPermutas, listarConfiguracaoFluxoPermutas } from "../services/permutasService";
 import { listarPresencas } from "../services/presencaService";
 import { filtrarPresencas } from "../utils/presenca";
 import { filtrarUsuariosMaster, situacaoCredencialUsuario } from "../utils/painelMaster";
@@ -22,6 +23,13 @@ const ROLES_GESTAO = ["master", "p4", "armeiro", "oficial", "p1", "p1_escalante_
 
 export default function PainelMaster({ user }) {
   const navigate = useNavigate();
+  const isMaster = String(user?.role || "").trim().toLowerCase() === "master" || user?.is_master === true;
+  const [configuracaoFluxo, setConfiguracaoFluxo] = useState(null);
+  const [fluxoSelecionado, setFluxoSelecionado] = useState("1");
+  const [carregandoFluxo, setCarregandoFluxo] = useState(true);
+  const [salvandoFluxo, setSalvandoFluxo] = useState(false);
+  const [erroFluxo, setErroFluxo] = useState("");
+  const [sucessoFluxo, setSucessoFluxo] = useState("");
   const [modalOperador, setModalOperador] = useState(false);
 
   // Estados para o formulário de Cadastro de Operador
@@ -111,6 +119,39 @@ export default function PainelMaster({ user }) {
     const agendamento = window.setTimeout(() => { void carregarPresencas(true); }, 0);
     return () => window.clearTimeout(agendamento);
   }, [carregarPresencas]);
+
+  const carregarFluxoPermutas = async () => {
+    setCarregandoFluxo(true);
+    setErroFluxo("");
+    try {
+      const resultado = await listarConfiguracaoFluxoPermutas();
+      setConfiguracaoFluxo(resultado.configuracao || null);
+      setFluxoSelecionado(String(resultado.configuracao?.fluxo || 1));
+    } catch (error) {
+      setErroFluxo(error.message || "Não foi possível carregar o Fluxo de Permutas.");
+    } finally {
+      setCarregandoFluxo(false);
+    }
+  };
+
+  useEffect(() => {
+    if (isMaster && user?.modo_acesso === "administrativo") void carregarFluxoPermutas();
+  }, [isMaster, user?.modo_acesso]);
+
+  const salvarFluxoPermutas = async () => {
+    setSalvandoFluxo(true);
+    setErroFluxo("");
+    setSucessoFluxo("");
+    try {
+      await configurarFluxoPermutas(Number(fluxoSelecionado));
+      await carregarFluxoPermutas();
+      setSucessoFluxo("Fluxo de Permutas atualizado.");
+    } catch (error) {
+      setErroFluxo(error.message || "Não foi possível atualizar o Fluxo de Permutas.");
+    } finally {
+      setSalvandoFluxo(false);
+    }
+  };
 
   const usuariosFiltrados = useMemo(() => {
     return filtrarUsuariosMaster(usuarios, {
@@ -286,6 +327,18 @@ export default function PainelMaster({ user }) {
         </button>
         </div>
       </div>
+
+      {isMaster && user?.modo_acesso === "administrativo" && <section aria-labelledby="titulo-fluxo-permutas" className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div><h2 id="titulo-fluxo-permutas" className="text-lg font-bold text-slate-800">Fluxo de Permutas</h2><p className="mt-1 text-sm text-slate-500">A opção escolhida será registrada em cada nova solicitação. Permutas existentes preservam o fluxo recebido na criação.</p></div>
+        {carregandoFluxo ? <p role="status" className="text-sm text-slate-500">Carregando configuração…</p> : <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+          <label className="grid gap-1 text-sm font-semibold text-slate-700">Fluxo de Permutas<select aria-label="Fluxo de Permutas" value={fluxoSelecionado} onChange={(evento) => setFluxoSelecionado(evento.target.value)} className="min-h-11 rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal"><option value="1">Fluxo 1 — Análise obrigatória do Oficial</option><option value="2">Fluxo 2 — Encaminhamento direto ao Escalante</option></select></label>
+          <button type="button" onClick={() => void salvarFluxoPermutas()} disabled={salvandoFluxo || String(configuracaoFluxo?.fluxo || 1) === fluxoSelecionado} className="min-h-11 rounded-lg bg-blue-700 px-4 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{salvandoFluxo ? "Salvando…" : "Salvar fluxo"}</button>
+        </div>}
+        {configuracaoFluxo?.alterado_por && <p className="text-xs text-slate-500">Última alteração: {configuracaoFluxo.responsavel ? [configuracaoFluxo.responsavel.posto_graduacao, configuracaoFluxo.responsavel.numeral, configuracaoFluxo.responsavel.nome_guerra || configuracaoFluxo.responsavel.nome_completo].filter(Boolean).join(" ") : "Master"} · {new Date(configuracaoFluxo.alterado_em).toLocaleString("pt-BR")}</p>}
+        {!configuracaoFluxo?.alterado_por && <p className="text-xs text-slate-500">Fluxo 1 definido como padrão inicial; ainda não houve alteração administrativa.</p>}
+        {erroFluxo && <p role="alert" className="text-sm text-rose-700">{erroFluxo}</p>}
+        {sucessoFluxo && <p role="status" className="text-sm text-emerald-700">{sucessoFluxo}</p>}
+      </section>}
 
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
