@@ -466,7 +466,7 @@ async function listar(db, usuario, res, query = {}) {
   const filtroTipo = texto(query.tipo);
   if (filtroTipo && !["SUBSTITUICAO_SIMPLES", "TROCA_RECIPROCA"].includes(filtroTipo)) return respostaErro(res, 400, "Filtro de tipo inválido.");
   const filtroStatus = texto(query.status);
-  if (filtroStatus && !["AGUARDANDO_CONFIRMACAO", "AGUARDANDO_ANALISE", "DEFERIDA", "INDEFERIDA", "CANCELADA"].includes(filtroStatus)) return respostaErro(res, 400, "Filtro de situação inválido.");
+  if (filtroStatus && !["AGUARDANDO_CONFIRMACAO", "AGUARDANDO_ANALISE", "AGUARDANDO_ESCALANTE", "DEFERIDA", "INDEFERIDA", "CANCELADA"].includes(filtroStatus)) return respostaErro(res, 400, "Filtro de situação inválido.");
   const dataInicio = texto(query.data_inicio);
   const dataFim = texto(query.data_fim);
   if (Boolean(dataInicio) !== Boolean(dataFim)) return respostaErro(res, 400, "Informe o início e o fim do período.");
@@ -586,6 +586,29 @@ async function listar(db, usuario, res, query = {}) {
 async function executarAcao(db, usuario, body, res) {
   const acao = texto(body?.acao);
   const permissoes = permissoesPermuta(usuario);
+  if (acao === "configurar_fluxo") {
+    if (!permissoes.configurar_fluxo) return respostaErro(res, 403, "Somente Master no modo Administrativo pode alterar o Fluxo de Permutas.");
+    const fluxo = Number(body.fluxo);
+    if (![1, 2].includes(fluxo)) return respostaErro(res, 400, "Selecione um fluxo de Permutas válido.");
+    const { data, error } = await db.rpc("permutas_fluxo_configurar_v1", { p_fluxo: fluxo, p_ator_id: usuario.id });
+    if (error) throw error;
+    return res.status(200).json({ fluxo: data });
+  }
+  if (["encaminhar_ao_oficial", "aplicar_fluxo_direto"].includes(acao)) {
+    if (!permissoes.operar_fluxo) return respostaErro(res, 403, "Somente P1, P1 escalante ou Master no modo Administrativo pode operar o Fluxo 2.");
+    const permutaId = texto(body.permuta_id);
+    if (!UUID_VALIDO.test(permutaId)) return respostaErro(res, 400, "Identificador da permuta inválido.");
+    const rpc = acao === "encaminhar_ao_oficial" ? "permutas_fluxo_encaminhar_v1" : "permutas_fluxo_aplicar_direto_v1";
+    const { data, error } = await db.rpc(rpc, { p_permuta_id: permutaId, p_ator_id: usuario.id });
+    if (error) {
+      if (error.code === "42501") return respostaErro(res, 403, "Seu perfil não pode operar esta permuta.");
+      if (error.code === "P0002") return respostaErro(res, 404, "Permuta não encontrada.");
+      if (["40001", "23505"].includes(error.code)) return respostaErro(res, 409, "A permuta mudou ou já foi processada. Atualize a lista.");
+      if (error.code === "22023") return respostaErro(res, 409, "A permuta não está em uma situação compatível com esta ação.");
+      throw error;
+    }
+    return res.status(200).json({ id: permutaId, status: data });
+  }
   if (acao === "controle_escala") {
     const role = String(usuario.role || "").trim().toLowerCase();
     const master = role === "master" || usuario.is_master === true;
@@ -845,7 +868,7 @@ async function executarAcao(db, usuario, body, res) {
     if (erroPermuta) throw erroPermuta;
     if (!permuta) return respostaErro(res, 404, "Permuta não encontrada.");
     const cancelamentoSolicitante = permissoes.criar && usuario.id === permuta.solicitante_id
-      && ["AGUARDANDO_CONFIRMACAO", "AGUARDANDO_ANALISE"].includes(permuta.status);
+      && ["AGUARDANDO_CONFIRMACAO", "AGUARDANDO_ANALISE", "AGUARDANDO_ESCALANTE"].includes(permuta.status);
     const cancelamentoAdministrativo = permissoes.cancelar_deferida && permuta.status === "DEFERIDA";
     if (!cancelamentoSolicitante && !cancelamentoAdministrativo) {
       return respostaErro(res, 403, "Você não pode cancelar esta permuta ou situação.");
@@ -871,6 +894,13 @@ export default async function handler(req, res) {
     if (!permissoes.criar && !permissoes.consultar_geral) return respostaErro(res, 403, "Seu perfil não tem acesso ao módulo de Permutas.");
     const db = supabaseAdmin();
     if (req.method === "GET") {
+      if (req.query?.configuracao_fluxo === "1") {
+        if (!permissoes.configurar_fluxo) return respostaErro(res, 403, "Somente Master no modo Administrativo pode consultar a configuração do Fluxo de Permutas.");
+        const { data: configuracao, error } = await db.from("permutas_fluxo_configuracao").select("fluxo,alterado_por,alterado_em").eq("singleton", true).maybeSingle();
+        if (error) throw error;
+        const responsavel = configuracao?.alterado_por ? (await db.from("policiais").select("id,nome_completo,nome_guerra,posto_graduacao,numeral").eq("id", configuracao.alterado_por).maybeSingle()).data : null;
+        return res.status(200).json({ configuracao: configuracao ? { ...configuracao, responsavel } : { fluxo: 1, alterado_por: null, alterado_em: null, responsavel: null } });
+      }
       if (req.query?.controle_escala === "1") return await listarControleEscala(db, usuario, res, req.query);
       if (req.query?.calendario === "mini") return await listarCalendariosMini(db, usuario, res, req.query);
       return await listar(db, usuario, res, req.query);

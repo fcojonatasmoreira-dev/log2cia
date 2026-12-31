@@ -82,6 +82,11 @@ async function executar({ role, modo = null, body, actorId = ATOR_ID, permutaInf
         aplicacao_escala_por: actorId, aplicacao_escala_em: "2026-11-22T13:00:00Z",
       });
       if (url.pathname.endsWith("permutas_servico_criar_v1")) return Response.json(PERMUTA_ID);
+      if (url.pathname.endsWith("permutas_fluxo_configurar_v1")) return Response.json(JSON.parse(init.body).p_fluxo);
+      if (url.pathname.endsWith("permutas_fluxo_encaminhar_v1") && erroRpc) return Response.json(erroRpc, { status: 409 });
+      if (url.pathname.endsWith("permutas_fluxo_aplicar_direto_v1") && erroRpc) return Response.json(erroRpc, { status: 409 });
+      if (url.pathname.endsWith("permutas_fluxo_encaminhar_v1")) return Response.json("AGUARDANDO_ANALISE");
+      if (url.pathname.endsWith("permutas_fluxo_aplicar_direto_v1")) return Response.json("DEFERIDA");
       if (url.pathname.endsWith("permutas_servico_escala_atualizar_v1")) return Response.json("APLICADA_NA_ESCALA");
       if (url.pathname.endsWith("permutas_servico_escala_retificar_v1")) return Response.json({ data_servico: "2026-12-30", turno: "B", horario_inicio: "20:00:00", horario_fim: "06:00:00" });
       if (url.pathname.endsWith("permutas_servico_confirmar_v1") && erroRpc) return Response.json(erroRpc, { status: 409 });
@@ -173,6 +178,52 @@ test("ações pessoais e administrativas de Permutas obedecem ao modo assinado",
   } });
   assert.equal(policialDecidir.status, 403);
   assert.equal(policialDecidir.chamadas.some((item) => item.path.endsWith("permutas_servico_decidir_v2")), false);
+});
+
+test("somente Master no modo Administrativo pode alterar Fluxo de Permutas", async () => {
+  const proibido = await executar({ role: "p1", body: { acao: "configurar_fluxo", fluxo: 2 } });
+  assert.equal(proibido.status, 403);
+  assert.equal(proibido.chamadas.some((item) => item.path.endsWith("permutas_fluxo_configurar_v1")), false);
+
+  const modoPolicial = await executar({ role: "master", modo: "policial", body: { acao: "configurar_fluxo", fluxo: 2 } });
+  assert.equal(modoPolicial.status, 403);
+  assert.equal(modoPolicial.chamadas.some((item) => item.path.endsWith("permutas_fluxo_configurar_v1")), false);
+
+  const master = await executar({ role: "master", body: { acao: "configurar_fluxo", fluxo: 2 } });
+  assert.equal(master.status, 200);
+  assert.equal(master.body.fluxo, 2);
+  const rpc = master.chamadas.find((item) => item.path.endsWith("permutas_fluxo_configurar_v1"));
+  assert.deepEqual(rpc.body, { p_fluxo: 2, p_ator_id: ATOR_ID });
+
+  const invalido = await executar({ role: "master", body: { acao: "configurar_fluxo", fluxo: 3 } });
+  assert.equal(invalido.status, 400);
+  assert.equal(invalido.chamadas.some((item) => item.path.endsWith("permutas_fluxo_configurar_v1")), false);
+});
+
+test("Fluxo 2 permite encaminhar ou aplicar somente aos P1, P1 escalante e Master administrativos", async () => {
+  for (const role of ["p1", "p1_escalante_servico_ordinario", "master"]) {
+    for (const [acao, rpc, status] of [
+      ["encaminhar_ao_oficial", "permutas_fluxo_encaminhar_v1", "AGUARDANDO_ANALISE"],
+      ["aplicar_fluxo_direto", "permutas_fluxo_aplicar_direto_v1", "DEFERIDA"],
+    ]) {
+      const resultado = await executar({ role, body: { acao, permuta_id: PERMUTA_ID, ator_id: QUARTO_ID } });
+      assert.equal(resultado.status, 200);
+      assert.equal(resultado.body.status, status);
+      const chamada = resultado.chamadas.find((item) => item.path.endsWith(rpc));
+      assert.deepEqual(chamada.body, { p_permuta_id: PERMUTA_ID, p_ator_id: ATOR_ID });
+    }
+  }
+  for (const { role, modo } of [
+    { role: "policial", modo: "policial" }, { role: "oficial" },
+    { role: "p1", modo: "policial" }, { role: "p4" },
+  ]) {
+    const resultado = await executar({ role, modo, body: { acao: "aplicar_fluxo_direto", permuta_id: PERMUTA_ID } });
+    assert.equal(resultado.status, 403);
+    assert.equal(resultado.chamadas.some((item) => item.path.endsWith("permutas_fluxo_aplicar_direto_v1")), false);
+  }
+  const corrida = await executar({ role: "p1", body: { acao: "aplicar_fluxo_direto", permuta_id: PERMUTA_ID }, erroRpc: { code: "40001", message: "A permuta não está aguardando aplicação direta pelo Escalante." } });
+  assert.equal(corrida.status, 409);
+  assert.match(corrida.body.error, /mudou ou já foi processada/);
 });
 
 async function executarListagem({ role = "oficial", query = {}, calendarioGrande = false, actorId = ATOR_ID, controleEscalaFixture = false, unidadePerfil = "15ª CIPM", reservasFolgaTeste = [], unidadesFolgaTeste = [], movimentacoesFolgaTeste = [] } = {}) {

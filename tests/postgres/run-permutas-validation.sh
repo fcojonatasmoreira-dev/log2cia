@@ -95,6 +95,9 @@ psql_db "$banco" < "$raiz/supabase/manual/20261125_permutas_notificacoes_reconci
 psql_db "$banco" < "$raiz/tests/postgres/assert-notificacoes-reconciliacao-indice-parcial.sql"
 psql_db "$banco" < "$raiz/supabase/manual/20261223_permutas_retificacao_servico.sql"
 psql_db "$banco" < "$raiz/tests/postgres/assert-permutas-retificacao.sql"
+psql_db "$banco" < "$raiz/tests/postgres/preflight-permutas-dois-fluxos.sql"
+psql_db "$banco" < "$raiz/supabase/manual/20270101_permutas_dois_fluxos.sql"
+psql_db "$banco" < "$raiz/tests/postgres/assert-permutas-dois-fluxos.sql"
 psql_db "$banco" -c "insert into public.permutas_servico (id,tipo,status,solicitante_id,destinatario_id,motivo) values ('90000000-0000-4000-8000-000000000008','SUBSTITUICAO_SIMPLES','DEFERIDA','10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','corrida de concorrência'); insert into public.permutas_servico_manifestacoes (id,permuta_id,policial_id,substituto_id,data_servico,turno,horario_inicio,horario_fim,descricao) values ('91000000-0000-4000-8000-000000000008','90000000-0000-4000-8000-000000000008','10000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','2028-01-01','A','08:00','16:00','corrida de concorrência'); insert into public.permutas_servico_escala (manifestacao_id,permuta_id) values ('91000000-0000-4000-8000-000000000008','90000000-0000-4000-8000-000000000008');"
 
 # A retificação e a aplicação disputam a mesma linha de escala. Se a aplicação

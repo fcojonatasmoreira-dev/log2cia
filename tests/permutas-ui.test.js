@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala, podeRetificarServicoEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta } from "../src/utils/permutasUi.js";
+import { agruparFilaEscalante, alternarEstadoLinhaPermuta, atualizarStatusPermuta, formatarIdentificacaoPermuta, montarLinhaTempoPermuta, obterIdsMiniCalendariosAbertos, podeAtualizarControleEscala, podeRetificarServicoEscala, podeCancelarPermuta, podeConsultarCalendario, podeConsultarCalendarioProprio, podeDecidirPermuta, podeOperarFluxoPermuta, situacaoAtualPermuta } from "../src/utils/permutasUi.js";
 
 const fontePermutas = readFileSync(new URL("../src/pages/Permutas.jsx", import.meta.url), "utf8");
 const fonteDispensasEscala = readFileSync(new URL("../src/components/DispensasAutorizadasEscala.jsx", import.meta.url), "utf8");
@@ -57,6 +57,48 @@ test("linha do tempo destaca indeferimento registrado em vermelho sem confundi-l
   const indeferimento = etapas.find((etapa) => etapa.tipo === "INDEFERIDA");
   assert.equal(indeferimento?.situacao, "indeferida");
   assert.equal(indeferimento?.ocorrido_em, null);
+});
+
+test("fluxo 2 separa as cinco situações operacionais do painel do Escalante", () => {
+  const permutas = [
+    { id: "a", fluxo: 2, status: "AGUARDANDO_ESCALANTE" },
+    { id: "b", fluxo: 2, status: "AGUARDANDO_ANALISE" },
+    { id: "c", fluxo: 2, status: "DEFERIDA", controle_escala: [{ situacao: "PENDENTE_NA_ESCALA" }] },
+    { id: "d", fluxo: 2, status: "INDEFERIDA" },
+    { id: "e", fluxo: 2, status: "DEFERIDA", controle_escala: [{ situacao: "APLICADA_NA_ESCALA" }] },
+  ];
+  const filas = agruparFilaEscalante(permutas);
+  assert.deepEqual(Object.values(filas).map((fila) => fila.length), [1, 1, 1, 1, 1]);
+  assert.deepEqual(permutas.map(situacaoAtualPermuta), [
+    "Aguardando Escalante", "Em análise pelo Oficial", "Deferida aguardando aplicação", "Indeferida", "Aplicada na escala",
+  ]);
+});
+
+test("ações do Fluxo 2 ficam restritas ao P1, P1 escalante e Master na etapa do Escalante", () => {
+  const aguardando = { fluxo: 2, status: "AGUARDANDO_ESCALANTE" };
+  for (const usuario of [
+    { role: "p1", modo_acesso: "administrativo" },
+    { role: "p1_escalante_servico_ordinario", modo_acesso: "administrativo" },
+    { role: "master", modo_acesso: "administrativo" },
+  ]) {
+    assert.equal(podeOperarFluxoPermuta(usuario, aguardando, "encaminhar"), true);
+    assert.equal(podeOperarFluxoPermuta(usuario, aguardando, "aplicar"), true);
+  }
+  for (const [usuario, permuta] of [
+    [{ role: "policial", modo_acesso: "policial" }, aguardando],
+    [{ role: "oficial", modo_acesso: "administrativo" }, aguardando],
+    [{ role: "p1", modo_acesso: "administrativo" }, { fluxo: 1, status: "AGUARDANDO_ESCALANTE" }],
+    [{ role: "p1", modo_acesso: "administrativo" }, { fluxo: 2, status: "AGUARDANDO_ANALISE" }],
+    [{ role: "p1", modo_acesso: "administrativo" }, { fluxo: 2, status: "INDEFERIDA" }],
+  ]) assert.equal(podeOperarFluxoPermuta(usuario, permuta, "aplicar"), false);
+});
+
+test("linha do tempo do Fluxo 2 não cria análise do Oficial antes do encaminhamento", () => {
+  const aguardandoEscalante = montarLinhaTempoPermuta({ fluxo: 2, status: "AGUARDANDO_ESCALANTE", historico: [], confirmacoes: [] });
+  assert.ok(aguardandoEscalante.some((etapa) => etapa.titulo === "Análise do Escalante" && etapa.situacao === "atual"));
+  assert.ok(!aguardandoEscalante.some((etapa) => etapa.titulo === "Análise do Oficial"));
+  const encaminhada = montarLinhaTempoPermuta({ fluxo: 2, status: "AGUARDANDO_ANALISE", historico: [{ tipo_evento: "ENCAMINHADA_AO_OFICIAL", ator: { nome_guerra: "P1" }, ocorrido_em: "2027-01-01T10:00:00Z" }], confirmacoes: [] });
+  assert.ok(encaminhada.some((etapa) => etapa.titulo === "Análise do Oficial" && etapa.situacao === "atual"));
 });
 
 test("diálogo de confirmação expõe erros e explica por que a confirmação está desabilitada", () => {
@@ -152,6 +194,9 @@ test("cards de Permutas iniciam recolhidos por ID e resumem participantes, servi
   for (const marker of ["LinhaTempoPermuta", "motivo", "Confirmar minha participação", "abrirDecisao(item", "abrirCancelamento(item"]) {
     assert.ok(fontePermutas.includes(marker), `detalhe ou ação existente ausente: ${marker}`);
   }
+  assert.match(fontePermutas, /Encaminhar para análise do Oficial/);
+  assert.match(fontePermutas, /Aplicar na escala/);
+  assert.match(fontePermutas, /podeOperarFluxoPermuta\(user, item, "encaminhar"\)/);
 });
 
 test("cards do Controle de Escala iniciam recolhidos e mantêm ações nos detalhes individuais", () => {
