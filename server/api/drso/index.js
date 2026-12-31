@@ -310,19 +310,19 @@ export default async function handler(req, res) {
       ]);
       if (erroDisponibilidade) throw erroDisponibilidade;
       if (erroEscala) throw erroEscala;
-      if (disponibilidade?.policial_id) {
-        const { data: policial, error: erroPolicial } = await db.from("policiais")
-          .select("id,status").eq("id", disponibilidade.policial_id).maybeSingle();
-        if (erroPolicial) throw erroPolicial;
-        if (!policialElegivelParaNovaOperacao(policial)) {
-          return respostaErro(res, 409, "Policiais transferidos ou fora de atividade não podem ser selecionados para novas escalas DRSO.");
-        }
+      const [policialAlvo, conflito] = await Promise.all([
+        disponibilidade?.policial_id
+          ? db.from("policiais").select("id,status").eq("id", disponibilidade.policial_id).maybeSingle()
+          : Promise.resolve({ data: null, error: null }),
+        disponibilidade && escala
+          ? verificarConflitoNoDia(db, escala.data_servico, disponibilidade.policial_externo_id || disponibilidade.policial_id, body.escala_id, Boolean(disponibilidade.policial_externo_id))
+          : Promise.resolve(null),
+      ]);
+      if (policialAlvo.error) throw policialAlvo.error;
+      if (disponibilidade?.policial_id && !policialElegivelParaNovaOperacao(policialAlvo.data)) {
+        return respostaErro(res, 409, "Policiais transferidos ou fora de atividade não podem ser selecionados para novas escalas DRSO.");
       }
-      if (disponibilidade && escala) {
-        const policialId = disponibilidade.policial_externo_id || disponibilidade.policial_id;
-        const conflito = await verificarConflitoNoDia(db, escala.data_servico, policialId, body.escala_id, Boolean(disponibilidade.policial_externo_id));
-        if (conflito) return respostaErro(res, 409, conflito);
-      }
+      if (conflito) return respostaErro(res, 409, conflito);
       const { data, error } = await db.rpc("selecionar_drso_disponibilidade_v1", {
         p_disponibilidade_id: body.disponibilidade_id,
         p_escala_id: body.escala_id,
@@ -693,17 +693,17 @@ export default async function handler(req, res) {
     if (acao === "selecionar_voluntario") {
       if (!gestor) return respostaErro(res, 403, "Somente um escalante autorizado pode selecionar voluntários.");
       const escalaId = txt(body.escala_id), policialId = txt(body.policial_id), selecionar = body.selecionar === true;
-      const { data, error } = await db.from("drso_voluntarios").select("id,policial_id,policial_externo_id").eq("escala_id",escalaId).or(`policial_id.eq.${policialId},policial_externo_id.eq.${policialId}`).maybeSingle();
+      const [{ data, error }, { data: escala, error: erroEscala }] = await Promise.all([
+        db.from("drso_voluntarios").select("id,policial_id,policial_externo_id").eq("escala_id",escalaId).or(`policial_id.eq.${policialId},policial_externo_id.eq.${policialId}`).maybeSingle(),
+        selecionar ? db.from("drso_escalas").select("data_servico").eq("id", escalaId).maybeSingle() : Promise.resolve({ data: null, error: null }),
+      ]);
       if (error) throw error;
+      if (erroEscala) throw erroEscala;
       if (!data) return respostaErro(res,404,"Voluntário não encontrado para seleção manual.");
-      if (selecionar) {
-        const { data: escala, error: erroEscala } = await db.from("drso_escalas").select("data_servico").eq("id", escalaId).maybeSingle();
-        if (erroEscala) throw erroEscala;
-        if (escala) {
-          const idPessoa = data.policial_externo_id || data.policial_id;
-          const conflito = await verificarConflitoNoDia(db, escala.data_servico, idPessoa, escalaId, Boolean(data.policial_externo_id));
-          if (conflito) return respostaErro(res, 409, conflito);
-        }
+      if (selecionar && escala) {
+        const idPessoa = data.policial_externo_id || data.policial_id;
+        const conflito = await verificarConflitoNoDia(db, escala.data_servico, idPessoa, escalaId, Boolean(data.policial_externo_id));
+        if (conflito) return respostaErro(res, 409, conflito);
       }
       const { error: erroSelecao } = await db.rpc("selecionar_vinculo_drso_v1", {
         p_escala_id: escalaId, p_vinculo_id: data.id, p_selecionar: selecionar, p_usuario_id: usuario.id,

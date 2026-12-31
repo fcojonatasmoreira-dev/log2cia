@@ -7,7 +7,12 @@ import { agregarHorasDrso } from "../../src/utils/drsoVar.js";
 import "../../src/index.css";
 
 const data = "2099-12-01";
-globalThis.__drsoMode = new URLSearchParams(location.search).get("mode") === "policial" ? "policial" : "administrativo";
+const harnessParams = new URLSearchParams(location.search);
+const latencyMs = Math.max(0, Number(harnessParams.get("latency")) || 0);
+const baselineMode = harnessParams.get("baseline") === "1";
+const aguardar = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+globalThis.__drsoMode = harnessParams.get("mode") === "policial" ? "policial" : "administrativo";
+globalThis.__drsoPerf = { requests: [], actions: [], baselineMode, latencyMs };
 const policiais = [
   { id: "local-a", nome_guerra: "SINTÉTICO UM", numeral: "0101", matricula: "900001", posto_graduacao: "Capitão", role: "policial", origem_efetivo: "local" },
   { id: "local-b", nome_guerra: "SINTÉTICO DOIS", numeral: "0102", matricula: "900002", posto_graduacao: "Soldado", role: "policial", origem_efetivo: "local" },
@@ -21,7 +26,7 @@ const escalas = [
   { id: "scale-next", data_servico: "2099-12-02", horario_inicio: "18:00", horario_fim: "00:00", local: "Área sintética C", viatura: "VTR-SINT-03", vagas: 2, status: "aberta" },
 ];
 const vinculos = [
-  { id: "link-a", escala_id: "scale-open", policial_id: "local-a", status: "selecionado", modalidade_servico: "VOLUNTARIA", realizacao_status: "LEGADO_NAO_CONFIRMADO", funcao: "Comandante" },
+  { id: "link-a", escala_id: "scale-open", policial_id: "local-a", disponibilidade_id: "avail-a", status: "selecionado", modalidade_servico: "VOLUNTARIA", realizacao_status: "LEGADO_NAO_CONFIRMADO", funcao: "Comandante" },
   { id: "link-b", escala_id: "scale-closed", policial_id: "local-b", status: "selecionado", modalidade_servico: "COMPULSORIA", realizacao_status: "PROGRAMADO", funcao: "Motorista" },
 ];
 const disponibilidades = [
@@ -37,6 +42,8 @@ globalThis.__drsoFixtureSnapshot = { escalas, vinculos };
 globalThis.fetch = async (input) => {
   const url = new URL(String(input), location.href);
   if (url.pathname === "/api/drso" && ["pre_var", "var_geral"].includes(url.searchParams.get("acao"))) {
+    globalThis.__drsoPerf.requests.push({ method: "GET", action: url.searchParams.get("acao"), at: performance.now() });
+    await aguardar(latencyMs);
     const snapshot = globalThis.__drsoFixtureSnapshot;
     const acao = url.searchParams.get("acao");
     let resultado = agregarHorasDrso({ policiais, escalas: snapshot.escalas, vinculos: snapshot.vinculos, modo: acao === "pre_var" ? "pre_var" : "oficial" })
@@ -54,15 +61,29 @@ export function Demo() {
   const [vinculosDemo, setVinculosDemo] = useState(vinculos);
   const [disponibilidadesDemo, setDisponibilidadesDemo] = useState(disponibilidades);
   const [escalaEditando, setEscalaEditando] = useState(null);
+  const [refreshVersion, setRefreshVersion] = useState(0);
+  const [enviando, setEnviando] = useState(false);
   const sincronizarFixture = (novasEscalas, novosVinculos) => {
     globalThis.__drsoFixtureSnapshot = { escalas: novasEscalas, vinculos: novosVinculos };
     setEscalasDemo(novasEscalas);
     setVinculosDemo(novosVinculos);
   };
   const executarFixture = async (body) => {
-    const escalaAtual = escalasDemo.find((item) => item.id === body.escala_id);
+    const iniciou = performance.now();
+    globalThis.__drsoPerf.requests.push({ method: "POST", action: body.acao, at: iniciou });
+    if (baselineMode) setEnviando(true);
+    const pessoaOperada = body.policial_id || disponibilidadesDemo.find((item) => item.id === body.disponibilidade_id)?.policial_id;
+    const delayPessoa = harnessParams.get("ordem") === "invertida" && pessoaOperada === "local-c" ? Math.floor(latencyMs / 5) : latencyMs;
+    await aguardar(delayPessoa);
+    if (harnessParams.get("falha") === pessoaOperada) {
+      if (baselineMode) setEnviando(false);
+      globalThis.__drsoPerf.actions.push({ action: body.acao, duration_ms: Math.round(performance.now() - iniciou), falhou: true });
+      throw new Error("Falha sintética da seleção.");
+    }
+    const snapshotAtual = globalThis.__drsoFixtureSnapshot;
+    const escalaAtual = snapshotAtual.escalas.find((item) => item.id === body.escala_id);
     let escalaAtualizada = escalaAtual;
-    let vinculosAtualizados = vinculosDemo;
+    let vinculosAtualizados = snapshotAtual.vinculos;
     if (body.acao === "fechar_escala") {
       escalaAtualizada = { ...escalaAtual, status: "fechada", fechada_em: new Date().toISOString(), fechada_por: "local-a" };
       vinculosAtualizados = vinculosDemo.map((item) => item.escala_id === body.escala_id && item.status === "selecionado" ? { ...item, realizacao_status: "PROGRAMADO", realizacao_por: "local-a" } : item);
@@ -75,14 +96,28 @@ export function Demo() {
       const disponibilidade = disponibilidadesDemo.find((item) => item.id === body.disponibilidade_id);
       if (disponibilidade) {
         setDisponibilidadesDemo((atuais) => atuais.map((item) => item.id === disponibilidade.id ? { ...item, situacao: "SELECIONADA", escala_id: body.escala_id } : item));
-        vinculosAtualizados = [...vinculosDemo, { id: `link-${body.policial_id || disponibilidade.policial_id}-${body.escala_id}`, escala_id: body.escala_id, policial_id: disponibilidade.policial_id, status: "selecionado", modalidade_servico: "VOLUNTARIA", realizacao_status: "LEGADO_NAO_CONFIRMADO" }];
+        vinculosAtualizados = [...snapshotAtual.vinculos, { id: `link-${pessoaOperada}-${body.escala_id}`, escala_id: body.escala_id, policial_id: disponibilidade.policial_id, disponibilidade_id: disponibilidade.id, status: "selecionado", modalidade_servico: "VOLUNTARIA", realizacao_status: "LEGADO_NAO_CONFIRMADO" }];
       }
     } else if (body.acao === "selecionar_voluntario") {
-      vinculosAtualizados = vinculosDemo.map((item) => item.escala_id === body.escala_id && item.policial_id === body.policial_id ? { ...item, status: body.selecionar ? "selecionado" : "voluntario" } : item);
+      vinculosAtualizados = snapshotAtual.vinculos.map((item) => item.escala_id === body.escala_id && item.policial_id === body.policial_id ? { ...item, status: body.selecionar ? "selecionado" : "voluntario" } : item);
+      if (!body.selecionar) {
+        const vinculo = snapshotAtual.vinculos.find((item) => item.escala_id === body.escala_id && item.policial_id === body.policial_id);
+        if (vinculo?.disponibilidade_id) {
+          setDisponibilidadesDemo((atuais) => atuais.map((item) => item.id === vinculo.disponibilidade_id ? { ...item, situacao: "DISPONIVEL", escala_id: null } : item));
+          vinculosAtualizados = vinculosAtualizados.map((item) => item.id === vinculo.id ? { ...item, disponibilidade_id: null } : item);
+        }
+      }
     }
     const novasEscalas = escalasDemo.map((item) => item.id === body.escala_id ? escalaAtualizada : item);
     sincronizarFixture(novasEscalas, vinculosAtualizados);
-    document.querySelector("#fixture").textContent = `Simulado: ${body.acao} · escala ${body.escala_id} · disponibilidade ${body.disponibilidade_id || "—"} · ${novasEscalas.find((item) => item.id === body.escala_id)?.status} · ${vinculosAtualizados.filter((item) => item.escala_id === body.escala_id && item.status === "selecionado").length}/${escalaAtualizada.vagas} vagas.`;
+    if (baselineMode) {
+      globalThis.__drsoPerf.requests.push({ method: "GET", action: "modulo", at: performance.now() });
+      await aguardar(latencyMs);
+      setRefreshVersion((atual) => atual + 1);
+    }
+    globalThis.__drsoPerf.actions.push({ action: body.acao, duration_ms: Math.round(performance.now() - iniciou), escala_id: body.escala_id, policial_id: body.policial_id || disponibilidadesDemo.find((item) => item.id === body.disponibilidade_id)?.policial_id });
+    document.querySelector("#fixture").textContent = `Sintético: ${body.acao} · ${Math.round(performance.now() - iniciou)} ms · ${body.escala_id} · ${vinculosAtualizados.filter((item) => item.escala_id === body.escala_id && item.status === "selecionado").length}/${escalaAtualizada.vagas} vagas.`;
+    if (baselineMode) setEnviando(false);
     return { escala: escalaAtualizada, ...(body.acao === "fechar_escala" ? { voluntarios: vinculosAtualizados.filter((item) => item.escala_id === body.escala_id) } : {}) };
   };
   return <MemoryRouter initialEntries={["/drso"]}>
@@ -104,11 +139,11 @@ export function Demo() {
         pessoal={modo === "policial"}
         consultarVar
         consultarPreVar={modo === "administrativo"}
-        refreshToken={vinculosDemo.length + escalasDemo.filter((item) => item.status === "fechada").length + (modo === "policial" ? 1000 : 0)}
+        refreshToken={refreshVersion + escalasDemo.filter((item) => item.status === "fechada").length + (modo === "policial" ? 1000 : 0)}
         carregando={false}
         diaSelecionado={dia}
         setDiaSelecionado={setDia}
-        executando={false}
+        executando={enviando}
         executar={executarFixture}
         editarEscala={(escala) => setEscalaEditando(escala)}
         iniciarNovaEscala={() => { document.querySelector("#fixture").textContent = `Nova escala pré-preenchida para ${dia}`; }}

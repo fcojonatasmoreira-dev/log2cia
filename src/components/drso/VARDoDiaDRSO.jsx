@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
-import { ArrowUp, Circle, Plus, RefreshCw, Search } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowUp, Circle, LoaderCircle, Plus, RefreshCw, Search } from "lucide-react";
 import { disponibilidadeCobreServico } from "../../utils/drsoAvailability.js";
-import { filtrarLinhasVarPorHorario, resolverEscalaDestinoVar } from "../../utils/drsoVar.js";
+import { filtrarLinhasVarPorHorario, horasDaEscala, resolverEscalaDestinoVar } from "../../utils/drsoVar.js";
 import { ehPostoOficial, ordenarRegistrosPorAntiguidade, policialCorrespondeBusca } from "../../utils/hierarquiaPolicial.js";
+import { mapearCoresHorariosDrso } from "../../utils/drsoHorarioCores.js";
 
 const chavePessoa = (id, externo = false) => `${externo ? "e" : "i"}:${id}`;
 const faixa = (item) => `${String(item.horario_inicio || "").slice(0, 5)}–${String(item.horario_fim || "").slice(0, 5)}`;
@@ -18,6 +19,9 @@ export default function VARDoDiaDRSO({
   const [abaHorario, setAbaHorario] = useState("todos");
   const [escalaDestinoId, setEscalaDestinoId] = useState("");
   const [consulta, setConsulta] = useState({ chave: "", linhas: [], erro: "", podeVerTotaisOficiais: false });
+  const pendentesRef = useRef(new Set());
+  const [pendentes, setPendentes] = useState(() => new Set());
+  const [errosPorPessoa, setErrosPorPessoa] = useState({});
   // O VAR diário precisa das parcelas oficial e pré-selecionada na mesma resposta.
   // A API aplica o filtro hierárquico também às sessões em modo Policial.
   const acaoVar = "pre_var";
@@ -44,6 +48,7 @@ export default function VARDoDiaDRSO({
     .slice()
     .sort((a, b) => `${a.horario_inicio}|${a.horario_fim}|${a.id}`.localeCompare(`${b.horario_inicio}|${b.horario_fim}|${b.id}`)), [data, escalas]);
   const abas = useMemo(() => [...new Map(escalasDoDia.map((item) => [faixa(item), faixa(item)])).values()], [escalasDoDia]);
+  const coresPorHorario = useMemo(() => mapearCoresHorariosDrso(abas), [abas]);
   const abaHorarioAtual = abaHorario === "todos" || abas.includes(abaHorario) ? abaHorario : "todos";
   const escalasDestino = abaHorarioAtual === "todos"
     ? escalasDoDia
@@ -99,31 +104,78 @@ export default function VARDoDiaDRSO({
   const erro = carregarTotais && consulta.chave === chaveConsulta ? consulta.erro : "";
   const metricasDisponiveis = carregarTotais && consulta.chave === chaveConsulta && !consulta.erro;
   const podeVerTotaisOficiais = metricasDisponiveis && consulta.podeVerTotaisOficiais;
-  const selecionar = (linha) => {
-    if (!escalaSelecionada || !escalanteAutorizado || executando) return;
+  const selecionar = async (linha) => {
+    if (!escalaSelecionada || !escalanteAutorizado || executando || pendentesRef.current.has(linha.chave)) return;
     const vinculoAtivo = linha.vinculos.find((item) => ["selecionado", "desistencia_solicitada"].includes(item.status));
     const escalaAtiva = escalasDoDia.find((item) => item.id === vinculoAtivo?.escala_id);
+    let body;
+    let delta = 1;
+    let escalaAtualizada = escalaSelecionada;
+    let modalidade = "VOLUNTARIA";
     if (vinculoAtivo) {
       if (vinculoAtivo.status === "selecionado" && vinculoAtivo.origem !== "direto" && escalaAtiva?.status === "aberta") {
-        executar?.({ acao: "selecionar_voluntario", escala_id: escalaAtiva.id, policial_id: linha.policial.id, selecionar: false }, "Policial retirado da pré-escala.");
+        body = { acao: "selecionar_voluntario", escala_id: escalaAtiva.id, policial_id: linha.policial.id, selecionar: false };
+        escalaAtualizada = escalaAtiva;
+        modalidade = vinculoAtivo.modalidade_servico || modalidade;
+        delta = -1;
       }
-      return;
-    }
-    if (escalaSelecionada.status !== "aberta") return;
-    const vinculo = linha.vinculos.find((item) => item.escala_id === escalaSelecionada.id);
-    if (vinculo?.status === "voluntario") {
-      executar?.({ acao: "selecionar_voluntario", escala_id: escalaSelecionada.id, policial_id: linha.policial.id, selecionar: true }, "Policial selecionado para a pré-escala.");
-    } else if (!vinculo) {
+    } else if (escalaSelecionada.status === "aberta") {
+      const vinculo = linha.vinculos.find((item) => item.escala_id === escalaSelecionada.id);
+      if (vinculo?.status === "voluntario") {
+        body = { acao: "selecionar_voluntario", escala_id: escalaSelecionada.id, policial_id: linha.policial.id, selecionar: true };
+        modalidade = vinculo.modalidade_servico || modalidade;
+      } else if (!vinculo) {
       const disponibilidade = linha.disponibilidades.find((item) => disponibilidadeCobreServico(item, escalaSelecionada));
-      if (disponibilidade) executar?.({ acao: "selecionar_disponibilidade", disponibilidade_id: disponibilidade.id, escala_id: escalaSelecionada.id }, "Voluntário selecionado para a pré-escala.");
+        if (disponibilidade) body = { acao: "selecionar_disponibilidade", disponibilidade_id: disponibilidade.id, escala_id: escalaSelecionada.id };
+      }
+    }
+    if (!body) return;
+    pendentesRef.current.add(linha.chave);
+    setPendentes((atual) => new Set([...atual, linha.chave]));
+    setErrosPorPessoa((atual) => ({ ...atual, [linha.chave]: "" }));
+    try {
+      const resultado = await executar?.(body);
+      if (!resultado || resultado.error) throw new Error(resultado?.error || "Não foi possível atualizar a seleção.");
+      const variacao = delta * horasDaEscala(escalaAtualizada);
+      setConsulta((atual) => {
+        if (atual.chave !== chaveConsulta) return atual;
+        return {
+          ...atual,
+          linhas: atual.linhas.map((item) => {
+            if (chavePessoa(item.id, item.externo) !== linha.chave) return item;
+            const horaVoluntaria = modalidade === "COMPULSORIA" ? 0 : variacao;
+            const horaCompulsoria = modalidade === "COMPULSORIA" ? variacao : 0;
+            return {
+              ...item,
+              horas_pre_selecionadas: Math.max(0, Number(item.horas_pre_selecionadas || 0) + variacao),
+              pre_horas_voluntarias: Math.max(0, Number(item.pre_horas_voluntarias || 0) + horaVoluntaria),
+              pre_horas_compulsorias: Math.max(0, Number(item.pre_horas_compulsorias || 0) + horaCompulsoria),
+              total_previsto: Math.max(0, Number(item.total_previsto || 0) + variacao),
+            };
+          }),
+        };
+      });
+    } catch (erroOperacao) {
+      setErrosPorPessoa((atual) => ({ ...atual, [linha.chave]: erroOperacao.message || "A seleção não foi atualizada." }));
+    } finally {
+      pendentesRef.current.delete(linha.chave);
+      setPendentes((atual) => {
+        const proxima = new Set(atual);
+        proxima.delete(linha.chave);
+        return proxima;
+      });
     }
   };
 
-  return <section aria-label={`VAR do dia ${data}`} className="min-w-0 overflow-hidden rounded-2xl border border-blue-200 bg-white p-3 shadow-sm drso-dark:border-blue-900 drso-dark:bg-slate-900 sm:p-4">
+  const coresAbaAtiva = coresPorHorario.get(abaHorarioAtual);
+  return <section aria-label={`VAR do dia ${data}`} className={`min-w-0 overflow-hidden rounded-2xl border bg-white p-3 shadow-sm drso-dark:bg-slate-900 sm:p-4 ${abaHorarioAtual === "todos" ? "border-blue-200 drso-dark:border-blue-900" : coresAbaAtiva?.painel || "border-blue-200 drso-dark:border-blue-900"}`}>
     <header className="mb-3"><h2 className="text-lg font-bold text-slate-900 drso-dark:text-slate-100">VAR do dia · {String(data || "").split("-").reverse().join("/")}</h2><p className="text-xs text-slate-500">Voluntários compatíveis, ordenados por hierarquia e antiguidade. Totais acumulados no mês.</p></header>
     <div role="tablist" aria-label="Horários das escalas do dia" className="mb-3 flex max-w-full gap-2 overflow-x-auto pb-1">
       <button type="button" role="tab" aria-selected={abaHorarioAtual === "todos"} onClick={() => { setAbaHorario("todos"); setEscalaDestinoId(""); }} className={`min-h-10 shrink-0 rounded-lg border px-3 text-sm font-semibold ${abaHorarioAtual === "todos" ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-700 drso-dark:border-slate-600 drso-dark:text-slate-100"}`}>Todos</button>
-      {abas.map((horario) => <button key={horario} type="button" role="tab" aria-selected={abaHorarioAtual === horario} onClick={() => setAbaHorario(horario)} className={`min-h-10 shrink-0 rounded-lg border px-3 text-sm font-semibold ${abaHorarioAtual === horario ? "border-blue-700 bg-blue-700 text-white" : "border-slate-300 text-slate-700 drso-dark:border-slate-600 drso-dark:text-slate-100"}`}>{horario}</button>)}
+      {abas.map((horario) => {
+        const cores = coresPorHorario.get(horario);
+        return <button key={horario} type="button" role="tab" aria-selected={abaHorarioAtual === horario} onClick={() => setAbaHorario(horario)} className={`min-h-10 shrink-0 rounded-lg border px-3 text-sm font-semibold ${abaHorarioAtual === horario ? cores?.aba : cores?.inativa}`}>{horario}</button>;
+      })}
     </div>
     {(abaHorarioAtual === "todos" || escalasDestino.length > 1) && <label className="mb-3 block text-xs font-semibold text-slate-600 drso-dark:text-slate-300">Escala de destino<select aria-label="Escala de destino do VAR" value={escalaSelecionada?.id || ""} onChange={(evento) => setEscalaDestinoId(evento.target.value)} className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-sm font-normal text-slate-800 drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100"><option value="">Selecione uma escala</option>{escalasDestino.map((escala) => <option key={escala.id} value={escala.id}>{escala.local || "DRSO"} · {faixa(escala)} · {escala.status === "fechada" ? "Fechada" : "Aberta"}</option>)}</select></label>}
     <label className="relative mb-3 block"><span className="sr-only">Pesquisar matrícula, numeral ou nome de guerra</span><Search aria-hidden="true" className="absolute left-3 top-3 h-4 w-4 text-slate-400"/><input type="search" value={busca} onChange={(evento) => setBusca(evento.target.value)} placeholder="Matrícula, numeral ou nome de guerra" className="min-h-11 w-full min-w-0 rounded-lg border border-slate-300 bg-white pl-9 pr-3 text-sm drso-dark:border-slate-600 drso-dark:bg-slate-800 drso-dark:text-slate-100" /></label>
@@ -135,20 +187,23 @@ export default function VARDoDiaDRSO({
       const vinculoAlvo = item.vinculos.find((registro) => registro.escala_id === escalaSelecionada?.id);
       const disponibilidade = item.disponibilidades.find((registro) => disponibilidadeCobreServico(registro, escalaSelecionada));
       const preSelecaoRetiravel = vinculoAtivo?.status === "selecionado" && vinculoAtivo.origem !== "direto" && escalaAtiva?.status === "aberta";
-      const podeAcionar = Boolean(escalanteAutorizado && !executando && (preSelecaoRetiravel && escalaSelecionada?.id === escalaAtiva?.id || !vinculoAtivo && escalaSelecionada?.status === "aberta" && (vinculoAlvo?.status === "voluntario" || !vinculoAlvo && disponibilidade)));
+      const pendente = pendentes.has(item.chave);
+      const erroLinha = errosPorPessoa[item.chave];
+      const podeAcionar = Boolean(escalanteAutorizado && !executando && !pendente && (preSelecaoRetiravel && escalaSelecionada?.id === escalaAtiva?.id || !vinculoAtivo && escalaSelecionada?.status === "aberta" && (vinculoAlvo?.status === "voluntario" || !vinculoAlvo && disponibilidade)));
       const nomeVisivel = [item.policial.posto_graduacao, item.policial.numeral, item.policial.nome_guerra || item.policial.nome_completo].filter(Boolean).join(" ") || "Policial";
       const podeMostrarHora = podeVerTotaisOficiais || !ehPostoOficial(item.policial.posto_graduacao);
       const horarioAtivo = faixa(escalaAtiva || {});
+      const coresSelecao = escalaAtiva ? coresPorHorario.get(faixa(escalaAtiva)) : null;
       return <tr key={item.chave}>
-        <td className="max-w-[210px] p-2 font-semibold"><span className="block truncate">{nomeVisivel}</span>{item.policial.origem_efetivo === "externo" && <span className="text-[10px] font-bold text-violet-700">Externo</span>}</td>
+        <td className="max-w-[210px] p-2 font-semibold"><span className={`block truncate rounded-md px-1.5 py-1 ${coresSelecao?.nome || ""}`}>{nomeVisivel}</span>{item.policial.origem_efetivo === "externo" && <span className="text-[10px] font-bold text-violet-700">Externo</span>}{erroLinha && <span role="alert" className="mt-1 block max-w-64 text-xs font-medium text-rose-700 drso-dark:text-rose-300">{erroLinha}</span>}</td>
         <td className="whitespace-nowrap p-2 text-right font-medium tabular-nums">{metricasDisponiveis && podeMostrarHora ? formatarHoras(item.horasOficiais) : "—"}</td>
         <td className="whitespace-nowrap p-2 text-right tabular-nums">{metricasDisponiveis && podeMostrarHora ? formatarHoras(item.horasPreSelecionadas) : "—"}</td>
         <td className="whitespace-nowrap p-2 text-right font-semibold tabular-nums">{metricasDisponiveis && podeMostrarHora ? formatarHoras(item.totalPrevisto) : "—"}</td>
         <td className="p-2 text-center">
-          {vinculoAtivo ? (podeAcionar ? <button type="button" title={`Retirar ${nomeVisivel} da pré-seleção · ${horarioAtivo}`} aria-label={`Retirar ${nomeVisivel} da pré-seleção · ${horarioAtivo}`} disabled={executando} onClick={() => selecionar(item)} className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full px-2 text-blue-700 disabled:opacity-50"><Circle aria-hidden="true" className="h-4 w-4 fill-current"/><span className="whitespace-nowrap text-xs font-semibold tabular-nums">{horarioAtivo}</span></button> : <span aria-label={`${escalaAtiva?.status === "fechada" ? "Confirmado" : "Pré-selecionado"} às ${horarioAtivo}`} className={`inline-flex items-center justify-center gap-1.5 ${escalaAtiva?.status === "fechada" ? "text-emerald-700" : "text-blue-700"}`} title={`${escalaAtiva?.status === "fechada" ? "Confirmado" : "Pré-selecionado"} ${horarioAtivo}`}>
+          {vinculoAtivo ? (pendente ? <span role="status" aria-label={`Atualizando seleção de ${nomeVisivel}`} className="inline-flex min-h-9 items-center gap-1.5 px-2 text-blue-700"><LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin"/><span className="whitespace-nowrap text-xs font-semibold tabular-nums">{horarioAtivo}</span></span> : podeAcionar ? <button type="button" title={`Retirar ${nomeVisivel} da pré-seleção · ${horarioAtivo}`} aria-label={`Retirar ${nomeVisivel} da pré-seleção · ${horarioAtivo}`} onClick={() => selecionar(item)} className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-full px-2 text-blue-700"><Circle aria-hidden="true" className="h-4 w-4 fill-current"/><span className="whitespace-nowrap text-xs font-semibold tabular-nums">{horarioAtivo}</span></button> : <span aria-label={`${escalaAtiva?.status === "fechada" ? "Confirmado" : "Pré-selecionado"} às ${horarioAtivo}`} className={`inline-flex items-center justify-center gap-1.5 ${escalaAtiva?.status === "fechada" ? "text-emerald-700" : "text-blue-700"}`} title={`${escalaAtiva?.status === "fechada" ? "Confirmado" : "Pré-selecionado"} ${horarioAtivo}`}>
             {escalaAtiva?.status === "fechada" ? <ArrowUp aria-hidden="true" className="h-5 w-5"/> : <Circle aria-hidden="true" className="h-4 w-4 fill-current"/>}
             <span className="whitespace-nowrap text-xs font-semibold tabular-nums">{horarioAtivo}</span>
-          </span>) : podeAcionar ? <button type="button" title={`Selecionar ${nomeVisivel} para ${escalaSelecionada.local || "esta escala"} · ${faixa(escalaSelecionada)}`} aria-label={`Selecionar ${nomeVisivel} para ${escalaSelecionada.local || "esta escala"} · ${faixa(escalaSelecionada)}`} disabled={executando} onClick={() => selecionar(item)} className="inline-grid min-h-9 min-w-9 place-items-center rounded-full text-slate-600 hover:bg-blue-50 hover:text-blue-700 disabled:opacity-50 drso-dark:text-slate-300 drso-dark:hover:bg-blue-950"><Plus aria-hidden="true" className="h-5 w-5"/></button> : <span className="text-slate-400">—</span>}
+          </span>) : pendente ? <span role="status" aria-label={`Selecionando ${nomeVisivel}`} className="inline-grid min-h-9 min-w-9 place-items-center text-blue-700"><LoaderCircle aria-hidden="true" className="h-4 w-4 animate-spin"/></span> : podeAcionar ? <button type="button" title={`Selecionar ${nomeVisivel} para ${escalaSelecionada.local || "esta escala"} · ${faixa(escalaSelecionada)}`} aria-label={`Selecionar ${nomeVisivel} para ${escalaSelecionada.local || "esta escala"} · ${faixa(escalaSelecionada)}`} onClick={() => selecionar(item)} className="inline-grid min-h-9 min-w-9 place-items-center rounded-full text-slate-600 hover:bg-blue-50 hover:text-blue-700 drso-dark:text-slate-300 drso-dark:hover:bg-blue-950"><Plus aria-hidden="true" className="h-5 w-5"/></button> : <span className="text-slate-400">—</span>}
         </td>
       </tr>;
     })}</tbody></table></div>}

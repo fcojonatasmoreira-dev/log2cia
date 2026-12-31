@@ -14,7 +14,7 @@ const faixaHora = (escala) => `${horaBR(escala.horario_inicio)}–${horaBR(escal
 export default function EscalasWorkspaceDRSO({
   escalas = [], vinculos = [], disponibilidades = [], policiais = [], varDisponibilidades, varVinculos, varPoliciais, usuarioId, gerenciar = false, pessoal = false, consultarVar = false, consultarPreVar = false, refreshToken = 0,
   carregando = false, diaSelecionado, setDiaSelecionado, executando = false, executar, editarEscala, iniciarNovaEscala,
-  policiaisEncontrados, policialDireto, setPolicialDireto, funcoesPorEscala, policialDoVinculo,
+  policiaisEncontrados, policialDireto, setPolicialDireto, funcoesPorEscala, policialDoVinculo, executarVar,
 }) {
   const [selecionadaId, setSelecionadaId] = useState("");
   const [mostrarEscalas, setMostrarEscalas] = useState(true);
@@ -114,7 +114,7 @@ export default function EscalasWorkspaceDRSO({
   return <div className="space-y-3">
     {controles}
     <div className="min-w-0 space-y-3">
-      {mostrarVar && <VARDoDiaDRSO data={diaSelecionado} escalas={escalas} vinculos={varVinculos || vinculos} disponibilidades={varDisponibilidades || disponibilidades} policiais={varPoliciais || policiais} consultarVar={consultarVar} consultarPreVar={consultarPreVar} refreshToken={refreshToken} escalanteAutorizado={gerenciar} executando={executando} executar={executar} />}
+      {mostrarVar && <VARDoDiaDRSO data={diaSelecionado} escalas={escalas} vinculos={varVinculos || vinculos} disponibilidades={varDisponibilidades || disponibilidades} policiais={varPoliciais || policiais} consultarVar={consultarVar} consultarPreVar={consultarPreVar} refreshToken={refreshToken} escalanteAutorizado={gerenciar} executando={executando} executar={executarVar || executar} />}
       {mostrarEscalas && lista()}
     </div>
   </div>;
