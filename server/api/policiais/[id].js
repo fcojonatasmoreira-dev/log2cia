@@ -1,4 +1,5 @@
 import { supabaseAdmin, usuarioAutenticado, normalizarRole, respostaErro, semSenha } from "../_server.js";
+import { podeEditarCadastroPolicial, podeExcluirPolicial } from "../../../src/utils/policiaisPermissions.js";
 
 const CAMPOS = ["nome_completo", "nome_guerra", "matricula", "posto_graduacao", "numeral", "role", "unidade", "status", "drso_escalante"];
 const ROLES_VALIDOS = ["master", "p4", "armeiro", "oficial", "p1", "p1_escalante_servico_ordinario", "policial", "permanente", "permanente da guarda"];
@@ -28,7 +29,7 @@ export default async function handler(req, res) {
     if (!id) return respostaErro(res, 400, "Identificador do policial inválido.");
 
     if (req.method === "PATCH" || req.method === "PUT") {
-      if (!ehMaster && role !== "p4") return respostaErro(res, 403, "Sem permissão para editar policiais.");
+      if (!podeEditarCadastroPolicial(usuario)) return respostaErro(res, 403, "Sem permissão para editar policiais.");
       const { data: alvo, error: alvoError } = await db.from("policiais").select("id, role, posto_graduacao, drso_escalante").eq("id", id).maybeSingle();
       if (alvoError) throw alvoError;
       if (!alvo) return respostaErro(res, 404, "Policial não encontrado.");
@@ -37,6 +38,11 @@ export default async function handler(req, res) {
       const body = req.body;
       if (!body || typeof body !== "object" || Array.isArray(body) || "senha" in body || "primeiro_acesso" in body) {
         return respostaErro(res, 400, "Dados de atualização inválidos.");
+      }
+      if (role === "p1" && id.toLowerCase() === String(usuario.id || "").toLowerCase()
+        && Object.prototype.hasOwnProperty.call(body, "posto_graduacao")
+        && String(body.posto_graduacao || "").trim().toUpperCase() !== String(alvo.posto_graduacao || "").trim().toUpperCase()) {
+        return respostaErro(res, 403, "P1 não pode alterar o próprio posto ou graduação.");
       }
       if (ehMaster && Object.prototype.hasOwnProperty.call(body, "role")
         && typeof body.role === "string" && body.role.trim().toLowerCase() !== roleAlvo) {
@@ -75,7 +81,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "DELETE") {
-      if (!ehMaster) return respostaErro(res, 403, "Somente o perfil Master pode excluir policiais.");
+      if (!podeExcluirPolicial(usuario)) return respostaErro(res, 403, "Somente o perfil Master pode excluir policiais.");
       const { error } = await db.from("policiais").delete().eq("id", id);
       if (error) throw error;
       return res.status(200).json({ ok: true });

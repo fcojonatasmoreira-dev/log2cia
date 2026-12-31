@@ -29,6 +29,7 @@ import autoTable from "jspdf-autotable";
 import { SkeletonPage, SkeletonTable, SkeletonText } from "../components/ui/Skeleton";
 import { ordenarPoliciaisHierarquicamente, policialCorrespondeBusca } from "../utils/hierarquiaPolicial.js";
 import { filtrarEfetivoAtual, normalizarSituacaoPolicial, policialTransferido } from "../utils/efetivoAtual.js";
+import { podeCadastrarPolicial, podeEditarCadastroPolicial } from "../utils/policiaisPermissions.js";
 
 const postosOficiais = [
   "ASPIRANTE",
@@ -145,11 +146,7 @@ export default function Policiais() {
   };
 
   const handleOpenModalEdit = (p) => {
-    if (
-      userRole === "p4" &&
-      (String(p.role).toLowerCase() === "master" ||
-        String(p.role).toLowerCase() === "p4")
-    ) {
+    if (!podeEditarCadastroPolicial({ role: userRole }, p)) {
       alert("Acesso negado: Usuários P4 não podem editar perfis Master ou P4.");
       return;
     }
@@ -280,7 +277,7 @@ export default function Policiais() {
   };
 
   const isMaster = userRole === "master";
-  const isP4OrMaster = userRole === "master" || userRole === "p4";
+  const podeGerenciarCadastro = podeCadastrarPolicial({ role: userRole });
 
   // Lógica de Filtragem Avançada
   const policiaisParaFiltrar = filtroStatus === "todos_nao_transferidos"
@@ -464,7 +461,7 @@ export default function Policiais() {
             )}
           </button>
 
-          {isP4OrMaster && (
+          {podeGerenciarCadastro && (
             <button
               type="button"
               onClick={handleOpenModalNew}
@@ -657,11 +654,7 @@ export default function Policiais() {
                   </tr>
                 ) : (
                   filteredPoliciais.map((p) => {
-                    const roleAlvo = String(p.role || "policial").toLowerCase();
-                    const p4PodeEditar = !(
-                      userRole === "p4" &&
-                      (roleAlvo === "master" || roleAlvo === "p4")
-                    );
+                    const podeEditarAlvo = podeEditarCadastroPolicial({ role: userRole }, p);
 
                     return (
                       <tr
@@ -712,7 +705,7 @@ export default function Policiais() {
                             <Eye className="w-4 h-4" />
                           </button>
 
-                          {isP4OrMaster && p4PodeEditar && (
+                          {podeGerenciarCadastro && podeEditarAlvo && (
                             <button
                               onClick={() => handleOpenModalEdit(p)}
                               className="p-1.5 text-slate-500 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors inline-flex"

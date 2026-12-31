@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import handler from "../server/api/drso/index.js";
-import { criarSessao } from "../server/api/auth/_session.js";
+import { criarSessao, trocarModoSessao } from "../server/api/auth/_session.js";
 
 const ids = {
   pessoa: "10000000-0000-4000-8000-000000000001",
@@ -9,7 +9,7 @@ const ids = {
   disponibilidade: "30000000-0000-4000-8000-000000000001",
 };
 
-async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataServico = "2020-01-01", modo = "administrativo", drsoEscalante = role === "p1" }) {
+async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataServico = "2020-01-01", modo = "administrativo", modoRequisicao = "", drsoEscalante = role === "p1" }) {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -31,7 +31,8 @@ async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataSe
   process.env.SESSION_SECRET = "teste-local-sem-segredo-de-producao-0001";
   process.env.SUPABASE_URL = "http://supabase-fixture.local";
   process.env.SUPABASE_SERVICE_ROLE_KEY = "fixture-service-role-key";
-  const token = criarSessao(usuario);
+  const tokenBase = criarSessao(usuario);
+  const token = modo === "policial" ? trocarModoSessao({ sub: usuario.id, ver: usuario.auth_version, iat: Math.floor(Date.now() / 1000), exp: Math.floor(Date.now() / 1000) + 3600, modo: "administrativo" }, "policial") : tokenBase;
   globalThis.fetch = async (input) => {
     const url = new URL(String(input));
     chamadas.push(url.pathname);
@@ -62,7 +63,7 @@ async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataSe
   const req = {
     method: acao === "var_geral" || acao === "pre_var" ? "GET" : "POST",
     headers: { cookie: `log2cia_session=${token}` },
-    query: { acao, ...(acao === "var_geral" || acao === "pre_var" ? { mes: "2020-01" } : {}) },
+    query: { acao, ...(modoRequisicao ? { modo: modoRequisicao } : {}), ...(acao === "var_geral" || acao === "pre_var" ? { mes: "2020-01" } : {}) },
     body: acao === "retirar_voluntariado"
       ? { acao, escala_id: ids.escala }
       : { acao, disponibilidade_id: ids.disponibilidade },
@@ -79,14 +80,25 @@ async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataSe
   }
 }
 
-test("P1 escalante subtenente consulta VAR geral e Pré-VAR sem receber totais dos oficiais", async () => {
+test("P1 e P1 escalante de baixa graduação consultam todos os totais administrativos do VAR", async () => {
   for (const acao of ["var_geral", "pre_var"]) {
-    const { res, chamadas } = await chamarApi({ acao, role: "p1" });
+    for (const perfil of [{ role: "p1", drsoEscalante: false }, { role: "p1", drsoEscalante: true }, { role: "p1_escalante_servico_ordinario", drsoEscalante: false }]) {
+      const { res, chamadas } = await chamarApi({ acao, posto: "Cabo", ...perfil });
+      assert.equal(res.statusCode, 200);
+      assert.equal(res.body.pode_ver_totais_oficiais, true);
+      assert.ok(res.body.resultado.some((linha) => linha.id === ids.pessoa), "as horas da praça devem permanecer visíveis");
+      assert.ok(res.body.resultado.some((linha) => linha.posto_graduacao === "Capitão"), "totais de oficiais devem sair da API no modo Administrativo");
+      assert.ok(chamadas.length > 1);
+    }
+  }
+});
+
+test("P1 no modo Policial mantém a hierarquia mesmo quando a requisição pede modo Administrativo", async () => {
+  for (const acao of ["var_geral", "pre_var"]) {
+    const { res } = await chamarApi({ acao, role: "p1", posto: "Cabo", modo: "policial", modoRequisicao: "administrativo" });
     assert.equal(res.statusCode, 200);
     assert.equal(res.body.pode_ver_totais_oficiais, false);
-    assert.ok(res.body.resultado.some((linha) => linha.id === ids.pessoa), "as horas da praça devem permanecer visíveis");
-    assert.ok(!res.body.resultado.some((linha) => linha.posto_graduacao === "Capitão"), "horas de oficiais não podem sair da API");
-    assert.ok(chamadas.length > 1);
+    assert.ok(!res.body.resultado.some((linha) => linha.posto_graduacao === "Capitão"));
   }
 });
 
@@ -100,14 +112,14 @@ test("P1 escalante autorizado ultrapassa o gate de operações administrativas d
   assert.notEqual(res.statusCode, 403);
 });
 
-test("Master e Oficial podem consultar as visões mensais do VAR com filtragem por hierarquia", async () => {
+test("Master e Oficial consultam as visões mensais do VAR conforme suas permissões", async () => {
   for (const perfil of [{ role: "master", posto: "Subtenente" }, { role: "oficial", posto: "Capitão" }]) {
     for (const acao of ["var_geral", "pre_var"]) {
       const { res } = await chamarApi({ acao, role: perfil.role, posto: perfil.posto, drsoEscalante: false });
       assert.equal(res.statusCode, 200, `${perfil.role} deve consultar ${acao}`);
-      assert.equal(res.body.pode_ver_totais_oficiais, perfil.posto === "Capitão");
+      assert.equal(res.body.pode_ver_totais_oficiais, true);
       assert.ok(res.body.resultado.some((linha) => linha.posto_graduacao === "Soldado"));
-      assert.equal(res.body.resultado.some((linha) => linha.posto_graduacao === "Capitão"), perfil.posto === "Capitão");
+      assert.ok(res.body.resultado.some((linha) => linha.posto_graduacao === "Capitão"));
     }
   }
 });

@@ -17,9 +17,12 @@ test("modo Administrativo mostra apenas os módulos autorizados ao perfil", () =
   assert.deepEqual(policial, ["/", "/drso", "/permutas", "/checkin-viaturas"]);
 
   const p4 = caminhos({ role: "p4", modo_acesso: "administrativo" });
+  const p1 = caminhos({ role: "p1", modo_acesso: "administrativo" });
   assert.ok(p4.includes("/viaturas"));
   assert.ok(p4.includes("/inventario"));
   assert.equal(p4.includes("/eventos"), false);
+  assert.ok(p1.includes("/policiais"));
+  assert.equal(caminhos({ role: "p1", modo_acesso: "policial" }).includes("/policiais"), false);
 
   const oficial = caminhos({ role: "oficial", modo_acesso: "administrativo" });
   assert.ok(oficial.includes("/eventos"));

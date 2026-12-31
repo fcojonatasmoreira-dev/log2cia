@@ -3,6 +3,7 @@ import { usuarioDaSessao } from "../auth/_accessMode.js";
 import { lerSessao } from "../auth/_session.js";
 import { chaveHorarioDisponibilidade, dataIsoDrsoValida, disponibilidadesAtivasDuplicadas, prazoVoluntariedade, rotuloHorarioDisponibilidade, ultimosDrsosRealizados, voluntariedadeBloqueada } from "../../../src/utils/drsoAvailability.js";
 import { agregarHorasDrso } from "../../../src/utils/drsoVar.js";
+import { podeVerTotaisOficiaisVar } from "../../../src/utils/drsoVarPermissions.js";
 import { compararAntiguidadePolicial, ehPostoOficial, policialCorrespondeBusca } from "../../../src/utils/hierarquiaPolicial.js";
 import { filtrarDisponibilidadesParaNovaOperacao, filtrarPoliciaisElegiveisParaNovaOperacao, policialElegivelParaNovaOperacao, policialTransferido } from "../../../src/utils/efetivoAtual.js";
 const ehEscalante = (usuario) => usuario?.drso_escalante === true && normalizarRole(usuario) === "p1";
@@ -156,11 +157,10 @@ export default async function handler(req, res) {
       if (["var_geral", "pre_var"].includes(txt(req.query?.acao))) {
         const acaoVar = txt(req.query?.acao);
         const modoPolicialInterno = !externo && usuario.modo_acesso === "policial";
-        // Escalantes autorizados podem consultar ambas as visões do VAR em
-        // qualquer posto. A agregação continua filtrando os totais de oficiais
-        // pela hierarquia do próprio usuário logo abaixo.
+        // A autorização de leitura completa do VAR depende do perfil e modo
+        // efetivos da sessão, separados das permissões para editar escalas.
         const roleVar = normalizarRole(usuario);
-        const podeConsultar = modoPolicialInterno || gestor || ehPostoOficial(usuario.posto_graduacao) || roleVar === "p1";
+        const podeConsultar = modoPolicialInterno || gestor || ehPostoOficial(usuario.posto_graduacao) || ["p1", "p1_escalante_servico_ordinario"].includes(roleVar);
         if (externo || !podeConsultar) return respostaErro(res,403,"Esta consulta do VAR não está disponível para o perfil atual.");
         const mesVar = txt(req.query?.mes);
         if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mesVar)) return respostaErro(res,400,"Informe um mês válido para consultar o VAR.");
@@ -175,7 +175,7 @@ export default async function handler(req, res) {
         const vinculosVar = idsVar.length ? await listarPaginado(() => db.from("drso_voluntarios").select("id,policial_id,policial_externo_id,modalidade_servico,realizacao_status,status,escala_id").in("escala_id",idsVar).in("realizacao_status",["REALIZADO","PROGRAMADO","LEGADO_NAO_CONFIRMADO"])) : [];
         const policiaisVar = [...efetivoVar.map(p=>({...p,externo:false})), ...externoVar.map(p=>({...p,externo:true}))];
         const modo = acaoVar === "pre_var" ? "pre_var" : "oficial";
-        const podeVerTotaisOficiais = ehPostoOficial(usuario.posto_graduacao);
+        const podeVerTotaisOficiais = podeVerTotaisOficiaisVar(usuario);
         const resultado = agregarHorasDrso({ policiais: policiaisVar, escalas: escalasVar, vinculos: vinculosVar, modo })
           .filter(p => (podeVerTotaisOficiais || !ehPostoOficial(p.posto_graduacao)) && policialCorrespondeBusca(p, txt(req.query?.busca)));
         return res.status(200).json({mes:mesVar,servicos_realizados:acaoVar === "var_geral",pode_ver_totais_oficiais:podeVerTotaisOficiais,resultado});
@@ -282,7 +282,7 @@ export default async function handler(req, res) {
         areasPorEscala.get(area.escala_id).push(area);
       }
       const escalasComAreas = escalasR.map(escala => ({ ...escala, quantidade_voluntarios: quantidadeVoluntariosPorEscala.get(escala.id) || 0, areas_selecionadas: areasPorEscala.get(escala.id) || [] }));
-      const podeConsultarVar = !externo && (modoPolicialInterno || gestor || ehPostoOficial(usuario.posto_graduacao) || normalizarRole(usuario) === "p1");
+      const podeConsultarVar = !externo && (modoPolicialInterno || gestor || ehPostoOficial(usuario.posto_graduacao) || ["p1", "p1_escalante_servico_ordinario"].includes(normalizarRole(usuario)));
       const podeConsultarPreVar = !externo && !modoPolicialInterno && podeConsultarVar;
       const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, var_disponibilidades: varDisponibilidadesFiltradas, var_voluntarios: varVinculos, var_policiais: [...policiaisVarDia].sort(compararAntiguidadePolicial), policiais: [...policiaisVisiveis].sort(compararAntiguidadePolicial), viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: podeConsultarVar, consultar_pre_var: podeConsultarPreVar, cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
       if (gestor) {
