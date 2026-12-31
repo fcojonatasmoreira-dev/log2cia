@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RefreshCw, CheckCircle2, X, LoaderCircle, FileSpreadsheet, ChevronDown, ChevronRight } from "lucide-react";
-import * as XLSX from "xlsx-js-style";
 import { listarDrso, acaoDrso } from "../services/drsoService";
 import { Link } from "react-router-dom";
 import { listarViaturas } from "../services/viaturasService";
@@ -15,6 +14,7 @@ import DisponibilidadesGerenciaDRSO from "../components/drso/DisponibilidadesGer
 import MeusServicosDRSO from "../components/drso/MeusServicosDRSO.jsx";
 import PreVARGeralDRSO from "../components/drso/PreVARGeralDRSO.jsx";
 import { compararAntiguidadePolicial, filtrarPoliciaisPorBusca, normalizarTextoPolicial } from "../utils/hierarquiaPolicial.js";
+import { exportarWorkbookEscalasFechadas } from "../utils/drsoExcel.js";
 
 const DADOS_DRSO_VAZIOS = { escalas: [], voluntarios: [], policiais: [], viaturas: [], permissoes: { gerenciar: false } };
 
@@ -360,126 +360,13 @@ export default function DRSO() {
     setSucesso("");
     try {
       await new Promise(resolve => setTimeout(resolve, 0));
-      const escalasFechadas = escalasVisiveis
-        .filter(escala => escala.status === "fechada")
-        .slice()
-        .sort((a, b) => `${a.data_servico}|${a.horario_inicio}|${a.local || ""}|${a.id}`.localeCompare(`${b.data_servico}|${b.horario_inicio}|${b.local || ""}|${b.id}`));
-      if (!escalasFechadas.length) throw new Error("Não há escalas fechadas no período exibido para exportar.");
-
-      const paletaEscalas = ["E2F0D9", "DDEBF7", "FFF2CC", "E4DFEC", "FCE4D6", "D9EAD3", "CFE2F3", "F4CCCC"];
-      const coresPorEscala = new Map(escalasFechadas.map((escala, indice) => [escala.id, paletaEscalas[indice % paletaEscalas.length]]));
-      const linhas = [];
-      for (const escala of escalasFechadas) {
-        const equipe = voluntariosPorEscala(escala.id)
-          .filter(vinculo => vinculo.status === "selecionado")
-          .slice()
-          .sort((a, b) => {
-            const policialA = policiaisPorChave.get(chaveVinculoDRSO(a));
-            const policialB = policiaisPorChave.get(chaveVinculoDRSO(b));
-            return compararAntiguidadePolicial(policialA, policialB);
-          });
-        for (const vinculo of equipe) {
-          const policial = policiaisPorChave.get(chaveVinculoDRSO(vinculo)) || {};
-          linhas.push({ escala, vinculo, policial });
-        }
-      }
-      if (!linhas.length) throw new Error("As escalas fechadas do período não têm participantes selecionados para exportar.");
-
-      const agora = new Date();
-      const perfilEmissor = dados.policiais.find(policial => policial.id === dados.usuario_id) || usuarioLogado;
-      const emissor = [
-        perfilEmissor?.posto_graduacao || perfilEmissor?.posto || perfilEmissor?.graduacao,
-        perfilEmissor?.numeral || perfilEmissor?.numero || perfilEmissor?.numero_operacional,
-        perfilEmissor?.nome_guerra || perfilEmissor?.nome_de_guerra || perfilEmissor?.nome_completo,
-        perfilEmissor?.matricula,
-      ].filter(Boolean).join(" - ") || "Usuário autenticado não identificado";
-      const cabecalhos = ["ORD.", "POSTO/GRAD.", "MATRÍCULA", "NUMERAL", "NOME", "FUNÇÃO"];
-      const planilha = [
-        ["LOG2CIA — RELATÓRIO DE ESCALAS DRSO FECHADAS"],
-        [`Emitido em: ${agora.toLocaleDateString("pt-BR", { timeZone: "America/Fortaleza" })} às ${agora.toLocaleTimeString("pt-BR", { timeZone: "America/Fortaleza" })}`],
-        [`Emitido por: ${emissor}`],
-        [`Período exibido: ${mes}`],
-      ];
-      const linhasDeEquipe = [];
-      const ordemPorEscala = new Map();
-      let escalaAtualId = null;
-      for (const registro of linhas) {
-        const { escala, vinculo, policial } = registro;
-        if (escala.id !== escalaAtualId) {
-          escalaAtualId = escala.id;
-          const identificacaoEquipe = [
-            escala.viatura,
-            rotuloAreas(escala),
-            dataBR(escala.data_servico),
-            `${horaBR(escala.horario_inicio)} às ${horaBR(escala.horario_fim)}`,
-          ].filter(Boolean).join(" – ");
-          linhasDeEquipe.push({ tipo: "titulo", escala, valores: [identificacaoEquipe] });
-          const notaAreas = notaMicroareasParciais(escala);
-          if (notaAreas) linhasDeEquipe.push({ tipo: "nota", escala, valores: [`Microáreas selecionadas: ${notaAreas}`] });
-          linhasDeEquipe.push({ tipo: "cabecalho", escala, valores: cabecalhos });
-        }
-        const ordem = (ordemPorEscala.get(escala.id) || 0) + 1;
-        ordemPorEscala.set(escala.id, ordem);
-        linhasDeEquipe.push({
-          tipo: "policial",
-          escala,
-          valores: [
-            ordem,
-            policial.posto_graduacao || "—",
-            policial.matricula || "—",
-            policial.numeral || "—",
-            policial.nome_guerra || policial.nome_completo || vinculo.nome_exibicao || "Policial",
-            vinculo.funcao || "—",
-          ],
-        });
-      }
-      const linhaDadosInicial = planilha.length;
-      planilha.push(...linhasDeEquipe.map(item => item.valores));
-      const ws = XLSX.utils.aoa_to_sheet(planilha);
-      const ultimaColuna = cabecalhos.length - 1;
-      ws["!merges"] = [0, 1, 2, 3, ...linhasDeEquipe.flatMap((item, indice) => ["titulo", "nota"].includes(item.tipo) ? [linhaDadosInicial + indice] : [])]
-        .map(r => ({ s: { r, c: 0 }, e: { r, c: ultimaColuna } }));
-      ws["!cols"] = [8, 20, 18, 14, 28, 18].map(wch => ({ wch }));
-      ws["A1"].s = { font: { bold: true, sz: 14, color: { rgb: "FFFFFF" } }, fill: { fgColor: { rgb: "1F4E78" } }, alignment: { horizontal: "center", vertical: "center" } };
-      for (let linha = 1; linha <= 3; linha += 1) ws[`A${linha + 1}`].s = { font: { bold: linha === 2, color: { rgb: "334155" } }, alignment: { vertical: "center" } };
-      linhasDeEquipe.forEach((item, indice) => {
-        const linhaPlanilha = linhaDadosInicial + indice;
-        const cor = coresPorEscala.get(item.escala.id);
-        if (item.tipo === "cabecalho") {
-          for (let coluna = 0; coluna <= ultimaColuna; coluna += 1) {
-            ws[XLSX.utils.encode_cell({ r: linhaPlanilha, c: coluna })].s = {
-              font: { bold: true, color: { rgb: "FFFFFF" } },
-              fill: { fgColor: { rgb: "475569" } },
-              alignment: { horizontal: "center", vertical: "center", wrapText: true },
-              border: { bottom: { style: "thin", color: { rgb: "FFFFFF" } } },
-            };
-          }
-          return;
-        }
-        if (item.tipo === "titulo" || item.tipo === "nota") {
-          ws[XLSX.utils.encode_cell({ r: linhaPlanilha, c: 0 })].s = {
-            font: { bold: item.tipo === "titulo", italic: item.tipo === "nota", color: { rgb: "0F172A" } },
-            fill: { fgColor: { rgb: cor } },
-            alignment: { horizontal: "center", vertical: "center", wrapText: true },
-            border: { top: { style: "thin", color: { rgb: "64748B" } }, bottom: { style: "thin", color: { rgb: "64748B" } } },
-          };
-          return;
-        }
-        for (let coluna = 0; coluna <= ultimaColuna; coluna += 1) {
-          const celula = XLSX.utils.encode_cell({ r: linhaPlanilha, c: coluna });
-          ws[celula].s = {
-            font: coluna === 5 ? { bold: true, color: { rgb: "1E3A8A" } } : undefined,
-            fill: { fgColor: { rgb: cor } },
-            alignment: { horizontal: "center", vertical: "center", wrapText: true },
-            border: { bottom: { style: "thin", color: { rgb: "FFFFFF" } } },
-          };
-        }
-      });
-      ws["!rows"] = [{ hpt: 24 }, { hpt: 20 }, { hpt: 20 }, { hpt: 20 }, { hpt: 8 }, ...linhasDeEquipe.map(item => ({ hpt: item.tipo === "cabecalho" ? 24 : item.tipo === "titulo" ? 22 : item.tipo === "nota" ? 20 : 20 }))];
-      const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, "Escalas DRSO");
-      const dataArquivo = agora.toLocaleDateString("en-CA", { timeZone: "America/Fortaleza" });
-      XLSX.writeFile(wb, `relatorio_escalas_drso_fechadas_${dataArquivo}.xlsx`);
+      const dataArquivo = new Date().toLocaleDateString("en-CA", { timeZone: "America/Fortaleza" });
+      exportarWorkbookEscalasFechadas({
+        periodo: mes,
+        escalas: escalasVisiveis,
+        vinculos: dados.voluntarios,
+        policialDoVinculo: (vinculo) => policiaisPorChave.get(chaveVinculoDRSO(vinculo)) || {},
+      }, `relatorio_escalas_drso_fechadas_${dataArquivo}.xlsx`);
       setSucesso("Relatório Excel das escalas fechadas baixado.");
       setSucessoExcel(true);
       setTimeout(() => setSucessoExcel(false), 3000);
