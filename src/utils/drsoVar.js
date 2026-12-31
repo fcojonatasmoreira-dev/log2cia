@@ -1,5 +1,15 @@
 import { ordenarRegistrosPorAntiguidade } from "./hierarquiaPolicial.js";
 
+const faixaEscala = (escala) => `${String(escala?.horario_inicio || "").slice(0, 5)}–${String(escala?.horario_fim || "").slice(0, 5)}`;
+
+export function resolverEscalaDestinoVar(escalasDoDia = [], horarioAtivo = "todos", escalaEscolhidaId = "") {
+  const candidatas = horarioAtivo === "todos"
+    ? escalasDoDia
+    : escalasDoDia.filter((escala) => faixaEscala(escala) === horarioAtivo);
+  if (horarioAtivo !== "todos" && candidatas.length === 1) return candidatas[0];
+  return candidatas.find((escala) => escala.id === escalaEscolhidaId) || null;
+}
+
 export function horasDaEscala(escala) {
   const [hi, mi] = String(escala?.horario_inicio || "00:00").slice(0, 5).split(":").map(Number);
   const [hf, mf] = String(escala?.horario_fim || "00:00").slice(0, 5).split(":").map(Number);
