@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowUp, Circle, Plus, RefreshCw, Search } from "lucide-react";
 import { disponibilidadeCobreServico } from "../../utils/drsoAvailability.js";
-import { resolverEscalaDestinoVar } from "../../utils/drsoVar.js";
+import { filtrarLinhasVarPorHorario, resolverEscalaDestinoVar } from "../../utils/drsoVar.js";
 import { ehPostoOficial, ordenarRegistrosPorAntiguidade, policialCorrespondeBusca } from "../../utils/hierarquiaPolicial.js";
 
 const chavePessoa = (id, externo = false) => `${externo ? "e" : "i"}:${id}`;
@@ -94,11 +94,8 @@ export default function VARDoDiaDRSO({
     }), (item) => item.policial);
   }, [data, chaveConsulta, escalasDoDia, vinculos, disponibilidades, policiais, consulta.chave, consulta.linhas]);
 
-  const filtradas = linhas.filter((item) => {
-    const possuiSelecaoNoDia = item.vinculos.some((vinculo) => ["selecionado", "desistencia_solicitada"].includes(vinculo.status));
-    const horarioCompativel = abaHorarioAtual === "todos" || item.horarios.includes(abaHorarioAtual);
-    return (horarioCompativel || possuiSelecaoNoDia) && policialCorrespondeBusca(item.policial, busca);
-  });
+  const filtradas = filtrarLinhasVarPorHorario(linhas, abaHorarioAtual)
+    .filter((item) => policialCorrespondeBusca(item.policial, busca));
   const erro = carregarTotais && consulta.chave === chaveConsulta ? consulta.erro : "";
   const metricasDisponiveis = carregarTotais && consulta.chave === chaveConsulta && !consulta.erro;
   const podeVerTotaisOficiais = metricasDisponiveis && consulta.podeVerTotaisOficiais;

@@ -10,6 +10,18 @@ export function resolverEscalaDestinoVar(escalasDoDia = [], horarioAtivo = "todo
   return candidatas.find((escala) => escala.id === escalaEscolhidaId) || null;
 }
 
+export function filtrarLinhasVarPorHorario(linhas = [], horarioAtivo = "todos") {
+  const candidatas = horarioAtivo === "todos"
+    ? linhas
+    : linhas.filter((linha) => linha.horarios?.includes(horarioAtivo));
+  const unicas = new Map();
+  for (const linha of candidatas) {
+    const chave = linha.chave || `${linha.policial?.origem_efetivo === "externo" ? "e" : "i"}:${linha.policial?.id || ""}`;
+    if (!unicas.has(chave)) unicas.set(chave, linha);
+  }
+  return [...unicas.values()];
+}
+
 export function horasDaEscala(escala) {
   const [hi, mi] = String(escala?.horario_inicio || "00:00").slice(0, 5).split(":").map(Number);
   const [hf, mf] = String(escala?.horario_fim || "00:00").slice(0, 5).split(":").map(Number);
