@@ -155,9 +155,11 @@ export default async function handler(req, res) {
       if (["var_geral", "pre_var"].includes(txt(req.query?.acao))) {
         const acaoVar = txt(req.query?.acao);
         const modoPolicialInterno = !externo && usuario.modo_acesso === "policial";
-        const podeConsultar = acaoVar === "pre_var"
-          ? modoPolicialInterno || (gestor && ehPostoOficial(usuario.posto_graduacao))
-          : modoPolicialInterno || (gestor && ehPostoOficial(usuario.posto_graduacao));
+        // Escalantes autorizados podem consultar ambas as visões do VAR em
+        // qualquer posto. A agregação continua filtrando os totais de oficiais
+        // pela hierarquia do próprio usuário logo abaixo.
+        const roleVar = normalizarRole(usuario);
+        const podeConsultar = modoPolicialInterno || gestor || ehPostoOficial(usuario.posto_graduacao) || roleVar === "p1";
         if (externo || !podeConsultar) return respostaErro(res,403,"Esta consulta do VAR não está disponível para o perfil atual.");
         const mesVar = txt(req.query?.mes);
         if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(mesVar)) return respostaErro(res,400,"Informe um mês válido para consultar o VAR.");
@@ -275,8 +277,9 @@ export default async function handler(req, res) {
         areasPorEscala.get(area.escala_id).push(area);
       }
       const escalasComAreas = escalasR.map(escala => ({ ...escala, quantidade_voluntarios: quantidadeVoluntariosPorEscala.get(escala.id) || 0, areas_selecionadas: areasPorEscala.get(escala.id) || [] }));
-      const podeConsultarVar = !externo && (modoPolicialInterno || (gestor && ehPostoOficial(usuario.posto_graduacao)));
-      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, var_disponibilidades: varDisponibilidades, var_voluntarios: varVinculos, var_policiais: [...policiaisVarDia].sort(compararAntiguidadePolicial), policiais: [...policiaisVisiveis].sort(compararAntiguidadePolicial), viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: podeConsultarVar, consultar_pre_var: gestor && ehPostoOficial(usuario.posto_graduacao), cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
+      const podeConsultarVar = !externo && (modoPolicialInterno || gestor || ehPostoOficial(usuario.posto_graduacao) || normalizarRole(usuario) === "p1");
+      const podeConsultarPreVar = !externo && !modoPolicialInterno && podeConsultarVar;
+      const resposta = { escalas: escalasComAreas, voluntarios: vinculos, disponibilidades, var_disponibilidades: varDisponibilidades, var_voluntarios: varVinculos, var_policiais: [...policiaisVarDia].sort(compararAntiguidadePolicial), policiais: [...policiaisVisiveis].sort(compararAntiguidadePolicial), viaturas: externo || modoPolicialInterno ? [] : viaturasR, usuario_id: usuario.id, conta_externa: externo, permissoes: { gerenciar: gestor, externo: externo, consultar_var: podeConsultarVar, consultar_pre_var: podeConsultarPreVar, cadastrar_externos: gestor, escalante_drso: !modoPolicialInterno && !externo && (ehEscalante(usuario) || normalizarRole(usuario) === "master" || usuario.is_master === true) } };
       if (gestor) {
         const { data: areasOperacao, error: erroAreas } = await db.from("macroareas_operacao")
           .select("id,nome,ativa,microareas_operacao(id,macroarea_id,nome,ativa)")

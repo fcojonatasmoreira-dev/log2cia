@@ -9,7 +9,7 @@ const ids = {
   disponibilidade: "30000000-0000-4000-8000-000000000001",
 };
 
-async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataServico = "2020-01-01" }) {
+async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataServico = "2020-01-01", modo = "administrativo", drsoEscalante = role === "p1" }) {
   const anterior = {
     fetch: globalThis.fetch,
     sessionSecret: process.env.SESSION_SECRET,
@@ -19,9 +19,9 @@ async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataSe
   const usuario = {
     id: ids.pessoa,
     role,
-    drso_escalante: role === "p1",
+    drso_escalante: drsoEscalante,
     posto_graduacao: posto,
-    modo_acesso: "administrativo",
+    modo_acesso: modo,
     auth_version: 1,
     primeiro_acesso: false,
     credencial_provisionada: true,
@@ -35,16 +35,34 @@ async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataSe
   globalThis.fetch = async (input) => {
     const url = new URL(String(input));
     chamadas.push(url.pathname);
-    if (url.pathname === "/rest/v1/policiais") return new Response(JSON.stringify(usuario), { status: 200 });
-    if (url.pathname === "/rest/v1/drso_escalas") return new Response(JSON.stringify({ id: ids.escala, data_servico: dataServico, status: "aberta" }), { status: 200 });
-    if (url.pathname === "/rest/v1/drso_disponibilidades") return new Response(JSON.stringify({ id: ids.disponibilidade, data_servico: dataServico }), { status: 200 });
+    if (url.pathname === "/rest/v1/policiais") {
+      if (url.searchParams.has("id")) return new Response(JSON.stringify(usuario), { status: 200 });
+      const efetivo = [
+        { id: "10000000-0000-4000-8000-000000000003", role: "policial", posto_graduacao: "Soldado", nome_guerra: "PRAÇA SINTÉTICA", numeral: "003", matricula: "900003" },
+        { ...usuario, nome_guerra: "USUÁRIO SINTÉTICO", numeral: "001", matricula: "900001" },
+        { id: "10000000-0000-4000-8000-000000000002", role: "oficial", posto_graduacao: "Capitão", nome_guerra: "OFICIAL SINTÉTICO", numeral: "002", matricula: "900002" },
+      ];
+      return new Response(JSON.stringify(efetivo), { status: 200 });
+    }
+    if (url.pathname === "/rest/v1/drso_escalas") {
+      const escala = { id: ids.escala, data_servico: dataServico, horario_inicio: "06:00", horario_fim: "12:00", status: "fechada" };
+      return new Response(JSON.stringify(acao === "var_geral" || acao === "pre_var" ? [escala] : escala), { status: 200 });
+    }
+    if (url.pathname === "/rest/v1/drso_disponibilidades") {
+      return new Response(JSON.stringify(acao === "disponibilidade_cancelar" ? { id: ids.disponibilidade, data_servico: dataServico } : []), { status: 200 });
+    }
+    if (url.pathname === "/rest/v1/drso_policiais_externos" || url.pathname === "/rest/v1/drso_escalas_areas") return new Response("[]", { status: 200 });
+    if (url.pathname === "/rest/v1/drso_voluntarios") return new Response(JSON.stringify([
+      { id: "v1", escala_id: ids.escala, policial_id: ids.pessoa, status: "selecionado", realizacao_status: "PROGRAMADO", modalidade_servico: "VOLUNTARIA" },
+      { id: "v2", escala_id: ids.escala, policial_id: "10000000-0000-4000-8000-000000000002", status: "selecionado", realizacao_status: "PROGRAMADO", modalidade_servico: "VOLUNTARIA" },
+    ]), { status: 200 });
     if (url.pathname.startsWith("/rest/v1/rpc/")) throw new Error("RPC não deveria ser chamada depois do prazo.");
     throw new Error(`Chamada inesperada no fixture: ${url.pathname}`);
   };
   const req = {
     method: acao === "var_geral" || acao === "pre_var" ? "GET" : "POST",
     headers: { cookie: `log2cia_session=${token}` },
-    query: { acao },
+    query: { acao, ...(acao === "var_geral" || acao === "pre_var" ? { mes: "2020-01" } : {}) },
     body: acao === "retirar_voluntariado"
       ? { acao, escala_id: ids.escala }
       : { acao, disponibilidade_id: ids.disponibilidade },
@@ -61,11 +79,36 @@ async function chamarApi({ acao, posto = "Subtenente", role = "policial", dataSe
   }
 }
 
-test("P1 subtenente não consulta VAR geral ou Pré-VAR administrativo por chamada direta", async () => {
+test("P1 escalante subtenente consulta VAR geral e Pré-VAR sem receber totais dos oficiais", async () => {
   for (const acao of ["var_geral", "pre_var"]) {
     const { res, chamadas } = await chamarApi({ acao, role: "p1" });
-    assert.equal(res.statusCode, 403);
-    assert.equal(chamadas.length, 1, "nenhuma consulta de totais pode ocorrer após a validação da hierarquia");
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.body.pode_ver_totais_oficiais, false);
+    assert.ok(res.body.resultado.some((linha) => linha.id === ids.pessoa), "as horas da praça devem permanecer visíveis");
+    assert.ok(!res.body.resultado.some((linha) => linha.posto_graduacao === "Capitão"), "horas de oficiais não podem sair da API");
+    assert.ok(chamadas.length > 1);
+  }
+});
+
+test("P1 sem autorização de escalante não recebe operações administrativas", async () => {
+  const { res } = await chamarApi({ acao: "fechar_escala", role: "p1", drsoEscalante: false });
+  assert.equal(res.statusCode, 403);
+});
+
+test("P1 escalante autorizado ultrapassa o gate de operações administrativas da API", async () => {
+  const { res } = await chamarApi({ acao: "fechar_escala", role: "p1", drsoEscalante: true });
+  assert.notEqual(res.statusCode, 403);
+});
+
+test("Master e Oficial podem consultar as visões mensais do VAR com filtragem por hierarquia", async () => {
+  for (const perfil of [{ role: "master", posto: "Subtenente" }, { role: "oficial", posto: "Capitão" }]) {
+    for (const acao of ["var_geral", "pre_var"]) {
+      const { res } = await chamarApi({ acao, role: perfil.role, posto: perfil.posto, drsoEscalante: false });
+      assert.equal(res.statusCode, 200, `${perfil.role} deve consultar ${acao}`);
+      assert.equal(res.body.pode_ver_totais_oficiais, perfil.posto === "Capitão");
+      assert.ok(res.body.resultado.some((linha) => linha.posto_graduacao === "Soldado"));
+      assert.equal(res.body.resultado.some((linha) => linha.posto_graduacao === "Capitão"), perfil.posto === "Capitão");
+    }
   }
 });
 
