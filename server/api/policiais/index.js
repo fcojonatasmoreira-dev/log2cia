@@ -3,6 +3,7 @@ import { gerarSenhaTemporaria, hashSenha } from "../auth/_password.js";
 import { definirCredencialMaster } from "../_credentialAudit.js";
 import { ehPostoOficial, ordenarPoliciaisHierarquicamente } from "../../../src/utils/hierarquiaPolicial.js";
 import { aplicarFiltroPoliciaisAtivos, policialStatusAtivo } from "../../../src/utils/efetivoAtual.js";
+import { podeCadastrarPolicial } from "../../../src/utils/policiaisPermissions.js";
 
 const CAMPOS = [
   "nome_completo", "nome_guerra", "matricula", "posto_graduacao",
@@ -17,7 +18,7 @@ export function autorizarLeituraPoliciais(usuario, uso) {
   if (usuario?.is_master === true || role === "master") return true;
   if (uso === "proprio") return Boolean(usuario?.id);
   const permitidos = {
-    gestao: ["p4", "armeiro", "oficial"],
+    gestao: ["p1", "p4", "armeiro", "oficial"],
     cautelas: ["p4", "armeiro", "oficial"],
     "nova-cautela": ["p4", "armeiro"],
     livro: ["p1", "permanente", "permanente da guarda", "armeiro", "oficial", "p1_escalante_servico_ordinario"],
@@ -139,6 +140,7 @@ export default async function handler(req, res) {
       const policiais = lista.map((policial) => {
         const seguro = semSenha(policial);
         if (role === "oficial") delete seguro.role;
+        if (role === "p1") delete seguro.role;
         if (!ehMaster) delete seguro.drso_escalante;
         return seguro;
       });
@@ -146,7 +148,7 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "POST") {
-      if (!ehMaster && role !== "p4") return respostaErro(res, 403, "Sem permissão para cadastrar policiais.");
+      if (!podeCadastrarPolicial(usuario)) return respostaErro(res, 403, "Sem permissão para cadastrar policiais.");
       const dados = validarDados(req.body, ehMaster);
       if (dados && !ehMaster) delete dados.drso_escalante;
       if (!dados || !dados.nome_completo || !dados.nome_guerra || !dados.matricula) {

@@ -5,6 +5,7 @@ import AppLayout from "../components/layout/AppLayout";
 import Dashboard from "../pages/Dashboard";
 import Inventario from "../pages/Inventario";
 import Policiais from "../pages/Policiais";
+import { podeAcessarGestaoEfetivo } from "../utils/policiaisPermissions.js";
 import PainelMaster from "../pages/PainelMaster";
 import Login from "../pages/Login";
 import AlterarSenhaObrigatoria from "../pages/AlterarSenhaObrigatoria";
@@ -191,7 +192,7 @@ export default function AppRoutes() {
             {["policial", "armeiro"].includes(String(usuario.role || "").trim().toLowerCase()) ? null : (
               <Route path="areas-operacao" element={<AreasOperacao />} />
             )}
-            {(usuario.is_master === true || ["master", "p4", "armeiro", "oficial"].includes(String(usuario.role || "").trim().toLowerCase())) && (
+            {podeAcessarGestaoEfetivo(usuario) && (
               <Route path="policiais" element={<Policiais />} />
             )}
             {(usuario.is_master === true || ["master", "p1", "oficial"].includes(String(usuario.role || "").trim().toLowerCase())) && (

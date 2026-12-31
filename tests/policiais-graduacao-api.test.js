@@ -13,7 +13,7 @@ function resposta() {
   return { statusCode: 200, status(code) { this.statusCode = code; return this; }, setHeader() { return this; }, json(body) { this.body = body; return this; } };
 }
 
-async function executar({ postoAtual = "1º SARGENTO", body, perfil = "master" }) {
+async function executar({ postoAtual = "1º SARGENTO", body, perfil = "master", idAlvo = ALVO_ID }) {
   process.env.SESSION_SECRET = "synthetic-graduacao-api-test-secret-32-bytes";
   process.env.SUPABASE_URL = "https://synthetic.invalid";
   process.env.SUPABASE_SERVICE_ROLE_KEY = "synthetic-only-key";
@@ -25,7 +25,7 @@ async function executar({ postoAtual = "1º SARGENTO", body, perfil = "master" }
     const payload = init.body ? JSON.parse(init.body) : null;
     chamadas.push({ path: url.pathname, method, select: url.searchParams.get("select"), payload });
     if (url.pathname === "/rest/v1/policiais" && method === "GET" && url.searchParams.get("select") === "*") {
-      return Response.json({ id: ATOR_ID, role: perfil, is_master: perfil === "master", auth_version: 0, credencial_provisionada: true, primeiro_acesso: false });
+      return Response.json({ id: ATOR_ID, role: perfil, is_master: perfil === "master", posto_graduacao: postoAtual, auth_version: 0, credencial_provisionada: true, primeiro_acesso: false });
     }
     if (url.pathname === "/rest/v1/policiais" && method === "GET") return Response.json({ ...alvo });
     if (url.pathname === "/rest/v1/policiais" && method === "PATCH") {
@@ -35,7 +35,7 @@ async function executar({ postoAtual = "1º SARGENTO", body, perfil = "master" }
     return Response.json({ message: `Chamada sintética inesperada: ${method}` }, { status: 404 });
   };
   const token = criarSessao({ id: ATOR_ID, auth_version: 0, role: perfil });
-  const req = { method: "PATCH", headers: { cookie: `log2cia_session=${token}` }, query: { id: ALVO_ID }, body };
+  const req = { method: "PATCH", headers: { cookie: `log2cia_session=${token}` }, query: { id: idAlvo }, body };
   const res = resposta();
   try {
     await handler(req, res);
@@ -93,6 +93,34 @@ test("P1 continua sem autorização para exclusão de policial", async () => {
   const resultado = await executarExclusao({ perfil: "p1" });
   assert.equal(resultado.status, 403);
   assert.equal(resultado.chamadas.some((call) => call.method === "DELETE"), false);
+});
+
+test("P1 pode atualizar dados funcionais, sem alterar privilégios ou conta", async () => {
+  const resultado = await executar({ perfil: "p1", body: {
+    posto_graduacao: "CABO",
+    status: "TRANSFERIDO",
+    role: "master",
+    drso_escalante: true,
+    conta_suspensa: true,
+    auth_version: 999,
+    credencial_provisionada: true,
+  } });
+  assert.equal(resultado.status, 200);
+  const atualizacao = resultado.chamadas.find((call) => call.method === "PATCH");
+  assert.equal(atualizacao.payload.posto_graduacao, "CABO");
+  assert.equal(atualizacao.payload.status, "TRANSFERIDO");
+  for (const campo of ["role", "drso_escalante", "conta_suspensa", "auth_version", "credencial_provisionada"]) {
+    assert.equal(Object.hasOwn(atualizacao.payload, campo), false, `${campo} não pode ser alterado pelo P1`);
+  }
+});
+
+test("P1 não pode alterar a própria graduação para ampliar a hierarquia no modo Policial", async () => {
+  for (const idAlvo of [ATOR_ID, ATOR_ID.toUpperCase()]) {
+    const resultado = await executar({ perfil: "p1", postoAtual: "CABO", idAlvo, body: { posto_graduacao: "CAPITÃO", numeral: null } });
+    assert.equal(resultado.status, 403);
+    assert.match(resultado.body.error, /próprio posto ou graduação/);
+    assert.equal(resultado.chamadas.some((call) => call.method === "PATCH"), false);
+  }
 });
 
 test("perfil autorizado pode transferir e reintegrar sem alterar o perfil de acesso", async () => {
